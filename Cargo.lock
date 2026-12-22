@@ -1576,6 +1576,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tracing",
  "tracing-subscriber",
  "unicode-bidi",

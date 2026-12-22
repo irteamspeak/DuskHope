@@ -1,10 +1,12 @@
 mod bidi;
 mod hotkeys;
+mod library;
 mod login;
 mod music;
 mod session;
 mod session_ui;
 mod site;
+mod site_sounds;
 mod sounds;
 mod store;
 mod theme;
@@ -235,7 +237,8 @@ pub fn desktop_options() -> eframe::NativeOptions {
 #[cfg(target_os = "android")]
 mod android;
 
-/// File pickers do not exist on Android yet (no `rfd` backend there), so neither does the soundboard.
+/// File pickers do not exist on Android yet (no `rfd` backend there), so the soundboard there has
+/// only the VoiceTeam sounds.
 pub(crate) const CAN_PICK_FILES: bool = cfg!(not(target_os = "android"));
 
 #[cfg(not(target_os = "android"))]

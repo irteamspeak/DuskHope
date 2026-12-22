@@ -25,6 +25,8 @@ const GROUP_MS: u64 = 5 * 60 * 1000;
 
 /// Narrower than this, an open dock takes the place of the chat.
 const DOCK_BESIDE_CHAT: f32 = 700.0;
+/// Below this the window can't hold the channel list and a docked panel.
+const NARROW: f32 = 600.0;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Dock {
@@ -81,6 +83,14 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
     let ptt = ctx.input(|i| i.key_down(egui::Key::Backtick)) && !ctx.egui_wants_keyboard_input();
     s.client.set_ptt(ptt);
 
+    // The music bot belongs to TeamSpeak servers.
+    let open = panels.dock.filter(|d| *d != Dock::Music || s.client.kind == ServerKind::TeamSpeak);
+    // On a phone held upright there is no room beside the channels: the panel takes the screen.
+    if let Some(d) = open.filter(|_| ui.available_width() < NARROW) {
+        egui::CentralPanel::default().frame(Frame::new().fill(PANEL)).show(ui, |ui| dock(ui, s, panels, d));
+        return false;
+    }
+
     let mut leave = false;
     egui::Panel::left("side").exact_size(264.0).resizable(false).frame(Frame::new().fill(PANEL)).show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -91,8 +101,6 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
     });
 
     let my_ch = s.my_channel();
-    // The music bot belongs to TeamSpeak servers.
-    let open = panels.dock.filter(|d| *d != Dock::Music || s.client.kind == ServerKind::TeamSpeak);
     if let Some(d) = open {
         let frame = Frame::new().fill(PANEL);
         if ui.available_width() < DOCK_BESIDE_CHAT {
@@ -381,9 +389,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, dock: &mut Opt
                     }
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if CAN_PICK_FILES {
-                    toggle(ui, icon::CONFETTI, "Soundboard", Dock::Sounds);
-                }
+                toggle(ui, icon::CONFETTI, "Soundboard", Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, "Music bot", Dock::Music);
                 }

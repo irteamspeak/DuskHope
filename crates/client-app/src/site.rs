@@ -1,4 +1,5 @@
-//! The VoiceTeam website, which runs the music bot (`/api/app` there). Calls block: use a thread.
+//! The VoiceTeam website, which runs the music bot and publishes a soundboard (`/api/app` there).
+//! Calls block: use a thread.
 
 use std::time::Duration;
 
@@ -6,6 +7,8 @@ use base64::{prelude::BASE64_STANDARD as BASE64, Engine};
 use duskhope_client_core::prove_identity;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::library::Published;
 
 /// Overridable for testing against another copy of the site.
 fn base() -> String {
@@ -115,11 +118,18 @@ fn agent(https: bool) -> ureq::Agent {
 
 impl Site {
     pub fn new() -> Self {
-        let base = base();
+        Self::at(base())
+    }
+
+    pub fn at(base: String) -> Self {
         Self { agent: agent(base.starts_with("https://")), base }
     }
 
     fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value), Error> {
+        Self::read_up_to(res, 1 << 20)
+    }
+
+    fn read_up_to(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>, limit: u64) -> Result<(u16, Value), Error> {
         let mut res = res.map_err(|e| {
             tracing::warn!("site: {e}");
             Error::Network
@@ -129,7 +139,7 @@ impl Site {
         if matches!(status, 404 | 503) && !json {
             return Err(Error::Code("missing".into())); // a site without this API
         }
-        let body = res.body_mut().with_config().limit(1 << 20).read_json().map_err(|_| Error::Network)?;
+        let body = res.body_mut().with_config().limit(limit).read_json().map_err(|_| Error::Network)?;
         Ok((status, body))
     }
 
@@ -211,6 +221,34 @@ impl Site {
         let req = self.agent.post(format!("{}/api/app/music", self.base)).header("Authorization", format!("Bearer {token}"));
         Self::parse(Self::read(req.send_json(body))?)
     }
+
+    /// The soundboard published on the site. No sign-in needed.
+    pub fn sounds(&self) -> Result<Vec<Published>, Error> {
+        #[derive(Deserialize)]
+        struct All {
+            sounds: Vec<Published>,
+        }
+        let res = self.agent.get(format!("{}/api/app/sounds", self.base)).call();
+        Self::parse::<All>(Self::read_up_to(res, 4 << 20)?).map(|a| a.sounds)
+    }
+
+    /// The audio of one of them. `id` must already be checked: it goes into the address.
+    pub fn sound_audio(&self, id: &str, mime: &str, limit: u64) -> Result<Vec<u8>, Error> {
+        let network = |e: ureq::Error| {
+            tracing::warn!("site: {e}");
+            Error::Network
+        };
+        let mut res = self.agent.get(format!("{}/soundboard/audio/{id}", self.base)).call().map_err(network)?;
+        match res.status().as_u16() {
+            200 => {}
+            404 => return Err(Error::Code("gone".into())),
+            _ => return Err(Error::Code(String::new())),
+        }
+        if res.headers().get("content-type").is_none_or(|v| v.as_bytes() != mime.as_bytes()) {
+            return Err(Error::Code("damaged".into()));
+        }
+        res.body_mut().with_config().limit(limit).read_to_vec().map_err(network)
+    }
 }
 
 /// Whether one of the server's addresses is the one we typed to connect.
@@ -227,7 +265,7 @@ mod tests {
     fn says_which_app_it_is() {
         use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let site = Site { base: format!("http://{}", server.local_addr().unwrap()), agent: agent(false) };
+        let site = Site::at(format!("http://{}", server.local_addr().unwrap()));
         let asked = std::thread::spawn(move || {
             let (mut s, _) = server.accept().unwrap();
             let mut buf = [0; 4096];

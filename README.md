@@ -78,7 +78,13 @@ click one to play it to everyone in your channel, click again to stop. Hover a s
 its name, emoji, volume, the part to play, and a hotkey. Hotkeys work while another app is in front, but
 only while connected, and not on Wayland. Sounds are mixed into your own voice stream,
 so they need no server support and work on TeamSpeak servers too. They play even while your microphone is muted, push-to-talk is
-up, or there is no microphone. Files are copied to `sounds/` in the config dir. Not on Android yet (no file picker).
+up, or there is no microphone. Files are copied to `sounds/` in the config dir.
+
+The **VoiceTeam** tab has the sounds published on [voiceteam.ir/soundboard](https://voiceteam.ir/soundboard): search, filter by
+category, play or preview, no account needed. A sound is downloaded the first time you use it (3 MB at most, checked against the
+site's hash) into `site-sounds/` in the config dir, which is capped at 100 MB; downloaded sounds still play when the site can't be
+reached. Sounds removed from the site are deleted on the next list refresh. On Android this tab is the whole soundboard, since there
+is no file picker there to add your own.
 
 ## Music bot
 
