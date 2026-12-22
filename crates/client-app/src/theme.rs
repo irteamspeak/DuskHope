@@ -1,55 +1,131 @@
-use eframe::egui::{self, Color32, CornerRadius, FontId, Rect, Stroke, Ui};
+//! Colors, fonts and the small set of widgets every screen is built from.
 
-pub const BG: Color32 = Color32::from_rgb(13, 15, 21);
-pub const PANEL: Color32 = Color32::from_rgb(19, 22, 30);
-pub const CARD: Color32 = Color32::from_rgb(28, 32, 44);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(38, 43, 60);
-pub const ACCENT: Color32 = Color32::from_rgb(124, 108, 240);
-pub const GREEN: Color32 = Color32::from_rgb(80, 220, 140);
-pub const TEXT: Color32 = Color32::from_rgb(230, 232, 240);
-pub const MUTED: Color32 = Color32::from_rgb(130, 137, 158);
-pub const DANGER: Color32 = Color32::from_rgb(240, 100, 110);
+use std::sync::Arc;
+
+use crate::bidi;
+use eframe::egui::{
+    self, text::LayoutJob, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, Galley, Rect, Response, Sense, Shape, Stroke,
+    Ui, Vec2, WidgetInfo, Role,
+};
+
+pub const BG: Color32 = Color32::from_rgb(17, 18, 24);
+pub const PANEL: Color32 = Color32::from_rgb(23, 24, 32);
+pub const CARD: Color32 = Color32::from_rgb(32, 34, 45);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(43, 46, 61);
+pub const LINE: Color32 = Color32::from_rgb(36, 38, 50);
+pub const ACCENT: Color32 = Color32::from_rgb(116, 98, 238);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(134, 118, 248);
+pub const GREEN: Color32 = Color32::from_rgb(67, 209, 130);
+pub const AMBER: Color32 = Color32::from_rgb(240, 180, 80);
+pub const TEXT: Color32 = Color32::from_rgb(232, 233, 240);
+pub const SUBTLE: Color32 = Color32::from_rgb(178, 182, 199);
+pub const MUTED: Color32 = Color32::from_rgb(133, 138, 158);
+pub const DANGER: Color32 = Color32::from_rgb(242, 96, 108);
+
+/// Height of the bars at the top of the sidebar and the chat, which line up.
+pub const HEADER: f32 = 54.0;
+
+fn semibold_family() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, semibold_family())
+}
+pub fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+pub fn icons(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+/// An icon followed by text, e.g. for buttons.
+pub fn with_icon(icon: &str, text: &str, size: f32, color: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let format = |font| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
+    job.append(icon, 0.0, format(icons(size + 2.0)));
+    job.append(text, 7.0, format(regular(size)));
+    job
+}
+
+/// Inter is one variable font file, used at two weights. Icons come from Phosphor; scripts Inter
+/// lacks (Persian, Arabic, CJK, …) come from the system's own fonts.
+fn fonts() -> egui::FontDefinitions {
+    static INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
+    let weight = |w: f32| {
+        Arc::new(FontData::from_static(INTER).tweak(egui::FontTweak {
+            coords: egui::epaint::text::VariationCoords::new([(b"wght", w)]),
+            ..Default::default()
+        }))
+    };
+    let mut f = egui::FontDefinitions::default();
+    f.font_data.insert("inter".into(), weight(430.0));
+    f.font_data.insert("inter-semibold".into(), weight(620.0));
+    f.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
+    let mut bold = f.families[&FontFamily::Proportional].clone();
+    bold[0] = "inter-semibold".into();
+    f.families.insert(semibold_family(), bold);
+    // A family of their own: Inter has unrelated glyphs at some of the icons' code points.
+    f.font_data.insert("icons".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Regular.font_bytes())));
+    f.families.insert(FontFamily::Name("icons".into()), vec!["icons".into()]);
+    f
+}
 
 pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     let mut v = egui::Visuals::dark();
     v.panel_fill = PANEL;
     v.window_fill = CARD;
+    v.window_stroke = Stroke::new(1.0, CARD_HOVER);
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(10);
     v.extreme_bg_color = BG;
     v.faint_bg_color = CARD;
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT;
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.window_stroke = Stroke::new(1.0, CARD_HOVER);
+    v.slider_trailing_fill = true;
     let r = CornerRadius::same(8);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = r;
+        w.expansion = 0.0;
     }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, CARD);
-    v.widgets.inactive.bg_fill = CARD;
-    v.widgets.inactive.weak_bg_fill = CARD;
-    v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.bg_fill = CARD_HOVER;
-    v.widgets.hovered.weak_bg_fill = CARD_HOVER;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    v.widgets.active.bg_fill = ACCENT;
-    v.widgets.active.weak_bg_fill = ACCENT;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    for (w, fill) in [
+        (&mut v.widgets.inactive, CARD),
+        (&mut v.widgets.hovered, CARD_HOVER),
+        (&mut v.widgets.active, CARD_HOVER),
+        (&mut v.widgets.open, CARD_HOVER),
+    ] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = Stroke::NONE;
+    }
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(14.0, 8.0);
+        s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.interact_size.y = 32.0;
+        s.spacing.slider_rail_height = 4.0;
+        s.spacing.menu_margin = egui::Margin::same(6);
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
+        s.text_styles.insert(egui::TextStyle::Body, regular(14.0));
+        s.text_styles.insert(egui::TextStyle::Button, regular(14.0));
+        s.text_styles.insert(egui::TextStyle::Small, regular(12.0));
+        // Text reacts to the pointer only where it is worth copying (chat turns this on).
+        s.interaction.selectable_labels = false;
     });
 }
 
 const PALETTE: [Color32; 8] = [
-    Color32::from_rgb(124, 108, 240),
-    Color32::from_rgb(88, 166, 255),
-    Color32::from_rgb(80, 200, 160),
-    Color32::from_rgb(240, 170, 80),
-    Color32::from_rgb(235, 110, 150),
-    Color32::from_rgb(170, 130, 240),
-    Color32::from_rgb(100, 200, 220),
-    Color32::from_rgb(210, 200, 90),
+    Color32::from_rgb(134, 118, 248),
+    Color32::from_rgb(88, 156, 250),
+    Color32::from_rgb(62, 186, 150),
+    Color32::from_rgb(232, 158, 72),
+    Color32::from_rgb(232, 104, 146),
+    Color32::from_rgb(182, 118, 236),
+    Color32::from_rgb(72, 180, 208),
+    Color32::from_rgb(196, 178, 72),
 ];
 
 pub fn color_for(name: &str) -> Color32 {
@@ -57,20 +133,175 @@ pub fn color_for(name: &str) -> Color32 {
     PALETTE[h as usize % PALETTE.len()]
 }
 
-/// Round avatar with the initial; a green ring when `speaking`.
-pub fn avatar(ui: &mut Ui, name: &str, size: f32, speaking: bool) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    paint_avatar(ui, rect, name, speaking);
+/// One line of text, cut with an ellipsis when wider than `width`. egui caches the result.
+pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    let layout = |text: &str| {
+        let mut job = LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
+        job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, ..Default::default() };
+        ui.painter().layout_job(job)
+    };
+    if !bidi::has_rtl(text) {
+        return layout(text);
+    }
+    // Cut the end of the text, not whatever ends up on the right.
+    let g = layout(&bidi::visual(text));
+    if !g.elided {
+        return g;
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let cut = |n: usize| layout(&bidi::visual(&format!("{}…", text[..ends[n]].trim_end())));
+    let fits = ends.partition_point(|&i| {
+        let n = text[..i].chars().count();
+        !cut(n).elided
+    });
+    cut(fits.saturating_sub(1))
 }
 
+/// Text on up to `rows` lines, the last one cut with an ellipsis. Right-to-left text gets one line.
+pub fn lines(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
+    if bidi::has_rtl(text) {
+        return line(ui, text, font, color, width);
+    }
+    let mut job = LayoutJob::simple(text.to_owned(), font, color, width.max(1.0));
+    job.wrap.max_rows = rows;
+    ui.painter().layout_job(job)
+}
+
+/// Paint one line of text, vertically centered on `left_center`. Returns its right edge.
+pub fn paint_line(ui: &Ui, left_center: egui::Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let g = line(ui, text, font, color, width);
+    let rect = Align2::LEFT_CENTER.anchor_size(left_center, g.size());
+    ui.painter().galley(rect.min, g, color);
+    rect.right()
+}
+
+/// Round avatar with the initial, and a green ring while `speaking`.
 pub fn paint_avatar(ui: &Ui, rect: Rect, name: &str, speaking: bool) {
     let p = ui.painter();
-    let c = rect.center();
-    let r = rect.width() * 0.5;
-    p.circle_filled(c, r - 2.0, color_for(name).gamma_multiply(0.85));
+    let (c, r) = (rect.center(), rect.width() * 0.5);
+    let color = color_for(name);
+    p.circle_filled(c, if speaking { r - 2.5 } else { r }, color.gamma_multiply(0.9));
     if speaking {
         p.circle_stroke(c, r - 0.5, Stroke::new(2.0, GREEN));
     }
-    let initial = name.chars().next().map_or('?', |c| c.to_ascii_uppercase()).to_string();
-    p.text(c, egui::Align2::CENTER_CENTER, initial, FontId::proportional(r * 0.95), Color32::WHITE);
+    let initial = name.chars().find(|c| c.is_alphanumeric()).map_or_else(|| "?".into(), |c| c.to_uppercase().to_string());
+    p.text(c, Align2::CENTER_CENTER, initial, semibold(r * 0.95), Color32::WHITE);
+}
+
+/// The app mark: level bars on a rounded square, same as the window icon.
+pub fn paint_logo(ui: &Ui, rect: Rect) {
+    let p = ui.painter();
+    let s = rect.width();
+    p.rect_filled(rect, CornerRadius::same((s * 0.24) as u8), ACCENT);
+    for (x, h) in [(-0.26, 0.16), (-0.13, 0.32), (0.0, 0.48), (0.13, 0.32), (0.26, 0.16)] {
+        let bar = Rect::from_center_size(rect.center() + egui::vec2(x * s, 0.0), egui::vec2(s * 0.075, h * s));
+        p.rect_filled(bar, CornerRadius::same(2), Color32::WHITE);
+    }
+}
+
+/// Square, frameless icon button. `tip` is also its name for screen readers.
+pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), CARD_HOVER);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icons(19.0), color);
+    resp.on_hover_text(tip)
+}
+
+pub fn primary_button(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    let (fill, color) = match (enabled, resp.hovered() || resp.has_focus()) {
+        (false, _) => (CARD, MUTED),
+        (true, false) => (ACCENT, Color32::WHITE),
+        (true, true) => (ACCENT_HOVER, Color32::WHITE),
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, semibold(14.5), color);
+    resp
+}
+
+/// Pick one of a few options, filling the available width.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(9), BG);
+    let w = (rect.width() - 6.0) / options.len() as f32;
+    for (i, (v, text)) in options.iter().enumerate() {
+        let seg = Rect::from_min_size(rect.min + egui::vec2(3.0 + w * i as f32, 3.0), egui::vec2(w, rect.height() - 6.0));
+        let resp = ui.interact(seg, ui.scope_id().with(("segment", i)), Sense::click());
+        let on = *value == *v;
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
+        if on {
+            ui.painter().rect_filled(seg, CornerRadius::same(7), CARD_HOVER);
+        }
+        let color = if on || resp.hovered() { TEXT } else { MUTED };
+        ui.painter().text(seg.center(), Align2::CENTER_CENTER, *text, if on { semibold(13.0) } else { regular(13.0) }, color);
+        if resp.clicked() {
+            *value = *v;
+        }
+    }
+}
+
+/// Large icon with a title and a hint, for places with nothing to show yet.
+pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, hint: &str) {
+    let c = ui.available_rect_before_wrap().center();
+    let p = ui.painter();
+    p.circle_filled(c - egui::vec2(0.0, 44.0), 32.0, PANEL);
+    p.text(c - egui::vec2(0.0, 44.0), Align2::CENTER_CENTER, icon, icons(30.0), MUTED);
+    p.text(c + egui::vec2(0.0, 10.0), Align2::CENTER_CENTER, title, semibold(16.0), TEXT);
+    p.text(c + egui::vec2(0.0, 34.0), Align2::CENTER_CENTER, hint, regular(13.5), MUTED);
+}
+
+/// Colored strip with an icon, for problems and notices.
+pub fn notice(ui: &mut Ui, icon: &str, text: &str, color: Color32) -> Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.12))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.label(egui::RichText::new(icon).font(icons(16.0)).color(color));
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(SUBTLE)).wrap());
+            });
+        })
+        .response
+}
+
+pub fn hline(ui: &Ui, x: egui::Rangef, y: f32) {
+    ui.painter().add(Shape::hline(x, y, Stroke::new(1.0, LINE)));
+}
+
+/// Rounded text field with an icon in front.
+pub fn icon_field(ui: &mut Ui, icon: &str, text: &mut String, hint: &str, password: bool) -> Response {
+    egui::Frame::new()
+        .fill(ui.visuals().widgets.inactive.bg_fill)
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(10, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(icon).font(icons(16.0)).color(MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text(egui::RichText::new(hint).color(MUTED))
+                        .password(password)
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::vec2(2.0, 0.0))
+                        .min_size(egui::vec2(0.0, 30.0))
+                        .align(Align2::LEFT_CENTER)
+                        .frame(egui::Frame::NONE),
+                )
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Small heading above a group of things.
+pub fn section(ui: &mut Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(text).font(semibold(12.0)).color(MUTED));
 }

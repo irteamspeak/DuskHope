@@ -10,5 +10,5 @@ RUN useradd -r -u 10001 duskhope && mkdir /data && chown duskhope /data
 COPY --from=build /src/target/release/duskhope-server /usr/local/bin/duskhope-server
 USER duskhope
 VOLUME /data
-EXPOSE 7878/tcp 7878/udp 7879/udp
+EXPOSE 7878/tcp 7878/udp
 ENTRYPOINT ["duskhope-server", "--files-dir", "/data/files", "--tls-dir", "/data/tls"]

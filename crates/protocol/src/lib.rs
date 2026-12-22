@@ -95,37 +95,6 @@ pub enum ProtoError {
     TooLarge,
     #[error("decode: {0}")]
     Decode(#[from] postcard::Error),
-    #[error("json: {0}")]
-    Json(#[from] serde_json::Error),
-}
-
-/// Body encoding of a control frame. Native clients use postcard; the web client uses JSON so
-/// the browser needs no custom binary codec. The framing (`[u32 le length][body]`) is the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    Postcard,
-    Json,
-}
-
-pub fn encode_frame_with<T: Serialize>(codec: Codec, msg: &T) -> Result<Vec<u8>, ProtoError> {
-    let body = match codec {
-        Codec::Postcard => postcard::to_stdvec(msg)?,
-        Codec::Json => serde_json::to_vec(msg)?,
-    };
-    if body.len() > MAX_FRAME {
-        return Err(ProtoError::TooLarge);
-    }
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
-    Ok(out)
-}
-
-pub fn decode_body_with<T: DeserializeOwned>(codec: Codec, body: &[u8]) -> Result<T, ProtoError> {
-    Ok(match codec {
-        Codec::Postcard => postcard::from_bytes(body)?,
-        Codec::Json => serde_json::from_slice(body)?,
-    })
 }
 
 /// Encode as `[u32 le length][postcard payload]`.
@@ -147,19 +116,6 @@ pub fn decode_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ProtoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn json_codec_roundtrip_and_shape() {
-        // The web client depends on this exact JSON shape (serde's externally tagged enums).
-        let f = encode_frame_with(Codec::Json, &ClientMsg::Join { channel: 3 }).unwrap();
-        assert_eq!(&f[4..], br#"{"Join":{"channel":3}}"#);
-        let h: Hello = decode_body_with(Codec::Json, br#"{"Control":{"name":"a","password":""}}"#).unwrap();
-        assert!(matches!(h, Hello::Control { .. }));
-        let m = encode_frame_with(Codec::Json, &ServerMsg::Pong(7)).unwrap();
-        assert_eq!(&m[4..], br#"{"Pong":7}"#);
-        let m = encode_frame_with(Codec::Json, &ServerMsg::UserLeft(2)).unwrap();
-        assert_eq!(&m[4..], br#"{"UserLeft":2}"#);
-    }
 
     #[test]
     fn file_hello_never_decodes_as_control() {

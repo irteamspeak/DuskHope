@@ -51,30 +51,10 @@ jobs:
           name: duskhope-client-Android
           path: target/release/apk/*.apk
           if-no-files-found: error
-  web:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: duskhope-web
-          path: web/dist
-          if-no-files-found: error
   release:
     # Rolling "latest" release: the newest build of every platform, on the repo's Releases page.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [client, android, server, web]
+    needs: [client, android, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,7 +70,6 @@ jobs:
           chmod +x art/duskhope-client-Linux/duskhope-client-app art/duskhope-client-macOS/duskhope-client-app
           tar -C art/duskhope-client-Linux -czf out/DuskHope-linux-x64.tar.gz duskhope-client-app
           tar -C art/duskhope-client-macOS -czf out/DuskHope-macos-arm64.tar.gz duskhope-client-app
-          (cd art/duskhope-web && zip -qr ../../out/DuskHope-web.zip .)
           ls -l out
       - name: Publish rolling release
         env:
@@ -99,4 +78,4 @@ jobs:
           gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
           gh release create latest out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Latest build" \
-            --notes "Automatic build of commit ${GITHUB_SHA::7}. Windows x64 (.exe), Linux x64 and macOS Apple Silicon (.tar.gz, run ./duskhope-client-app), Android arm64 (.apk, sideload; signed with a CI test key), web client (.zip, host on any HTTPS site)."
+            --notes "Automatic build of commit ${GITHUB_SHA::7}. Windows x64 (.exe), Linux x64 and macOS Apple Silicon (.tar.gz, run ./duskhope-client-app), Android arm64 (.apk, sideload; signed with a CI test key)."

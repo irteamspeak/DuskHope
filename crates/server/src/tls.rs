@@ -5,7 +5,7 @@
 //! * Otherwise a self-signed certificate is generated once and kept in `--tls-dir`.
 //!   Clients pin it on first use (TOFU); its fingerprint is printed at startup.
 
-use std::{fs, path::{Path, PathBuf}, sync::Arc};
+use std::{fs, path::Path, sync::Arc};
 
 use anyhow::Context;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
@@ -13,14 +13,13 @@ use sha2::{Digest, Sha256};
 use tokio_rustls::TlsAcceptor;
 use tracing::info;
 
-/// Certificate and key paths to use: the given ones, or a self-signed pair generated in `dir`.
-pub fn resolve_paths(
+pub fn acceptor(
     cert: Option<&Path>,
     key: Option<&Path>,
     dir: &Path,
     extra_names: &[String],
-) -> anyhow::Result<(PathBuf, PathBuf)> {
-    Ok(match (cert, key) {
+) -> anyhow::Result<TlsAcceptor> {
+    let (cert_path, key_path) = match (cert, key) {
         (Some(c), Some(k)) => (c.to_path_buf(), k.to_path_buf()),
         (None, None) => {
             let (c, k) = (dir.join("cert.pem"), dir.join("key.pem"));
@@ -36,16 +35,14 @@ pub fn resolve_paths(
             (c, k)
         }
         _ => anyhow::bail!("--tls-cert and --tls-key must be given together"),
-    })
-}
+    };
 
-pub fn acceptor(cert_path: &Path, key_path: &Path) -> anyhow::Result<TlsAcceptor> {
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cert_path)
         .with_context(|| format!("reading {}", cert_path.display()))?
         .collect::<Result<_, _>>()?;
     let leaf = certs.first().context("certificate file is empty")?;
     info!("TLS certificate sha256 fingerprint: {}", hex(&Sha256::digest(leaf)));
-    let key = PrivateKeyDer::from_pem_file(key_path)
+    let key = PrivateKeyDer::from_pem_file(&key_path)
         .with_context(|| format!("reading {}", key_path.display()))?;
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());

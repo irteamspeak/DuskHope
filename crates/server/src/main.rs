@@ -7,17 +7,15 @@ mod files;
 mod state;
 mod tls;
 mod voice;
-mod web;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
 use duskhope_protocol::{
-    decode_body, decode_body_with, encode_frame, encode_frame_with, ClientMsg, Codec, Hello, ServerMsg,
-    MAX_CHAT_LEN, MAX_FRAME,
+    decode_body, encode_frame, ClientMsg, Hello, ServerMsg, MAX_CHAT_LEN, MAX_FRAME,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
@@ -55,14 +53,6 @@ struct Args {
     /// Require this password to log in (also read from DUSKHOPE_PASSWORD).
     #[arg(long, env = "DUSKHOPE_PASSWORD", hide_env_values = true)]
     password: Option<String>,
-    /// UDP address for WebTransport (QUIC) so browsers can connect. Needs a certificate a
-    /// browser trusts (Let's Encrypt via --tls-cert/--tls-key). Use "off" to disable.
-    #[arg(long, default_value = "0.0.0.0:7879")]
-    web_bind: String,
-    /// Only accept browser sessions from this page origin (repeatable), e.g. https://chat.example.com.
-    /// Default: any origin (the server password still applies).
-    #[arg(long)]
-    web_origin: Vec<String>,
     /// UDP receive sockets (SO_REUSEPORT); 0 = one per CPU core.
     #[arg(long, default_value_t = 0)]
     voice_workers: usize,
@@ -76,8 +66,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     tokio::fs::create_dir_all(&args.files_dir).await?;
-    let (cert_path, key_path) = tls::resolve_paths(args.tls_cert.as_deref(), args.tls_key.as_deref(), &args.tls_dir, &args.tls_name)?;
-    let acceptor = tls::acceptor(&cert_path, &key_path)?;
+    let acceptor = tls::acceptor(args.tls_cert.as_deref(), args.tls_key.as_deref(), &args.tls_dir, &args.tls_name)?;
     let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, args.password.clone()));
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
@@ -85,11 +74,6 @@ async fn main() -> anyhow::Result<()> {
         } else {
             args.voice_workers
         }).await?;
-
-    if args.web_bind != "off" {
-        let addr: SocketAddr = args.web_bind.parse().map_err(|e| anyhow::anyhow!("--web-bind: {e}"))?;
-        web::spawn(state.clone(), addr, &cert_path, &key_path, args.web_origin.clone()).await?;
-    }
 
     let listener = TcpListener::bind(args.bind).await?;
     info!("listening on {} (tcp+udp)", args.bind);
@@ -119,7 +103,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     d == 0
 }
 
-pub async fn read_frame<R: AsyncRead + Unpin>(sock: &mut R, buf: &mut Vec<u8>) -> anyhow::Result<()> {
+async fn read_frame(sock: &mut Conn, buf: &mut Vec<u8>) -> anyhow::Result<()> {
     let mut len = [0u8; 4];
     sock.read_exact(&mut len).await?;
     let len = u32::from_le_bytes(len) as usize;
@@ -137,56 +121,36 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
 
     match decode_body::<Hello>(&buf)? {
         Hello::Control { name, password } => {
-            if !password_ok(&state, &password) {
-                let _ = sock.write_all(&encode_frame(&ServerMsg::Error("wrong password".into()))?).await;
-                let _ = sock.shutdown().await;
-                anyhow::bail!("wrong password");
+            if let Some(want) = &state.password {
+                if !ct_eq(want.as_bytes(), password.as_bytes()) {
+                    let _ = sock.write_all(&encode_frame(&ServerMsg::Error("wrong password".into()))?).await;
+                    let _ = sock.shutdown().await;
+                    anyhow::bail!("wrong password");
+                }
             }
-            let (rd, wr) = tokio::io::split(sock);
-            control_session(state, rd, wr, peer, name, Codec::Postcard, None).await
+            control_session(state, sock, peer, name).await
         }
         Hello::File(req) => files::handle(state, sock, req).await,
     }
 }
 
-pub fn password_ok(state: &State, given: &str) -> bool {
-    match &state.password {
-        Some(want) => ct_eq(want.as_bytes(), given.as_bytes()),
-        None => true,
-    }
-}
-
-/// One logged-in control connection. Generic over the byte stream (TLS-over-TCP for native
-/// clients, a WebTransport bidi stream for browsers) and the body codec.
-pub async fn control_session<R, W>(
+async fn control_session(
     state: Arc<State>,
-    mut rd: R,
-    mut wr: W,
+    sock: Conn,
     peer: SocketAddr,
     name: String,
-    codec: Codec,
-    web: Option<wtransport::Connection>,
-) -> anyhow::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
+) -> anyhow::Result<()> {
     let name: String = name.trim().chars().take(32).collect();
     anyhow::ensure!(!name.is_empty(), "empty name");
 
+    let (mut rd, mut wr) = tokio::io::split(sock);
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let session = state.add_session(name.clone(), tx.clone());
-    info!("{peer}: {name} logged in as #{} ({})", session.id, if web.is_some() { "web" } else { "native" });
-
-    // Browser voice arrives as datagrams on the same connection.
-    let voice_task = web.map(|conn| {
-        let _ = session.web.set(conn.clone());
-        tokio::spawn(web::voice_loop(state.clone(), session.clone(), conn))
-    });
+    info!("{peer}: {name} logged in as #{}", session.id);
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            let Ok(frame) = encode_frame_with(codec, &msg) else { continue };
+            let Ok(frame) = encode_frame(&msg) else { continue };
             if wr.write_all(&frame).await.is_err() {
                 break;
             }
@@ -202,7 +166,7 @@ where
             anyhow::ensure!(len <= MAX_FRAME, "frame too large");
             buf.resize(len, 0);
             rd.read_exact(&mut buf).await?;
-            match decode_body_with::<ClientMsg>(codec, &buf)? {
+            match decode_body::<ClientMsg>(&buf)? {
                 ClientMsg::Join { channel } => state.move_user(&session, channel),
                 ClientMsg::Chat { text } => {
                     if text.len() <= MAX_CHAT_LEN && !text.trim().is_empty() {
@@ -220,9 +184,6 @@ where
     state.remove_session(&session);
     info!("{peer}: {} left", session.name);
     writer.abort();
-    if let Some(t) = voice_task {
-        t.abort();
-    }
     result
 }
 

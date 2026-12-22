@@ -1,7 +1,10 @@
 //! Device I/O via cpal (WASAPI on Windows). Everything inside the audio callbacks is
 //! allocation-light and lock-short; the heavy lifting (Opus, crypto) happens on other threads.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use anyhow::{bail, Context};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -9,100 +12,103 @@ use crossbeam_channel::Sender;
 use duskhope_protocol::FRAME_SAMPLES;
 use parking_lot::Mutex;
 
-use crate::mixer::Mixer;
+use crate::{mixer::Mixer, sound::Resampler};
 
-/// Streaming linear resampler to 48 kHz mono with channel downmix.
-struct MonoIn {
-    step: f64,
-    pos: f64,
-    buf: Vec<f32>,
+/// An open device. `lost` is set once it stopped working and has to be opened again.
+pub struct Device {
+    _stream: cpal::Stream,
+    id: Option<cpal::DeviceId>,
+    lost: Arc<AtomicBool>,
 }
 
-impl MonoIn {
-    fn new(rate: u32) -> Self {
-        Self { step: rate as f64 / 48_000.0, pos: 0.0, buf: Vec::new() }
-    }
-
-    fn process(&mut self, data: &[f32], ch: usize, out: &mut Vec<f32>) {
-        let inv = 1.0 / ch as f32;
-        if self.step == 1.0 {
-            out.extend(data.chunks_exact(ch).map(|f| f.iter().sum::<f32>() * inv));
-            return;
-        }
-        self.buf.extend(data.chunks_exact(ch).map(|f| f.iter().sum::<f32>() * inv));
-        while self.pos + 1.0 < self.buf.len() as f64 {
-            let i = self.pos as usize;
-            let t = (self.pos - i as f64) as f32;
-            out.push(self.buf[i] * (1.0 - t) + self.buf[i + 1] * t);
-            self.pos += self.step;
-        }
-        let used = self.pos as usize;
-        self.buf.drain(..used);
-        self.pos -= used as f64;
+impl Device {
+    /// Whether it should be opened again: it failed, or the user has since picked another one.
+    pub fn stale(&self, current: Option<cpal::DeviceId>) -> bool {
+        self.lost.load(Ordering::Relaxed) || (current.is_some() && current != self.id)
     }
 }
 
-pub fn start_capture(frames: Sender<Vec<f32>>) -> anyhow::Result<cpal::Stream> {
+pub fn current_input() -> Option<cpal::DeviceId> {
+    cpal::default_host().default_input_device()?.id().ok()
+}
+
+pub fn current_output() -> Option<cpal::DeviceId> {
+    cpal::default_host().default_output_device()?.id().ok()
+}
+
+fn on_error(what: &'static str, lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    let lost = lost.clone();
+    move |e| {
+        use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+        // These are only news; after anything else the stream may be dead.
+        if matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun) {
+            tracing::info!("{what}: {e}");
+        } else {
+            tracing::error!("{what} failed: {e}");
+            lost.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn start_capture(frames: Sender<Vec<f32>>) -> anyhow::Result<Device> {
+    let lost = Arc::new(AtomicBool::new(false));
     let dev = cpal::default_host().default_input_device().context("no microphone found")?;
     let cfg = dev.default_input_config().map_err(|e| anyhow::anyhow!("{e}"))?;
     if cfg.sample_format() != cpal::SampleFormat::F32 {
         bail!("unsupported microphone sample format {:?}", cfg.sample_format());
     }
     let ch = cfg.channels() as usize;
-    let mut rs = MonoIn::new(cfg.sample_rate());
+    let mut rs = Resampler::<1>::new(cfg.sample_rate(), 48_000);
     let mut acc: Vec<f32> = Vec::with_capacity(FRAME_SAMPLES * 4);
     let stream = dev
         .build_input_stream(
             cfg.config(),
             move |data: &[f32], _| {
-                rs.process(data, ch, &mut acc);
+                let inv = 1.0 / ch as f32;
+                rs.push(data.chunks_exact(ch).map(|f| [f.iter().sum::<f32>() * inv]));
+                while let Some([s]) = rs.next() {
+                    acc.push(s);
+                }
                 while acc.len() >= FRAME_SAMPLES {
                     let frame: Vec<f32> = acc.drain(..FRAME_SAMPLES).collect();
                     let _ = frames.try_send(frame);
                 }
             },
-            |e| tracing::error!("capture stream error: {e}"),
+            on_error("microphone", &lost),
             None,
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     stream.play().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(stream)
+    Ok(Device { _stream: stream, id: dev.id().ok(), lost })
 }
 
 pub fn start_playback(
     mixer: Arc<Mutex<Mixer>>,
-    deafened: Arc<std::sync::atomic::AtomicBool>,
-) -> anyhow::Result<cpal::Stream> {
+    deafened: Arc<AtomicBool>,
+) -> anyhow::Result<Device> {
+    let lost = Arc::new(AtomicBool::new(false));
     let dev = cpal::default_host().default_output_device().context("no speakers found")?;
     let cfg = dev.default_output_config().map_err(|e| anyhow::anyhow!("{e}"))?;
     if cfg.sample_format() != cpal::SampleFormat::F32 {
         bail!("unsupported output sample format {:?}", cfg.sample_format());
     }
     let ch = cfg.channels() as usize;
-    let step = 48_000.0 / cfg.sample_rate() as f64;
-    let mut src: VecDeque<[f32; 2]> = VecDeque::new();
-    let mut pos = 0f64;
+    let mut rs = Resampler::<2>::new(48_000, cfg.sample_rate());
     let mut frame = vec![0f32; FRAME_SAMPLES * 2];
 
     let stream = dev
         .build_output_stream(
             cfg.config(),
             move |out: &mut [f32], _| {
-                let deaf = deafened.load(std::sync::atomic::Ordering::Relaxed);
+                let deaf = deafened.load(Ordering::Relaxed);
                 for dst in out.chunks_exact_mut(ch) {
-                    while src.len() < 2 {
+                    let [l, r] = loop {
+                        if let Some(s) = rs.next() {
+                            break s;
+                        }
                         mixer.lock().mix_frame(&mut frame);
-                        src.extend(frame.chunks_exact(2).map(|f| [f[0], f[1]]));
-                    }
-                    let t = pos as f32;
-                    let (a, b) = (src[0], src[1]);
-                    let l = a[0] * (1.0 - t) + b[0] * t;
-                    let r = a[1] * (1.0 - t) + b[1] * t;
-                    pos += step;
-                    while pos >= 1.0 {
-                        src.pop_front();
-                        pos -= 1.0;
-                    }
+                        rs.push(frame.chunks_exact(2).map(|f| [f[0], f[1]]));
+                    };
                     let (l, r) = if deaf { (0.0, 0.0) } else { (l, r) };
                     match ch {
                         1 => dst[0] = (l + r) * 0.5,
@@ -114,10 +120,10 @@ pub fn start_playback(
                     }
                 }
             },
-            |e| tracing::error!("playback stream error: {e}"),
+            on_error("speakers", &lost),
             None,
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     stream.play().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(stream)
+    Ok(Device { _stream: stream, id: dev.id().ok(), lost })
 }
