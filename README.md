@@ -4,11 +4,13 @@
 [![Release](https://img.shields.io/github/v/release/irteamspeak/DuskHope?include_prereleases)](https://github.com/irteamspeak/DuskHope/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Low-latency voice (and later video) chat in Rust. Think TeamSpeak, built for performance.
+Voice chat written in Rust. It has its own server, and a desktop and Android client with channels, chat,
+file sharing and a soundboard. The client also joins
+[TeamSpeak 3 servers](docs/client.md#teamspeak-servers), where you can redeem an admin (privilege) key.
 
-## Install
+## Download
 
-Get a build from the [Releases page](https://github.com/irteamspeak/DuskHope/releases).
+From the [Releases page](https://github.com/irteamspeak/DuskHope/releases):
 
 | System | File | Then |
 |---|---|---|
@@ -17,136 +19,80 @@ Get a build from the [Releases page](https://github.com/irteamspeak/DuskHope/rel
 | macOS, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack and run; unsigned, so allow it under Privacy & Security |
 | Android arm64 | `DuskHope-android-arm64.apk` | sideload |
 
-To try it on one machine: start the server (below), connect to `localhost:7878`, then open a second
-client under another name. Use headphones.
+To try it on one machine: start a server, connect to `localhost:7878`, then open a second client under
+another name. Use headphones. More in [docs/client.md](docs/client.md).
 
-## Layout
+## Run a server
 
-| crate | role |
-|---|---|
-| `crates/protocol` | wire formats: control frames (postcard), AEAD-encrypted UDP voice packets |
-| `crates/server` | tokio server: SFU-style voice relay (no decode/mix), channels, chat, file transfer |
-| `crates/client-core` | UI-free engine: cpal audio, Opus, jitter buffer, stereo mixer (3D hook), networking |
-| `crates/client-app` | egui client: Windows, Linux, macOS, Android |
-
-## Run
-
-**Server (Linux, Docker only):**
+Linux with Docker:
 
 ```bash
 git clone https://github.com/irteamspeak/DuskHope && cd DuskHope
 ./server.sh install gaming      # or community, team, minimal; asks for a password
 ./server.sh update              # newest release (main until there is one), then restart
 ./server.sh rollback            # back to the version before the last update
+./server.sh status              # version running and users connected
 ./server.sh auto on             # install new releases by itself while nobody is connected
 ```
 
-Settings are in `.env`: `DUSKHOPE_CHANNELS` (comma separated, everyone starts in the first) and
-`DUSKHOPE_PASSWORD`. After editing it, run `docker compose up -d`. Shared files and the server
-certificate live in a Docker volume and survive updates. An update disconnects users, who then reconnect.
+Open TCP and UDP 7878 in the firewall. Settings, password, TLS and file limits:
+[docs/server.md](docs/server.md).
 
-With `auto on`, cron checks every 15 minutes and installs a new `v*` release (never unreleased commits)
-once nobody has been connected for 10 minutes. A release that fails to start is rolled back and not
-retried. See `update.log`; `./server.sh auto off` turns it off.
+## Build
 
-Open TCP and UDP 7878 in the firewall. Without Docker: `cargo run --release -p duskhope-server` (Linux).
-The server runs one UDP socket per CPU core (`SO_REUSEPORT`).
-
-**Client (Windows, Linux and macOS):** use a release build (above), or `cargo run --release -p duskhope-client-app`
-(build deps: ALSA, cmake, xkbcommon, wayland, GTK3 dev packages — e.g. Debian/Ubuntu `libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev`, Fedora `alsa-lib-devel cmake libxkbcommon-devel wayland-devel gtk3-devel`, Arch `alsa-lib cmake libxkbcommon wayland gtk3`). Connect to `host:7878`.
-Push-to-talk: pick it under the gear next to your name, then hold `` ` `` in the client window.
-
-## Server password
-
-Set `DUSKHOPE_PASSWORD` (or `--password`) to choose the password, e.g.
-`DUSKHOPE_PASSWORD=your-secret docker compose up -d`. Without one the server generates a password, keeps
-it in `--tls-dir` and prints it at startup (`docker compose logs duskhope`). For a server anyone may join,
-set `DUSKHOPE_OPEN=true` (or pass `--open`). Ten wrong passwords from one address block it for a minute.
-Clients save the password in the OS keychain (Keychain / Credential Manager / Secret Service), never in
-a plain file.
-
-## Shared files
-
-One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storage-mib`); further uploads
-are refused. Files stay on disk after a restart and still count, though they are no longer listed: delete
-them from the files directory (`/data/files` in Docker) and restart to free the space.
-
-## Soundboard
-
-Open it with the confetti button above the chat. Drop audio files on it, or use **+** (MP3, WAV, OGG, FLAC, M4A, AAC; up to 2 minutes each),
-click one to play it to everyone in your channel, click again to stop. Hover a sound to preview it privately, mark it as a favorite or edit it:
-its name, emoji, volume, the part to play, and a hotkey. Hotkeys work while another app is in front, but
-only while connected, and not on Wayland. Sounds are mixed into your own voice stream,
-so they need no server support and work on TeamSpeak servers too. They play even while your microphone is muted, push-to-talk is
-up, or there is no microphone. Files are copied to `sounds/` in the config dir. Not on Android yet (no file picker).
-
-## Music bot
-
-On TeamSpeak servers hosted by [VoiceTeam](https://voiceteam.ir), the music notes button opens the bot's controls: search, play in
-your channel, queue, pause, next and stop. Two kinds of people get them:
-
-- **DJs**: anyone with a server group named `DJ` (`🎧 DJ` works too). No account needed: the app proves who you are by signing a
-  challenge with your TeamSpeak identity, and the website checks the role on the server. DJs start the bot in the channel they are in.
-- **The owner**, by signing in once through the browser. The token is kept in the OS keychain.
-
-Everyone else gets buttons for the bot's chat commands, if the owner allows those. `DUSKHOPE_SITE` points the app at another copy of
-the website, for development.
-
-## TeamSpeak servers
-
-The client can also join a **TeamSpeak 3** server: pick *TeamSpeak* on the connect screen and enter
-`host[:9987]`, a nickname and the server password if any. Channels (with sub-channels), users, channel chat
-and voice work; file sharing and DuskHope-only features are not available there. It uses the unofficial
-[`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could break it.
-If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
-server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity, so
-keep its file.
-A TeamSpeak identity is created on first use and stored next to the saved connections
-(`ts_identity.json` in the config dir); servers that require a high identity security level may need it upgraded.
-
-## TLS
-
-Control and file connections run over TLS 1.2/1.3 (rustls); the per-session voice key is delivered inside it.
-
-* **Self-hosted default:** the server generates a self-signed certificate in `--tls-dir` (`/data/tls` in Docker) and logs its SHA-256 fingerprint. Clients pin it on first use and refuse the connection if it ever changes (`known_hosts` in the client config dir).
-* **Real certificate:** pass `--tls-cert fullchain.pem --tls-key privkey.pem` (e.g. Let's Encrypt). Clients then verify it against public CAs, no pinning needed.
-
-## Design notes
-
-* Voice: Opus 48 kHz mono, 20 ms frames, 32 kbps VoIP mode with in-band FEC; VAD / PTT / open mic.
-* Server forwards encrypted Opus frames per channel; per-session ChaCha20-Poly1305 keys, replay protection, nonce = packet counter.
-* Receiver: per-speaker adaptive-free jitter buffer (40 ms), FEC/PLC on loss, constant-power stereo pan per speaker (`Client::set_spatial`) as the hook for 3D audio.
-* Files use a separate TCP connection per transfer so they never stall voice or chat.
-
-## Development
+With [Rust](https://rustup.rs):
 
 ```bash
-cargo build -p duskhope-server            # the client tests start this binary
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo run --release -p duskhope-client-app     # the client
+cargo run --release -p duskhope-server         # the server, Linux
 ```
 
-## Releasing
+On Linux the client needs ALSA, cmake, xkbcommon, Wayland and GTK3 development packages
+(Debian/Ubuntu: `libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev`). Layout, tests and
+releasing: [docs/development.md](docs/development.md).
 
-1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
-2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
+## Compared with TeamSpeak 3
 
-For Android updates to install over an older version, add the repository secrets
-`ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`) and `ANDROID_KEYSTORE_PASSWORD` before the first
-release, and keep the keystore somewhere safe.
+Server only, measured on 2026-12-23: DuskHope at 6f4031a against TeamSpeak 3.13.9 without a license, one
+at a time on one machine (i7-11700K, 16 threads, Docker). Headless clients sit in one channel; each
+speaker sends an 80 byte voice packet every 20 ms. Median of 30 second runs, lowest and highest in
+brackets. Memory is the server process's resident set.
 
-## Roadmap
+| Clients | Server | Runs | CPU, % of one core | Memory, MiB | Server sends, kB/s |
+|---|---|---|---|---|---|
+| none | DuskHope | 3 | 0.00 (0.00-0.00) | 4.9 (4.8-5.1) | 0 |
+| none | TeamSpeak 3 | 3 | 0.27 (0.25-0.38) | 27.1 (27.0-27.2) | 0 |
+| 30, silent | DuskHope | 3 | 0.27 (0.13-0.35) | 6.0 (5.8-6.0) | 2.1 |
+| 30, silent | TeamSpeak 3 | 3 | 0.66 (0.29-0.69) | 27.4 (27.3-27.6) | 2.9 |
+| 10, 1 speaking | DuskHope | 3 | 0.86 (0.56-1.21) | 5.4 (5.3-5.6) | 71.8 |
+| 10, 1 speaking | TeamSpeak 3 | 2 | 1.70 (1.55-1.84) | 26.0 (25.9-26.0) | 62.7 |
+| 30, 1 speaking | DuskHope | 2 | 2.42 (1.69-3.16) | 6.0 (5.9-6.0) | 231 |
+| 30, 1 speaking | TeamSpeak 3 | 2 | 2.78 (2.03-3.53) | 27.3 (27.2-27.3) | 202 |
+| 30, 5 speaking | DuskHope | 2 | 10.86 (6.89-14.83) | 6.0 (5.8-6.1) | 1147 |
+| 30, 5 speaking | TeamSpeak 3 | 2 | 6.05 (5.51-6.60) | 27.5 (27.4-27.5) | 1002 |
 
-1. Accounts and channel permissions.
-2. Video (hardware H.264/AV1, simulcast through the same relay).
-3. 3D audio (HRTF).
-4. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
+Every voice packet arrived and no client dropped, on both.
 
-## Third-party assets
+| Docker image | DuskHope | TeamSpeak 3 |
+|---|---|---|
+| Size | 77.8 MB | 32.8 MB |
+| Size, gzipped | 29.7 MB | 17.1 MB |
 
-The client embeds the [Inter](https://rsms.me/inter/) font (SIL Open Font License, see
-`crates/client-app/assets/LICENSE-Inter.txt`) and [Phosphor](https://phosphoricons.com/) icons (MIT).
+**Where DuskHope does better:** it used between a sixth and a quarter of the memory, and less CPU with nobody
+connected (next to none) and with 10 clients and 1 speaking.
+
+**Where DuskHope does worse:** the image is more than twice as large, it sends about 15% more bytes for
+the same voice, and with 5 people speaking it used more CPU in both runs. CPU varies a lot between runs,
+and with 30 clients and 1 speaking the two cannot be told apart.
+
+**Where it does less:** no accounts, permissions, kicking or banning; channels are a flat list set in the
+server's settings, with no sub-channels; shared files drop off the list after a restart; no iOS client.
+
+**Not measured:** latency, audio quality, chat, file transfer, the client apps, more than 30 clients,
+TeamSpeak 6, and TeamSpeak with unencrypted voice (the test clients always encrypt). Method and raw
+runs: [bench](bench/README.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party assets keep their own licenses, listed above.
+MIT, see [LICENSE](LICENSE). Third-party assets keep
+[their own licenses](docs/development.md#third-party-assets).

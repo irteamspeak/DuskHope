@@ -1,0 +1,10 @@
+date: 2026-12-23
+cpu: 11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz
+threads: 16
+memory: 31 GiB
+kernel: 6.8.0-155-generic
+docker: 29.10.2
+load at start: 1.70 3.71 3.01
+commit: 6f4031a
+image dhbench-duskhope: 77782288 bytes, 29696066 bytes gzipped
+image teamspeak:3.13.9: 32813376 bytes, 17114577 bytes gzipped
