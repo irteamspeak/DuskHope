@@ -80,7 +80,7 @@ switch() {
   target=$(commit HEAD)
   if ! start; then
     echo "$target" > .bad-release
-    rollback
+    restore
     die "the new version did not start, so the previous one is running again"
   fi
   echo "$target" > .deployed
@@ -126,14 +126,22 @@ auto_update() {
   switch
 }
 
-rollback() {
+# Put the previous image and its code back.
+restore() {
   docker image inspect "$IMAGE:previous" >/dev/null 2>&1 || die "there is no previous version to go back to"
-  # Don't let the automatic update put the abandoned version straight back.
-  [ ! -e .deployed ] || cp .deployed .bad-release
   docker tag "$IMAGE:previous" "$IMAGE"
   start --no-build --force-recreate || die "the previous version did not start either"
-  [ ! -e .previous ] || cp .previous .deployed
+  if [ -e .previous ]; then
+    git checkout --quiet --detach "$(cat .previous)"
+    cp .previous .deployed
+  fi
   rm -f .built
+}
+
+rollback() {
+  # Don't let the automatic update put the abandoned version straight back.
+  deployed > .bad-release
+  restore
 }
 
 auto() {
