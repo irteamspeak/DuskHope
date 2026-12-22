@@ -102,6 +102,32 @@ fn network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Messages a client may send in a burst, and how fast the allowance comes back.
+const BURST: f32 = 10.0;
+const PER_SECOND: f32 = 2.0;
+
+/// Token bucket for one session's chat and channel moves.
+pub struct RateLimit {
+    tokens: f32,
+    last: Instant,
+}
+
+impl RateLimit {
+    pub fn new(now: Instant) -> Self {
+        Self { tokens: BURST, last: now }
+    }
+
+    pub fn allow(&mut self, now: Instant) -> bool {
+        self.tokens = (self.tokens + now.duration_since(self.last).as_secs_f32() * PER_SECOND).min(BURST);
+        self.last = now;
+        let ok = self.tokens >= 1.0;
+        if ok {
+            self.tokens -= 1.0;
+        }
+        ok
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +141,15 @@ mod tests {
         storage.reserve(60).unwrap().keep();
         assert!(storage.reserve(1).is_none());
         assert!(storage.reserve(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn a_burst_is_allowed_then_messages_are_refused_until_time_passes() {
+        let now = Instant::now();
+        let mut limit = RateLimit::new(now);
+        assert!((0..10).all(|_| limit.allow(now)));
+        assert!(!limit.allow(now));
+        assert!(limit.allow(now + Duration::from_secs(1)));
     }
 
     #[test]

@@ -13,9 +13,31 @@ use duskhope_protocol::{
     voice::VoiceCipher, ChannelId, ChannelInfo, FileId, FileInfo, ServerMsg, UserId, UserInfo,
 };
 use parking_lot::RwLock;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc, Notify};
 
 use crate::limits::{LoginGuard, Storage};
+
+/// Messages waiting for one client. A client that stops reading is disconnected instead of
+/// being buffered without end.
+pub struct Outbox {
+    tx: mpsc::Sender<ServerMsg>,
+    pub overflow: Arc<Notify>,
+}
+
+impl Outbox {
+    const DEPTH: usize = 1024;
+
+    pub fn new() -> (Self, mpsc::Receiver<ServerMsg>) {
+        let (tx, rx) = mpsc::channel(Self::DEPTH);
+        (Self { tx, overflow: Arc::default() }, rx)
+    }
+
+    pub fn send(&self, msg: ServerMsg) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(msg) {
+            self.overflow.notify_one();
+        }
+    }
+}
 
 pub struct Session {
     pub id: UserId,
@@ -23,7 +45,7 @@ pub struct Session {
     pub channel: AtomicU32,
     pub cipher: VoiceCipher,
     pub file_token: [u8; 16],
-    pub tx: UnboundedSender<ServerMsg>,
+    pub tx: Outbox,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
     /// Highest client packet seq seen (replay protection).
@@ -73,7 +95,7 @@ impl State {
         }
     }
 
-    pub fn add_session(&self, name: String, tx: UnboundedSender<ServerMsg>) -> Arc<Session> {
+    pub fn add_session(&self, name: String, tx: Outbox) -> Arc<Session> {
         let id = self.next_user.fetch_add(1, Ordering::Relaxed);
         let voice_key: [u8; 32] = rand::random();
         let file_token: [u8; 16] = rand::random();
@@ -93,12 +115,12 @@ impl State {
         let users: Vec<UserInfo> = t.sessions.values().map(|u| user_info(u)).collect();
         let info = user_info(&s);
         for u in t.sessions.values() {
-            let _ = u.tx.send(ServerMsg::UserJoined(info.clone()));
+            u.tx.send(ServerMsg::UserJoined(info.clone()));
         }
         t.sessions.insert(id, s.clone());
         t.members.entry(0).or_default().push(s.clone());
         let files = self.files.read().values().cloned().collect();
-        let _ = s.tx.send(ServerMsg::Welcome {
+        s.tx.send(ServerMsg::Welcome {
             user: id,
             voice_key,
             file_token,
@@ -117,7 +139,7 @@ impl State {
             m.retain(|u| u.id != s.id);
         }
         for u in t.sessions.values() {
-            let _ = u.tx.send(ServerMsg::UserLeft(s.id));
+            u.tx.send(ServerMsg::UserLeft(s.id));
         }
     }
 
@@ -135,7 +157,7 @@ impl State {
         }
         t.members.entry(to).or_default().push(s.clone());
         for u in t.sessions.values() {
-            let _ = u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
+            u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
         }
     }
 
@@ -144,7 +166,7 @@ impl State {
         let ts_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let t = self.tables.read();
         for u in t.members.get(&channel).into_iter().flatten() {
-            let _ = u.tx.send(ServerMsg::Chat { from: s.id, channel, text: text.clone(), ts_ms });
+            u.tx.send(ServerMsg::Chat { from: s.id, channel, text: text.clone(), ts_ms });
         }
     }
 
@@ -175,7 +197,7 @@ impl State {
         self.files.write().insert(info.id, info.clone());
         let t = self.tables.read();
         for u in t.members.get(&info.channel).into_iter().flatten() {
-            let _ = u.tx.send(ServerMsg::FileShared(info.clone()));
+            u.tx.send(ServerMsg::FileShared(info.clone()));
         }
     }
 

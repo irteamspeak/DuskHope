@@ -1,5 +1,5 @@
 //! Real server process + real Client: first-use pinning, reconnect, and changed-cert refusal.
-use std::{path::PathBuf, process::{Child, Command}, time::Duration};
+use std::{path::{Path, PathBuf}, process::{Child, Command}, time::Duration};
 
 use duskhope_client_core::{Client, TlsTrust};
 
@@ -10,7 +10,7 @@ impl Drop for Guard {
     }
 }
 
-fn server(port: u16, tls_dir: &PathBuf) -> Guard {
+fn server(port: u16, tls_dir: &Path) -> Guard {
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/duskhope-server");
     let g = Guard(
         Command::new(bin)

@@ -171,9 +171,11 @@ fn new_shared() -> Arc<Shared> {
     })
 }
 
+type SendVoice = Box<dyn FnMut(u64, &[u8]) + Send>;
+
 /// How encoded voice leaves the machine; the backend decides (encrypted UDP, TeamSpeak, …).
 struct VoiceSink {
-    send: Box<dyn FnMut(u64, &[u8]) + Send>,
+    send: SendVoice,
     keepalive: Option<Box<dyn FnMut(u64) + Send>>,
     end_talk: Box<dyn FnMut() + Send>,
 }

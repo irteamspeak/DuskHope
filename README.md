@@ -1,8 +1,24 @@
 # DuskHope
 
-**Downloads:** the newest build for every platform is on the [Releases page](../../releases/tag/latest).
+[![CI](https://github.com/irteamspeak/DuskHope/actions/workflows/ci.yml/badge.svg)](https://github.com/irteamspeak/DuskHope/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/irteamspeak/DuskHope?include_prereleases)](https://github.com/irteamspeak/DuskHope/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Low-latency voice (and later video) chat in Rust. Think TeamSpeak, built for performance.
+
+## Install
+
+Get a build from the [Releases page](https://github.com/irteamspeak/DuskHope/releases).
+
+| System | File | Then |
+|---|---|---|
+| Windows x64 | `DuskHope-windows-x64.exe` | run it; the build is unsigned, so SmartScreen asks first |
+| Linux x64 (Ubuntu 22.04 or newer) | `DuskHope-linux-x64.tar.gz` | `tar -xzf DuskHope-linux-x64.tar.gz && ./duskhope-client-app` |
+| macOS, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack and run; unsigned, so allow it under Privacy & Security |
+| Android arm64 | `DuskHope-android-arm64.apk` | sideload |
+
+To try it on one machine: start the server (below), connect to `localhost:7878`, then open a second
+client under another name. Use headphones.
 
 ## Layout
 
@@ -24,7 +40,7 @@ docker compose up -d --build        # host networking, port 7878 tcp+udp
 Open TCP and UDP 7878 in the firewall. Without Docker: `cargo run --release -p duskhope-server` (Linux).
 The server runs one UDP socket per CPU core (`SO_REUSEPORT`).
 
-**Client (Windows, Linux and macOS):** download the artifact from CI, or `cargo run --release -p duskhope-client-app`
+**Client (Windows, Linux and macOS):** use a release build (above), or `cargo run --release -p duskhope-client-app`
 (build deps: ALSA, cmake, xkbcommon, wayland, GTK3 dev packages — e.g. Debian/Ubuntu `libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev`, Fedora `alsa-lib-devel cmake libxkbcommon-devel wayland-devel gtk3-devel`, Arch `alsa-lib cmake libxkbcommon wayland gtk3`). Connect to `host:7878`.
 Push-to-talk: pick it under the gear next to your name, then hold `` ` `` in the client window.
 
@@ -87,13 +103,29 @@ Control and file connections run over TLS 1.2/1.3 (rustls); the per-session voic
 * Receiver: per-speaker adaptive-free jitter buffer (40 ms), FEC/PLC on loss, constant-power stereo pan per speaker (`Client::set_spatial`) as the hook for 3D audio.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
 
+## Development
+
+```bash
+cargo build -p duskhope-server            # the client tests start this binary
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Releasing
+
+1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
+2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
+
+For Android updates to install over an older version, add the repository secrets
+`ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`) and `ANDROID_KEYSTORE_PASSWORD` before the first
+release, and keep the keystore somewhere safe.
+
 ## Roadmap
 
-1. **Now:** voice, chat, file sharing, Windows client.
-2. Security: accounts/permissions (TLS is done).
-3. Video (hardware H.264/AV1, simulcast through the same relay).
-4. Music bot, 3D audio (HRTF).
-5. Global push-to-talk hotkeys, jitter-buffer adaptation, `recvmmsg`/io_uring server path.
+1. Accounts and channel permissions.
+2. Video (hardware H.264/AV1, simulcast through the same relay).
+3. 3D audio (HRTF).
+4. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
 
 ## Third-party assets
 

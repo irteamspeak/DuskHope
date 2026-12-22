@@ -39,6 +39,8 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 }
 
 fn tls_connect(port: u16) -> Tls {
+    // Ring keeps the build free of aws-lc; moving to it is what post-quantum TLS needs.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

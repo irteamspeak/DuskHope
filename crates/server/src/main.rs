@@ -18,13 +18,12 @@ use duskhope_protocol::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
 };
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
 use limits::Login;
-use state::{Session, State};
+use state::{Outbox, Session, State};
 
 pub type Conn = tokio_rustls::server::TlsStream<TcpStream>;
 
@@ -187,8 +186,9 @@ async fn control_session(
     anyhow::ensure!(!name.is_empty(), "empty name");
 
     let (mut rd, mut wr) = tokio::io::split(sock);
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
-    let session = state.add_session(name.clone(), tx.clone());
+    let (outbox, mut rx) = Outbox::new();
+    let overflow = outbox.overflow.clone();
+    let session = state.add_session(name.clone(), outbox);
     info!("{peer}: {name} logged in as #{}", session.id);
 
     let writer = tokio::spawn(async move {
@@ -201,7 +201,8 @@ async fn control_session(
     });
 
     let mut buf = Vec::new();
-    let result: anyhow::Result<()> = async {
+    let mut limit = limits::RateLimit::new(std::time::Instant::now());
+    let reader = async {
         loop {
             let mut len = [0u8; 4];
             rd.read_exact(&mut len).await?;
@@ -209,7 +210,12 @@ async fn control_session(
             anyhow::ensure!(len <= MAX_FRAME, "frame too large");
             buf.resize(len, 0);
             rd.read_exact(&mut buf).await?;
-            match decode_body::<ClientMsg>(&buf)? {
+            let msg = decode_body::<ClientMsg>(&buf)?;
+            if !matches!(msg, ClientMsg::Ping(_)) && !limit.allow(std::time::Instant::now()) {
+                session.tx.send(ServerMsg::Error("you are sending too fast".into()));
+                continue;
+            }
+            match msg {
                 ClientMsg::Join { channel } => state.move_user(&session, channel),
                 ClientMsg::Chat { text } => {
                     if text.len() <= MAX_CHAT_LEN && !text.trim().is_empty() {
@@ -217,12 +223,15 @@ async fn control_session(
                     }
                 }
                 ClientMsg::Ping(n) => {
-                    let _ = tx.send(ServerMsg::Pong(n));
+                    session.tx.send(ServerMsg::Pong(n));
                 }
             }
         }
-    }
-    .await;
+    };
+    let result: anyhow::Result<()> = tokio::select! {
+        result = reader => result,
+        () = overflow.notified() => Err(anyhow::anyhow!("client stopped reading")),
+    };
 
     state.remove_session(&session);
     info!("{peer}: {} left", session.name);
