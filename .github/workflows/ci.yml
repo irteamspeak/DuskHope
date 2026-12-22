@@ -1,5 +1,18 @@
 name: ci
-on: [push, pull_request]
+# Pull requests run the quick checks. Platform builds run on main, on v* tags, or by hand
+# (Actions → ci → Run workflow) when a change needs them before merging.
+on:
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+# A newer push to a pull request replaces the run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -14,6 +27,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   client:
+    if: github.event_name != 'pull_request'
     strategy:
       matrix:
         os: [windows-latest, ubuntu-22.04, macos-latest]
@@ -42,6 +56,7 @@ jobs:
       - run: cargo test -p duskhope-protocol -p duskhope-server
       - run: docker build -t duskhope-server .
   android:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
