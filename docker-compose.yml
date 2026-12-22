@@ -1,6 +1,7 @@
 services:
   duskhope:
     build: .
+    image: duskhope-server
     restart: unless-stopped
     # Host networking skips Docker's NAT/conntrack for UDP: lowest latency and CPU.
     network_mode: host
@@ -8,6 +9,7 @@ services:
       # Empty: a password is generated and printed (docker compose logs duskhope).
       DUSKHOPE_PASSWORD: ${DUSKHOPE_PASSWORD:-}
       DUSKHOPE_OPEN: ${DUSKHOPE_OPEN:-false}
+      DUSKHOPE_CHANNELS: ${DUSKHOPE_CHANNELS:-}
     volumes:
       - duskhope-data:/data
 volumes:

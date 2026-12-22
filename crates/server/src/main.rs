@@ -61,6 +61,12 @@ struct Args {
     /// Let anyone log in without a password (also DUSKHOPE_OPEN=true).
     #[arg(long, env = "DUSKHOPE_OPEN", action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
     open: bool,
+    /// Channel names, comma separated; everyone starts in the first (also DUSKHOPE_CHANNELS).
+    #[arg(long, env = "DUSKHOPE_CHANNELS", value_delimiter = ',')]
+    channels: Vec<String>,
+    /// Keep the number of connected users in this file, so an update can wait for an empty server.
+    #[arg(long)]
+    status_file: Option<PathBuf>,
     /// UDP receive sockets (SO_REUSEPORT); 0 = one per CPU core.
     #[arg(long, default_value_t = 0)]
     voice_workers: usize,
@@ -79,7 +85,8 @@ async fn main() -> anyhow::Result<()> {
     let (used, last_file) = limits::scan_files(&args.files_dir)?;
     info!("{} MiB of {} MiB file storage used", used >> 20, args.max_storage_mib);
     let storage = limits::Storage::new(used, args.max_storage_mib << 20);
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1));
+    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone()));
+    state.write_status(0);
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
             std::thread::available_parallelism().map_or(1, |n| n.get())

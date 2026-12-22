@@ -61,6 +61,18 @@ struct Tables {
     members: HashMap<ChannelId, Vec<Arc<Session>>>,
 }
 
+const DEFAULT_CHANNELS: [&str; 5] = ["Lobby", "General", "Gaming", "Music", "AFK"];
+const MAX_CHANNELS: usize = 64;
+
+/// The server's channels from the configured names, or the default set if there are none.
+pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
+    let mut names: Vec<String> = names.iter().map(|n| n.trim().chars().take(32).collect()).filter(|n: &String| !n.is_empty()).collect();
+    if names.is_empty() {
+        names = DEFAULT_CHANNELS.map(String::from).to_vec();
+    }
+    names.into_iter().take(MAX_CHANNELS).enumerate().map(|(i, name)| ChannelInfo { id: i as u32, name }).collect()
+}
+
 pub struct State {
     tables: RwLock<Tables>,
     pub channels: Vec<ChannelInfo>,
@@ -72,15 +84,11 @@ pub struct State {
     pub password: Option<String>,
     pub storage: Storage,
     pub logins: LoginGuard,
+    status_file: Option<PathBuf>,
 }
 
 impl State {
-    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64) -> Self {
-        let channels = ["Lobby", "General", "Gaming", "Music", "AFK"]
-            .iter()
-            .enumerate()
-            .map(|(i, n)| ChannelInfo { id: i as u32, name: n.to_string() })
-            .collect();
+    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>) -> Self {
         Self {
             tables: RwLock::default(),
             channels,
@@ -92,6 +100,16 @@ impl State {
             password,
             storage,
             logins: LoginGuard::default(),
+            status_file,
+        }
+    }
+
+    /// Number of connected users. Called under the tables lock, so writes stay in order.
+    pub fn write_status(&self, users: usize) {
+        if let Some(path) = &self.status_file {
+            if let Err(e) = std::fs::write(path, users.to_string()) {
+                tracing::warn!("cannot write {}: {e}", path.display());
+            }
         }
     }
 
@@ -119,6 +137,7 @@ impl State {
         }
         t.sessions.insert(id, s.clone());
         t.members.entry(0).or_default().push(s.clone());
+        self.write_status(t.sessions.len());
         let files = self.files.read().values().cloned().collect();
         s.tx.send(ServerMsg::Welcome {
             user: id,
@@ -134,6 +153,7 @@ impl State {
     pub fn remove_session(&self, s: &Arc<Session>) {
         let mut t = self.tables.write();
         t.sessions.remove(&s.id);
+        self.write_status(t.sessions.len());
         let ch = s.channel.load(Ordering::Relaxed);
         if let Some(m) = t.members.get_mut(&ch) {
             m.retain(|u| u.id != s.id);
@@ -208,4 +228,16 @@ impl State {
 
 fn user_info(s: &Session) -> UserInfo {
     UserInfo { id: s.id, name: s.name.clone(), channel: s.channel.load(Ordering::Relaxed) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channels_come_from_the_configured_names_or_the_defaults() {
+        let names = |list: &[&str]| channels(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names(&[" Lobby ", "", "Squad 1"]), ["Lobby", "Squad 1"]);
+        assert_eq!(names(&[""]), DEFAULT_CHANNELS);
+    }
 }

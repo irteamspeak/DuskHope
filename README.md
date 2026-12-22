@@ -34,8 +34,20 @@ client under another name. Use headphones.
 **Server (Linux, Docker only):**
 
 ```bash
-docker compose up -d --build        # host networking, port 7878 tcp+udp
+git clone https://github.com/irteamspeak/DuskHope && cd DuskHope
+./server.sh install gaming      # or community, team, minimal; asks for a password
+./server.sh update              # newest release (main until there is one), then restart
+./server.sh rollback            # back to the version before the last update
+./server.sh auto on             # install new releases by itself while nobody is connected
 ```
+
+Settings are in `.env`: `DUSKHOPE_CHANNELS` (comma separated, everyone starts in the first) and
+`DUSKHOPE_PASSWORD`. After editing it, run `docker compose up -d`. Shared files and the server
+certificate live in a Docker volume and survive updates. An update disconnects users, who then reconnect.
+
+With `auto on`, cron checks every 15 minutes and installs a new `v*` release (never unreleased commits)
+once nobody has been connected for 10 minutes. A release that fails to start is rolled back and not
+retried. See `update.log`; `./server.sh auto off` turns it off.
 
 Open TCP and UDP 7878 in the firewall. Without Docker: `cargo run --release -p duskhope-server` (Linux).
 The server runs one UDP socket per CPU core (`SO_REUSEPORT`).

@@ -19,6 +19,15 @@ impl Drop for Guard {
     }
 }
 
+/// Waits until the server accepts connections, however busy the machine is.
+fn wait_for(port: u16) {
+    let started = std::time::Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(20), "server did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
 #[derive(Debug)]
@@ -97,7 +106,7 @@ fn chat_and_voice() {
             .spawn()
             .unwrap(),
     );
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for(port);
 
     let mut a = login(port, "alice");
     let mut b = login(port, "bob");
@@ -157,7 +166,7 @@ fn plaintext_connection_is_rejected() {
             .spawn()
             .unwrap(),
     );
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for(port);
     let mut raw = TcpStream::connect(("127.0.0.1", port)).unwrap();
     raw.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     raw.write_all(&encode_frame(&Hello::Control { name: "eve".into(), password: String::new() }).unwrap()).unwrap();
@@ -177,7 +186,7 @@ fn server_password() {
             .spawn()
             .unwrap(),
     );
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for(port);
 
     let attempt = |pw: &str| {
         let mut tcp = tls_connect(port);
@@ -204,7 +213,7 @@ fn serve(port: u16, dir: &std::path::Path, extra: &[&str]) -> Guard {
             .spawn()
             .unwrap(),
     );
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for(port);
     guard
 }
 
@@ -259,5 +268,22 @@ fn generated_password_and_storage_limit_survive_a_restart() {
     assert!(upload(port, file_token, b"new"));
     assert_eq!(std::fs::read(dir.join("1.bin")).unwrap(), body, "the earlier file must not be overwritten");
     assert_eq!(std::fs::read(dir.join("2.bin")).unwrap(), b"new");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn status_file_counts_connected_users() {
+    let port = 47_883;
+    let dir = std::env::temp_dir().join(format!("duskhope-e2e-status-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = dir.join("users");
+    let _server = serve(port, &dir, &["--open", "--status-file", status.to_str().unwrap()]);
+    let count = || std::fs::read_to_string(&status).unwrap();
+    assert_eq!(count(), "0");
+    let session = login_as(port, "");
+    assert_eq!(count(), "1");
+    drop(session);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(), "0");
     let _ = std::fs::remove_dir_all(&dir);
 }
