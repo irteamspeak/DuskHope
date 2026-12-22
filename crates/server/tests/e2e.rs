@@ -9,7 +9,7 @@ use std::{
 };
 
 use duskhope_protocol::{
-    decode_body, encode_frame, voice::VoiceCipher, ClientMsg, Hello, ServerMsg,
+    decode_body, encode_frame, voice::VoiceCipher, ClientMsg, FileReq, FileResp, Hello, ServerMsg,
 };
 
 struct Guard(Child);
@@ -91,7 +91,7 @@ fn chat_and_voice() {
     let dir = std::env::temp_dir().join("duskhope-e2e-files");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
-            .args(["--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+            .args(["--open", "--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
             .spawn()
             .unwrap(),
     );
@@ -151,7 +151,7 @@ fn plaintext_connection_is_rejected() {
     let dir = std::env::temp_dir().join("duskhope-e2e-files2");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
-            .args(["--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+            .args(["--open", "--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
             .spawn()
             .unwrap(),
     );
@@ -185,4 +185,77 @@ fn server_password() {
     assert!(matches!(attempt("wrong"), ServerMsg::Error(_)));
     assert!(matches!(attempt(""), ServerMsg::Error(_)));
     assert!(matches!(attempt("hunter2"), ServerMsg::Welcome { .. }));
+    // Two misses so far; eight more and even the right password is refused.
+    for _ in 0..8 {
+        assert!(matches!(attempt("wrong"), ServerMsg::Error(_)));
+    }
+    assert!(matches!(attempt("hunter2"), ServerMsg::Error(e) if e.contains("too many")));
+}
+
+fn serve(port: u16, dir: &std::path::Path, extra: &[&str]) -> Guard {
+    let guard = Guard(
+        Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
+            .args(["--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+            .args(extra)
+            .env_remove("DUSKHOPE_PASSWORD")
+            .env_remove("DUSKHOPE_OPEN")
+            .spawn()
+            .unwrap(),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    guard
+}
+
+fn login_as(port: u16, password: &str) -> (Tls, ServerMsg) {
+    let mut tcp = tls_connect(port);
+    tcp.write_all(&encode_frame(&Hello::Control { name: "up".into(), password: password.into() }).unwrap()).unwrap();
+    let msg = read_msg(&mut tcp);
+    (tcp, msg)
+}
+
+fn read_resp(s: &mut Tls) -> FileResp {
+    let mut len = [0u8; 4];
+    s.read_exact(&mut len).unwrap();
+    let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
+    s.read_exact(&mut buf).unwrap();
+    decode_body(&buf).unwrap()
+}
+
+/// Uploads `body`; false if the server refuses it.
+fn upload(port: u16, token: [u8; 16], body: &[u8]) -> bool {
+    let mut s = tls_connect(port);
+    let req = FileReq::Upload { token, name: "a".into(), size: body.len() as u64 };
+    s.write_all(&encode_frame(&Hello::File(req)).unwrap()).unwrap();
+    if matches!(read_resp(&mut s), FileResp::Err(_)) {
+        return false;
+    }
+    s.write_all(body).unwrap();
+    matches!(read_resp(&mut s), FileResp::Ok { .. })
+}
+
+#[test]
+fn generated_password_and_storage_limit_survive_a_restart() {
+    let port = 47_882;
+    let dir = std::env::temp_dir().join(format!("duskhope-e2e-limits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let limit = ["--max-storage-mib", "1"];
+    let body = vec![7u8; 600 * 1024];
+
+    let server = serve(port, &dir, &limit);
+    assert!(matches!(login_as(port, "").1, ServerMsg::Error(_)), "no password set must not mean open");
+    let password = std::fs::read_to_string(dir.join("tls/password")).unwrap();
+    let (_session, ServerMsg::Welcome { file_token, .. }) = login_as(port, &password) else { panic!("no welcome") };
+    assert!(upload(port, file_token, &body));
+    assert!(!upload(port, file_token, &body), "over the storage limit");
+    drop(server);
+    std::thread::sleep(Duration::from_millis(300));
+
+    let _server = serve(port, &dir, &limit);
+    let (_session, ServerMsg::Welcome { file_token, .. }) = login_as(port, &password) else { panic!("password changed") };
+    assert!(!upload(port, file_token, &body), "earlier files still count");
+    assert!(upload(port, file_token, b"new"));
+    assert_eq!(std::fs::read(dir.join("1.bin")).unwrap(), body, "the earlier file must not be overwritten");
+    assert_eq!(std::fs::read(dir.join("2.bin")).unwrap(), b"new");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -15,6 +15,8 @@ use duskhope_protocol::{
 use parking_lot::RwLock;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::limits::{LoginGuard, Storage};
+
 pub struct Session {
     pub id: UserId,
     pub name: String,
@@ -46,10 +48,12 @@ pub struct State {
     pub files_dir: PathBuf,
     pub max_file_bytes: u64,
     pub password: Option<String>,
+    pub storage: Storage,
+    pub logins: LoginGuard,
 }
 
 impl State {
-    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>) -> Self {
+    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64) -> Self {
         let channels = ["Lobby", "General", "Gaming", "Music", "AFK"]
             .iter()
             .enumerate()
@@ -60,10 +64,12 @@ impl State {
             channels,
             files: RwLock::default(),
             next_user: AtomicU32::new(1),
-            next_file: AtomicU64::new(1),
+            next_file: AtomicU64::new(first_file),
             files_dir,
             max_file_bytes,
             password,
+            storage,
+            logins: LoginGuard::default(),
         }
     }
 

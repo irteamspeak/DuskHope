@@ -4,6 +4,7 @@
 //! then re-encrypted and forwarded to the other members of the sender's channel.
 
 mod files;
+mod limits;
 mod state;
 mod tls;
 mod voice;
@@ -22,6 +23,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
+use limits::Login;
 use state::{Session, State};
 
 pub type Conn = tokio_rustls::server::TlsStream<TcpStream>;
@@ -38,6 +40,9 @@ struct Args {
     /// Max size of one shared file in MiB.
     #[arg(long, default_value_t = 512)]
     max_file_mib: u64,
+    /// Max total size of all shared files in MiB.
+    #[arg(long, default_value_t = 10_240)]
+    max_storage_mib: u64,
     /// PEM certificate chain (e.g. Let's Encrypt). Omit to use a self-signed certificate.
     #[arg(long, requires = "tls_key")]
     tls_cert: Option<PathBuf>,
@@ -50,9 +55,13 @@ struct Args {
     /// Extra DNS names / IPs for the self-signed certificate.
     #[arg(long)]
     tls_name: Vec<String>,
-    /// Require this password to log in (also read from DUSKHOPE_PASSWORD).
+    /// Password required to log in (also read from DUSKHOPE_PASSWORD). If unset, one is
+    /// generated, kept in --tls-dir and printed at startup.
     #[arg(long, env = "DUSKHOPE_PASSWORD", hide_env_values = true)]
     password: Option<String>,
+    /// Let anyone log in without a password (also DUSKHOPE_OPEN=true).
+    #[arg(long, env = "DUSKHOPE_OPEN", action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
+    open: bool,
     /// UDP receive sockets (SO_REUSEPORT); 0 = one per CPU core.
     #[arg(long, default_value_t = 0)]
     voice_workers: usize,
@@ -67,7 +76,11 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::fs::create_dir_all(&args.files_dir).await?;
     let acceptor = tls::acceptor(args.tls_cert.as_deref(), args.tls_key.as_deref(), &args.tls_dir, &args.tls_name)?;
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, args.password.clone()));
+    let password = login_password(args.password.clone(), args.open, &args.tls_dir)?;
+    let (used, last_file) = limits::scan_files(&args.files_dir)?;
+    info!("{} MiB of {} MiB file storage used", used >> 20, args.max_storage_mib);
+    let storage = limits::Storage::new(used, args.max_storage_mib << 20);
+    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1));
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
             std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -92,6 +105,30 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+}
+
+/// The configured password, else the generated one from an earlier run, else a new one.
+fn login_password(given: Option<String>, open: bool, dir: &std::path::Path) -> anyhow::Result<Option<String>> {
+    if let Some(password) = given.filter(|p| !p.is_empty()) {
+        return Ok(Some(password));
+    }
+    if open {
+        warn!("running open: anyone who can reach this server can log in");
+        return Ok(None);
+    }
+    let path = dir.join("password");
+    let password = match std::fs::read_to_string(&path) {
+        Ok(saved) if !saved.trim().is_empty() => saved.trim().to_string(),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {
+            let new = format!("{:016x}", rand::random::<u64>());
+            std::fs::create_dir_all(dir)?;
+            tls::write_private(&path, new.as_bytes())?;
+            new
+        }
+    };
+    warn!("no password set, using the generated one: {password} (saved in {})", path.display());
+    Ok(Some(password))
 }
 
 /// Constant-time comparison so password checks don't leak length-of-match timing.
@@ -122,10 +159,16 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
     match decode_body::<Hello>(&buf)? {
         Hello::Control { name, password } => {
             if let Some(want) = &state.password {
-                if !ct_eq(want.as_bytes(), password.as_bytes()) {
-                    let _ = sock.write_all(&encode_frame(&ServerMsg::Error("wrong password".into()))?).await;
+                let correct = ct_eq(want.as_bytes(), password.as_bytes());
+                let refusal = match state.logins.attempt(peer.ip(), correct, std::time::Instant::now()) {
+                    Login::Ok => None,
+                    Login::Wrong => Some("wrong password"),
+                    Login::Blocked => Some("too many wrong passwords, try again in a minute"),
+                };
+                if let Some(why) = refusal {
+                    let _ = sock.write_all(&encode_frame(&ServerMsg::Error(why.into()))?).await;
                     let _ = sock.shutdown().await;
-                    anyhow::bail!("wrong password");
+                    anyhow::bail!(why);
                 }
             }
             control_session(state, sock, peer, name).await

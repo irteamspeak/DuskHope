@@ -30,9 +30,18 @@ Push-to-talk: pick it under the gear next to your name, then hold `` ` `` in the
 
 ## Server password
 
-Set `DUSKHOPE_PASSWORD` (or `--password`) to require a password at login, e.g. in `docker-compose.yml`:
-`environment: [DUSKHOPE_PASSWORD=your-secret]`. Clients save the password in the OS keychain
-(Keychain / Credential Manager / Secret Service), never in a plain file.
+Set `DUSKHOPE_PASSWORD` (or `--password`) to choose the password, e.g.
+`DUSKHOPE_PASSWORD=your-secret docker compose up -d`. Without one the server generates a password, keeps
+it in `--tls-dir` and prints it at startup (`docker compose logs duskhope`). For a server anyone may join,
+set `DUSKHOPE_OPEN=true` (or pass `--open`). Ten wrong passwords from one address block it for a minute.
+Clients save the password in the OS keychain (Keychain / Credential Manager / Secret Service), never in
+a plain file.
+
+## Shared files
+
+One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storage-mib`); further uploads
+are refused. Files stay on disk after a restart and still count, though they are no longer listed: delete
+them from the files directory (`/data/files` in Docker) and restart to free the space.
 
 ## Soundboard
 
