@@ -10,10 +10,14 @@ use std::{
 
 use duskhope_protocol::{UserId, FRAME_SAMPLES};
 
+use crate::sound::{limit, Player};
+
 /// Frames to collect before starting playback of a talk spurt (jitter buffer depth).
 const PREBUFFER: usize = 2;
 /// Queue length above which we drop old audio to cap latency.
 const MAX_QUEUED: usize = 8;
+/// Hard limit on queued packets (1 s), for when nothing is playing them.
+const MAX_WAITING: usize = 50;
 /// A sequence jump larger than this is treated as silence, not loss.
 const MAX_GAP: u64 = 5;
 const SPEAKING_HOLD: Duration = Duration::from_millis(200);
@@ -23,7 +27,6 @@ struct Peer {
     q: BTreeMap<u64, Vec<u8>>,
     next: Option<u64>,
     starve: u32,
-    last_voice: Option<Instant>,
     last_rx: Instant,
     /// -1.0 (left) … +1.0 (right)
     pan: f32,
@@ -37,7 +40,6 @@ impl Peer {
             q: BTreeMap::new(),
             next: None,
             starve: 0,
-            last_voice: None,
             last_rx: Instant::now(),
             pan: 0.0,
             gain: 1.0,
@@ -119,6 +121,8 @@ impl Peer {
 #[derive(Default)]
 pub struct Mixer {
     peers: HashMap<UserId, Peer>,
+    /// Our own soundboard clips, played back locally so we hear them too.
+    pub(crate) sounds: Player,
 }
 
 impl Mixer {
@@ -132,6 +136,10 @@ impl Mixer {
         };
         peer.last_rx = Instant::now();
         peer.q.insert(seq, opus.to_vec());
+        // Playback normally empties this; without a working speaker nothing does.
+        while peer.q.len() > MAX_WAITING {
+            peer.q.pop_first();
+        }
     }
 
     /// Position a speaker in the stereo field. Hook for 3D audio.
@@ -150,11 +158,12 @@ impl Mixer {
         self.peers.remove(&user);
     }
 
+    /// Whose voice is arriving. Does not depend on playback, so it works without speakers too.
     pub fn speaking(&self) -> Vec<UserId> {
         let now = Instant::now();
         self.peers
             .iter()
-            .filter(|(_, p)| p.last_voice.is_some_and(|t| now.duration_since(t) < SPEAKING_HOLD))
+            .filter(|(_, p)| now.duration_since(p.last_rx) < SPEAKING_HOLD)
             .map(|(&u, _)| u)
             .collect()
     }
@@ -166,7 +175,6 @@ impl Mixer {
         let now = Instant::now();
         for p in self.peers.values_mut() {
             if p.pull(&mut pcm) {
-                p.last_voice = Some(now);
                 let a = (p.pan + 1.0) * std::f32::consts::FRAC_PI_4;
                 // Constant-power pan; centre = 0.707 each side.
                 let (l, r) = (a.cos() * p.gain, a.sin() * p.gain);
@@ -176,9 +184,36 @@ impl Mixer {
                 }
             }
         }
+        if self.sounds.active() {
+            pcm.fill(0.0);
+            self.sounds.mix_into(&mut pcm);
+            for (o, s) in out.chunks_exact_mut(2).zip(pcm.iter()) {
+                // Centre of the constant-power pan law, like a voice.
+                o[0] += s * std::f32::consts::FRAC_1_SQRT_2;
+                o[1] += s * std::f32::consts::FRAC_1_SQRT_2;
+            }
+        }
         for s in out.iter_mut() {
-            *s = s.clamp(-1.0, 1.0);
+            *s = limit(*s);
         }
         self.peers.retain(|_, p| now.duration_since(p.last_rx) < Duration::from_secs(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a speaker nobody calls `mix_frame`: people must still show as speaking, and their
+    /// voice must not pile up in memory.
+    #[test]
+    fn works_without_playback() {
+        let mut m = Mixer::default();
+        for seq in 0..1000 {
+            m.push(7, seq, &[0; 4]);
+        }
+        assert_eq!(m.speaking(), [7]);
+        assert_eq!(m.peers[&7].q.len(), MAX_WAITING);
+        assert_eq!(*m.peers[&7].q.last_key_value().unwrap().0, 999);
     }
 }

@@ -1,0 +1,218 @@
+//! A live connection: its state, and how events from the engine change it. No drawing here.
+
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use crossbeam_channel::Receiver;
+use duskhope_client_core::{ChannelId, ChannelNode, Client, Event, FileInfo, Transfer, UserId, UserInfo};
+
+/// Chat lines kept per channel.
+const MAX_LINES: usize = 1000;
+
+pub struct ChatLine {
+    pub id: u64,
+    pub from: String,
+    pub text: String,
+    pub ts_ms: u64,
+    pub system: bool,
+    /// Drawn height, known once the line has been on screen.
+    pub height: Option<f32>,
+}
+
+pub struct Session {
+    pub client: Client,
+    pub me: UserId,
+    pub title: String,
+    /// As typed on the connect screen.
+    pub address: String,
+    pub channels: Vec<ChannelNode>,
+    pub users: HashMap<UserId, UserInfo>,
+    pub chat: HashMap<ChannelId, Vec<ChatLine>>,
+    pub files: Vec<FileInfo>,
+    pub transfers: Vec<(Receiver<Transfer>, Transfer)>,
+    pub rtt_ms: Option<f32>,
+    pub input: String,
+    pub disconnected: Option<String>,
+    next_line: u64,
+    started: Instant,
+}
+
+impl Session {
+    pub fn new(client: Client, title: String, address: String, nickname: String) -> Self {
+        let w = client.welcome.clone();
+        let mut users: HashMap<UserId, UserInfo> = w.users.into_iter().map(|u| (u.id, u)).collect();
+        // DuskHope's welcome omits our own entry; TeamSpeak's snapshot already has the real one.
+        users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, channel: 0 });
+        Self {
+            client,
+            me: w.user,
+            title,
+            address,
+            channels: w.channels,
+            users,
+            chat: HashMap::new(),
+            files: w.files,
+            transfers: Vec::new(),
+            rtt_ms: None,
+            input: String::new(),
+            disconnected: None,
+            next_line: 0,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn name(&self, id: UserId) -> String {
+        self.users.get(&id).map_or_else(|| format!("#{id}"), |u| u.name.clone())
+    }
+
+    pub fn my_channel(&self) -> ChannelId {
+        self.users.get(&self.me).map_or(0, |u| u.channel)
+    }
+
+    fn push(&mut self, ch: ChannelId, from: String, text: String, ts_ms: u64, system: bool) {
+        let lines = self.chat.entry(ch).or_default();
+        if lines.len() >= MAX_LINES {
+            lines.drain(..MAX_LINES / 10);
+        }
+        lines.push(ChatLine { id: self.next_line, from, text, ts_ms, system, height: None });
+        self.next_line += 1;
+    }
+
+    fn system(&mut self, ch: ChannelId, text: String) {
+        self.push(ch, String::new(), text, 0, true);
+    }
+
+    /// Take in everything that happened since the last call.
+    pub fn pump(&mut self) {
+        let events: Vec<Event> = self.client.poll_events().collect();
+        for ev in events {
+            self.apply(ev);
+        }
+        for (rx, t) in self.transfers.iter_mut() {
+            for upd in rx.try_iter() {
+                if upd.finished {
+                    t.finished = true;
+                    t.error = upd.error;
+                } else {
+                    *t = upd;
+                }
+            }
+        }
+        // Finished ones speak for themselves (the file shows up); failures stay until dismissed.
+        self.transfers.retain(|(_, t)| !t.finished || t.error.is_some());
+    }
+
+    fn apply(&mut self, ev: Event) {
+        match ev {
+            Event::Snapshot { channels, users } => self.snapshot(channels, users),
+            Event::UserJoined(u) => {
+                self.system(u.channel, format!("{} connected", u.name));
+                self.users.insert(u.id, u);
+            }
+            Event::UserLeft(id) => {
+                if let Some(u) = self.users.remove(&id) {
+                    self.system(u.channel, format!("{} disconnected", u.name));
+                }
+            }
+            Event::UserMoved { user, channel } => {
+                let name = self.name(user);
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.channel = channel;
+                }
+                self.system(channel, format!("{name} joined the channel"));
+            }
+            Event::Chat { from, channel, text, ts_ms } => {
+                let from = self.name(from);
+                self.push(channel, from, text, ts_ms, false);
+            }
+            Event::FileShared(f) => {
+                self.system(f.channel, format!("{} shared “{}”", self.name(f.from), f.name));
+                self.files.push(f);
+            }
+            Event::Rtt(d) => self.rtt_ms = Some(d.as_secs_f32() * 1000.0),
+            Event::ServerError(e) => self.system(self.my_channel(), format!("Server: {e}")),
+            Event::Disconnected(r) => self.disconnected = Some(r),
+            Event::Transfer(_) => {}
+        }
+    }
+
+    fn snapshot(&mut self, channels: Vec<ChannelNode>, users: Vec<UserInfo>) {
+        let new: HashMap<UserId, UserInfo> = users.into_iter().map(|u| (u.id, u)).collect();
+        let mut notes = Vec::new();
+        // Right after login the server is still listing who was already there.
+        if self.started.elapsed() > Duration::from_secs(3) {
+            for (id, u) in new.iter().filter(|(id, _)| **id != self.me) {
+                match self.users.get(id) {
+                    None => notes.push((u.channel, format!("{} connected", u.name))),
+                    Some(old) if old.channel != u.channel => notes.push((u.channel, format!("{} joined the channel", u.name))),
+                    _ => {}
+                }
+            }
+            for (_, u) in self.users.iter().filter(|(id, _)| !new.contains_key(id)) {
+                notes.push((u.channel, format!("{} disconnected", u.name)));
+            }
+        }
+        self.users = new;
+        self.channels = channels;
+        for (ch, text) in notes {
+            self.system(ch, text);
+        }
+    }
+}
+
+/// How a TeamSpeak channel is meant to look. Admins build headings and dividers out of channels
+/// named like `[cspacer1]Gaming` or `[*spacer2]_`.
+#[derive(Debug, PartialEq)]
+pub enum ChannelLook<'a> {
+    Normal,
+    Divider,
+    Heading(Align, &'a str),
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub fn channel_look(c: &ChannelNode) -> ChannelLook<'_> {
+    // TeamSpeak only treats top-level channels this way.
+    let tag = (c.depth == 0).then(|| c.name.strip_prefix('[')?.split_once(']')).flatten();
+    let Some((tag, text)) = tag else { return ChannelLook::Normal };
+    let Some(at) = tag.find("spacer") else { return ChannelLook::Normal };
+    let align = match &tag[..at] {
+        "" | "l" => Align::Left,
+        "c" => Align::Center,
+        "r" => Align::Right,
+        "*" => return ChannelLook::Divider,
+        _ => return ChannelLook::Normal,
+    };
+    let text = text.trim();
+    if text.chars().all(|c| !c.is_alphanumeric()) {
+        return ChannelLook::Divider; // "---", "___", "..." or nothing at all
+    }
+    ChannelLook::Heading(align, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spacer_channels() {
+        let look = |name: &str, depth| {
+            let c = ChannelNode { id: 1, name: name.into(), depth };
+            format!("{:?}", channel_look(&c))
+        };
+        assert_eq!(look("Lobby", 0), "Normal");
+        assert_eq!(look("[VIP] Room", 0), "Normal");
+        assert_eq!(look("[cspacer1] Gaming ", 0), "Heading(Center, \"Gaming\")");
+        assert_eq!(look("[spacer]بازی", 0), "Heading(Left, \"بازی\")");
+        assert_eq!(look("[*spacer3]_", 0), "Divider");
+        assert_eq!(look("[lspacer3]---", 0), "Divider");
+        assert_eq!(look("[cspacer1]Gaming", 1), "Normal");
+    }
+}

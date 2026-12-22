@@ -13,11 +13,13 @@ crossbeam-channel = "0.5.17"
 dirs = "7.0.0"
 duskhope-protocol = { version = "0.1.0", path = "../protocol" }
 futures = "0.3.34"
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 parking_lot = "0.13.0"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde = "1.0.230"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "adpcm", "all-meta", "flac", "isomp4", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1.45"

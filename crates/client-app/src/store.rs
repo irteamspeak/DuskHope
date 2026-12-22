@@ -6,8 +6,10 @@ use std::{fs, path::PathBuf, sync::mpsc::Sender};
 #[cfg(not(target_os = "android"))]
 use std::thread;
 
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = "DuskHope";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -15,15 +17,6 @@ pub enum Kind {
     #[default]
     Dusk,
     TeamSpeak,
-}
-
-impl Kind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Dusk => "DuskHope",
-            Kind::TeamSpeak => "TeamSpeak",
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -71,59 +64,77 @@ pub enum KeyMsg {
     Failed(String),
 }
 
-/// Fetch all saved passwords in the background.
-#[cfg(not(target_os = "android"))]
-pub fn load_passwords(ids: Vec<String>, tx: Sender<KeyMsg>) {
-    thread::spawn(move || {
-        for id in ids {
-            match keyring::Entry::new(SERVICE, &id).and_then(|e| e.get_password()) {
-                Ok(pw) => {
-                    let _ = tx.send(KeyMsg::Loaded(id, pw));
-                }
-                Err(keyring::Error::NoEntry) => {}
-                Err(e) => {
-                    let _ = tx.send(KeyMsg::Failed(format!("keychain: {e}")));
-                    return;
-                }
-            }
-        }
-    });
+/// Saved passwords in the OS keychain. Every call returns at once; the work happens on its own thread.
+pub struct Keychain {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    tx: Sender<KeyMsg>,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    ctx: egui::Context,
 }
 
-/// Store (or clear, when empty) a password in the background.
+impl Keychain {
+    pub fn new(tx: Sender<KeyMsg>, ctx: egui::Context) -> Self {
+        Self { tx, ctx }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
-pub fn set_password(id: String, password: String, tx: Sender<KeyMsg>) {
-    thread::spawn(move || {
-        let r = keyring::Entry::new(SERVICE, &id).and_then(|e| {
-            if password.is_empty() {
+impl Keychain {
+    fn run(&self, job: impl FnOnce(&dyn Fn(KeyMsg)) + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            job(&|m| {
+                let _ = tx.send(m);
+                ctx.request_repaint();
+            })
+        });
+    }
+
+    /// Fetch all saved passwords.
+    pub fn load(&self, ids: Vec<String>) {
+        self.run(move |send| {
+            for id in ids {
+                match keyring::Entry::new(SERVICE, &id).and_then(|e| e.get_password()) {
+                    Ok(pw) => send(KeyMsg::Loaded(id, pw)),
+                    Err(keyring::Error::NoEntry) => {}
+                    Err(e) => return send(KeyMsg::Failed(format!("Saved passwords are unavailable: {e}"))),
+                }
+            }
+        });
+    }
+
+    /// Store (or clear, when empty) a password.
+    pub fn set(&self, id: String, password: String) {
+        self.run(move |send| {
+            let r = keyring::Entry::new(SERVICE, &id).and_then(|e| {
+                if !password.is_empty() {
+                    return e.set_password(&password);
+                }
                 match e.delete_credential() {
                     Err(keyring::Error::NoEntry) => Ok(()),
                     r => r,
                 }
-            } else {
-                e.set_password(&password)
+            });
+            if let Err(e) = r {
+                send(KeyMsg::Failed(format!("Password not saved: {e}")));
             }
         });
-        if let Err(e) = r {
-            let _ = tx.send(KeyMsg::Failed(format!("password not saved: {e}")));
-        }
-    });
-}
+    }
 
-#[cfg(not(target_os = "android"))]
-pub fn delete_password(id: String) {
-    thread::spawn(move || {
-        if let Ok(e) = keyring::Entry::new(SERVICE, &id) {
-            let _ = e.delete_credential();
-        }
-    });
+    pub fn delete(&self, id: String) {
+        self.run(move |_| {
+            if let Ok(e) = keyring::Entry::new(SERVICE, &id) {
+                let _ = e.delete_credential();
+            }
+        });
+    }
 }
 
 // Android has no OS keychain backend wired up yet: saved connections keep name/address/nickname
 // but the password is not stored and must be typed each time.
 #[cfg(target_os = "android")]
-pub fn load_passwords(_ids: Vec<String>, _tx: Sender<KeyMsg>) {}
-#[cfg(target_os = "android")]
-pub fn set_password(_id: String, _password: String, _tx: Sender<KeyMsg>) {}
-#[cfg(target_os = "android")]
-pub fn delete_password(_id: String) {}
+impl Keychain {
+    pub fn load(&self, _ids: Vec<String>) {}
+    pub fn set(&self, _id: String, _password: String) {}
+    pub fn delete(&self, _id: String) {}
+}

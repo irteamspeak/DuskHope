@@ -1,0 +1,201 @@
+//! The connect screen: saved connections on the left, the form on the right.
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Sense, Stroke, Ui};
+use egui_phosphor::regular as icon;
+
+use crate::{
+    store::{Kind, Profile},
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
+    App,
+};
+
+enum Pick {
+    Select(usize),
+    Connect(usize),
+    Delete(usize),
+    New,
+}
+
+impl App {
+    pub(crate) fn login_ui(&mut self, ui: &mut Ui) {
+        let mut pick = None;
+        let side = egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14));
+        egui::Panel::left("profiles").exact_size(288.0).resizable(false).frame(side).show(ui, |ui| self.profiles_ui(ui, &mut pick));
+
+        let mut connect = false;
+        match pick {
+            Some(Pick::Select(i)) => self.select(i),
+            Some(Pick::Connect(i)) => {
+                self.select(i);
+                connect = true;
+            }
+            Some(Pick::Delete(i)) => self.delete_profile(i),
+            Some(Pick::New) => self.new_connection(),
+            None => {}
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| connect |= self.form_ui(ui));
+        if connect && self.pending.is_none() {
+            self.start_connect(ui.ctx());
+        }
+    }
+
+    fn profiles_ui(&mut self, ui: &mut Ui, pick: &mut Option<Pick>) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
+            theme::paint_logo(ui, r);
+            ui.label(RichText::new("DuskHope").font(theme::semibold(18.0)));
+        });
+        ui.add_space(12.0);
+        ui.label(RichText::new("Saved connections").size(12.0).color(MUTED));
+        egui::Panel::bottom("new").show_separator_line(false).frame(egui::Frame::new()).show(ui, |ui| {
+            let text = theme::with_icon(icon::PLUS, "New connection", 14.0, TEXT);
+            if ui.add_sized([ui.available_width(), 36.0], egui::Button::new(text)).clicked() {
+                *pick = Some(Pick::New);
+            }
+        });
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if self.profiles.is_empty() {
+                ui.label(RichText::new("Servers you connect to will show up here.").size(13.0).color(MUTED));
+            }
+            for (i, p) in self.profiles.iter().enumerate() {
+                if let Some(p) = profile_row(ui, i, p, self.selected == Some(i)) {
+                    *pick = Some(p);
+                }
+            }
+        });
+    }
+
+    /// Returns true when the user wants to connect.
+    fn form_ui(&mut self, ui: &mut Ui) -> bool {
+        const WIDTH: f32 = 360.0;
+        let busy = self.pending.is_some();
+        let mut connect = false;
+        let area = ui.available_rect_before_wrap();
+        // Center on the height the form had last frame.
+        let height_id = ui.scope_id().with("form-height");
+        let height = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(460.0);
+        let top = (area.center().y - height * 0.5).max(area.top() + 16.0);
+        let rect = egui::Rect::from_min_max(egui::pos2(area.center().x - WIDTH * 0.5, top), egui::pos2(area.center().x + WIDTH * 0.5, area.bottom()));
+        let form = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            let title = self.selected.map_or("New connection", |i| self.profiles[i].title()).to_string();
+            let title = theme::line(ui, &title, theme::semibold(24.0), TEXT, WIDTH);
+            ui.label(title);
+            ui.label(RichText::new("Join a server with your voice.").color(MUTED));
+            ui.add_space(8.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                theme::segmented(ui, &mut self.form.kind, &[(Kind::TeamSpeak, "TeamSpeak"), (Kind::Dusk, "DuskHope")]);
+                let example = if self.form.kind == Kind::TeamSpeak { "ts.example.com" } else { "host:7878" };
+                let mut enter = false;
+                enter |= field(ui, "Server address", example, &mut self.form.address, false);
+                enter |= field(ui, "Nickname", "How others see you", &mut self.form.nickname, false);
+                enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true);
+                enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false);
+                ui.checkbox(&mut self.form.save, RichText::new("Save this connection").color(SUBTLE));
+                ui.add_space(6.0);
+                let ready = !self.form.address.trim().is_empty() && !self.form.nickname.trim().is_empty();
+                let text = if busy { "Connecting…" } else { "Connect" };
+                connect = theme::primary_button(ui, text, egui::vec2(WIDTH, 42.0), ready && !busy).clicked() || (enter && ready);
+            });
+            if let Some(e) = &self.error {
+                theme::notice(ui, icon::WARNING, &friendly(e), DANGER).on_hover_text(e);
+            }
+            if let Some(n) = &self.notice {
+                ui.label(RichText::new(n).size(12.0).color(MUTED));
+            }
+        });
+        let now = form.response.rect.height();
+        if (now - height).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(height_id, now));
+            ui.ctx().request_repaint();
+        }
+        connect
+    }
+}
+
+/// Say what to do about common failures; the full error stays in the tooltip.
+fn friendly(error: &str) -> String {
+    // TeamSpeak reports these by name.
+    let known = [
+        ("ConnectFailedBanned", "You are banned from this server. If you just reconnected several times, wait a few minutes."),
+        ("BanFlooding", "Too many connection attempts. Wait a few minutes, then try again."),
+        ("ClientIsFlooding", "Too many connection attempts. Wait a few minutes, then try again."),
+        ("ServerInvalidPassword", "Wrong server password."),
+        ("ServerMaxclientsReached", "This server is full."),
+        ("ClientNicknameInuse", "This nickname is already in use. Pick another one."),
+        ("ClientTooManyClonesConnected", "You are already connected to this server too many times."),
+        ("ParameterInvalidSize", "The server did not accept this nickname. Use 3 to 30 characters."),
+    ];
+    if let Some((_, text)) = known.iter().find(|(code, _)| error.contains(code)) {
+        return text.to_string();
+    }
+    let e = error.to_lowercase();
+    if e.contains("not acked") || e.contains("timed out") || e.contains("timeout") {
+        "The server did not answer. Check the address, or try again in a moment.".into()
+    } else if e.contains("resolve") || e.contains("bad server address") {
+        "No server found at this address. Check it for typos.".into()
+    } else if e.contains("refused") && e.contains("os error") {
+        "Nothing is running at this address and port.".into()
+    } else {
+        error.into()
+    }
+}
+
+fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool) -> Option<Pick> {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), Sense::click());
+    let del = egui::Rect::from_center_size(egui::pos2(rect.right() - 20.0, rect.center().y), egui::vec2(28.0, 28.0));
+    let del_resp = ui.interact(del, ui.scope_id().with(("delete", i)), Sense::click());
+    let hovered = resp.hovered() || del_resp.hovered();
+    if selected || hovered {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), if selected { CARD_HOVER } else { CARD });
+    }
+    let avatar = egui::Rect::from_center_size(egui::pos2(rect.left() + 28.0, rect.center().y), egui::vec2(36.0, 36.0));
+    theme::paint_avatar(ui, avatar, p.title(), false);
+    let x = avatar.right() + 11.0;
+    let w = if hovered { del.left() } else { rect.right() - 10.0 } - x;
+    theme::paint_line(ui, egui::pos2(x, rect.center().y - 9.0), p.title(), theme::semibold(14.0), TEXT, w);
+    let detail = if p.name.trim().is_empty() { p.nickname.clone() } else { format!("{} · {}", p.nickname, p.address) };
+    theme::paint_line(ui, egui::pos2(x, rect.center().y + 10.0), &detail, theme::regular(12.0), MUTED, w);
+    if hovered {
+        let color = if del_resp.hovered() { DANGER } else { MUTED };
+        ui.painter().text(del.center(), Align2::CENTER_CENTER, icon::TRASH, theme::icons(17.0), color);
+    }
+    if del_resp.on_hover_text("Remove").clicked() {
+        Some(Pick::Delete(i))
+    } else if resp.double_clicked() {
+        Some(Pick::Connect(i))
+    } else if resp.clicked() {
+        Some(Pick::Select(i))
+    } else {
+        None
+    }
+}
+
+/// Labeled text box. Returns true when Enter was pressed in it.
+fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: bool) -> bool {
+    ui.add_space(2.0);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let l = ui.label(RichText::new(label).size(12.5).color(SUBTLE));
+    let edit = egui::TextEdit::singleline(value)
+        .hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
+        .password(password)
+        .desired_width(f32::INFINITY)
+        .margin(egui::vec2(12.0, 9.0))
+        .background_color(PANEL);
+    let r = ui.add(edit).labelled_by(l.id);
+    let stroke = if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
+    ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
+    r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::friendly;
+
+    #[test]
+    fn explains_common_errors() {
+        assert!(friendly(r#"[Connect(TsProto(Timeout("Packet was not acked")))]"#).contains("did not answer"));
+        assert!(friendly("Server refused connection: ServerInvalidPassword").contains("Wrong server password"));
+        assert_eq!(friendly("server refused login: wrong password"), "server refused login: wrong password");
+    }
+}

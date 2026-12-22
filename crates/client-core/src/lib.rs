@@ -1,11 +1,15 @@
-//! DuskHope client engine: no UI code, so the same core can back the Windows app now and
-//! web/mobile front-ends later.
+//! DuskHope client engine: no UI code, so the same core can back every native front-end.
 
 mod audio;
 mod mixer;
+mod sound;
+#[cfg(test)]
+mod soundboard_e2e;
 mod tls;
 mod ts;
 
+pub use sound::{Clip, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
+pub use ts::{prove_identity, Proof};
 pub use tls::TlsTrust;
 
 use std::{
@@ -20,7 +24,7 @@ use std::{
 };
 
 use anyhow::{bail, Context};
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use duskhope_protocol::{
     decode_body, encode_frame,
     voice::{VoiceCipher, MAX_PACKET},
@@ -107,7 +111,11 @@ struct Shared {
     vad_threshold: AtomicU32,
     transmitting: AtomicBool,
     udp_ok: AtomicBool,
+    /// We hold the TeamSpeak server group "DJ".
+    dj: AtomicBool,
     stop: AtomicBool,
+    /// Soundboard clips going out with our voice.
+    sounds: Mutex<sound::Player>,
 }
 
 struct DuskNet {
@@ -157,7 +165,9 @@ fn new_shared() -> Arc<Shared> {
         vad_threshold: AtomicU32::new(0.015f32.to_bits()),
         transmitting: AtomicBool::new(false),
         udp_ok: AtomicBool::new(false),
+        dj: AtomicBool::new(false),
         stop: AtomicBool::new(false),
+        sounds: Mutex::default(),
     })
 }
 
@@ -174,6 +184,7 @@ fn start_voice(
     shared: &Arc<Shared>,
     mixer: &Arc<Mutex<Mixer>>,
     sink: VoiceSink,
+    wake: Arc<dyn Fn() + Send + Sync>,
 ) -> anyhow::Result<Arc<Mutex<Vec<String>>>> {
     let (frame_tx, frame_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = crossbeam_channel::bounded(16);
     {
@@ -181,25 +192,119 @@ fn start_voice(
         thread::Builder::new().name("voice-tx".into()).spawn(move || encode_loop(frame_rx, sink, shared))?;
     }
     let audio_errors = Arc::new(Mutex::new(Vec::new()));
-    {
+    // Unit tests drive the mixer themselves; real devices would compete with them for frames.
+    if !cfg!(test) {
         let (errs, mixer, shared) = (audio_errors.clone(), mixer.clone(), shared.clone());
         thread::Builder::new().name("audio-init".into()).spawn(move || {
-            let _capture = audio::start_capture(frame_tx)
-                .map_err(|e| errs.lock().push(format!("microphone: {e}")))
-                .ok();
-            let _playback = audio::start_playback(mixer, shared.deafened.clone())
-                .map_err(|e| errs.lock().push(format!("speakers: {e}")))
-                .ok();
+            let (mut mic, mut speakers): (Option<audio::Device>, Option<audio::Device>) = (None, None);
+            // Devices come and go (headphones, permission given later): keep both open.
+            let mut wait = Duration::ZERO;
+            let mut checked = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {
-                thread::park_timeout(Duration::from_millis(250));
+                thread::park_timeout(Duration::from_millis(100));
+                if checked.elapsed() < wait {
+                    continue;
+                }
+                if mic.as_ref().is_none_or(|d| d.stale(audio::current_input())) {
+                    drop(mic.take());
+                    mic = opened("microphone", audio::start_capture(frame_tx.clone()), &errs);
+                }
+                if speakers.as_ref().is_none_or(|d| d.stale(audio::current_output())) {
+                    drop(speakers.take());
+                    speakers = opened("speakers", audio::start_playback(mixer.clone(), shared.deafened.clone()), &errs);
+                }
+                let secs = if mic.is_some() && speakers.is_some() { 1 } else { 5 };
+                (wait, checked) = (Duration::from_secs(secs), Instant::now());
             }
         })?;
+    }
+    {
+        let (errs, mixer, shared) = (audio_errors.clone(), mixer.clone(), shared.clone());
+        thread::Builder::new().name("voice-watch".into()).spawn(move || watch_voice(shared, mixer, errs, wake))?;
     }
     Ok(audio_errors)
 }
 
+/// Keep the list of audio problems in step with an attempt to open a device.
+fn opened(what: &str, res: anyhow::Result<audio::Device>, errors: &Mutex<Vec<String>>) -> Option<audio::Device> {
+    let mut errors = errors.lock();
+    errors.retain(|e| !e.starts_with(what));
+    res.map_err(|e| errors.push(format!("{what}: {e}"))).ok()
+}
+
+/// Wake the UI when who is speaking (or the state of our audio) changes, so that it can sleep
+/// the rest of the time instead of polling.
+fn watch_voice(shared: Arc<Shared>, mixer: Arc<Mutex<Mixer>>, errors: Arc<Mutex<Vec<String>>>, wake: Arc<dyn Fn() + Send + Sync>) {
+    let mut last = None;
+    while !shared.stop.load(Ordering::Relaxed) {
+        let mut speaking = mixer.lock().speaking();
+        speaking.sort_unstable();
+        let now = (
+            speaking,
+            shared.transmitting.load(Ordering::Relaxed),
+            shared.udp_ok.load(Ordering::Relaxed),
+            errors.lock().clone(),
+        );
+        if last.as_ref() != Some(&now) {
+            last = Some(now);
+            wake();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn rms(frame: &[f32]) -> f32 {
     (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()
+}
+
+/// Plays soundboard clips into a connection. A cheap handle that can go to other threads, so a
+/// hotkey works without waiting for the UI.
+#[derive(Clone)]
+pub struct SoundPlayer {
+    shared: Arc<Shared>,
+    mixer: Arc<Mutex<Mixer>>,
+}
+
+/// Previews share our local mixer with sounds sent to the channel, under ids of their own.
+const PREVIEW: SoundId = 1 << 63;
+
+impl SoundPlayer {
+    /// Play a clip to the channel, from the start. `hear` also plays it on our own speakers.
+    /// Muting only silences the microphone, not sounds.
+    pub fn play(&self, id: SoundId, clip: &Clip, gain: f32, hear: bool) {
+        self.shared.sounds.lock().play(id, clip.clone(), gain);
+        if hear {
+            self.mixer.lock().sounds.play(id, clip.clone(), gain);
+        }
+    }
+    /// Play a clip on our own speakers only.
+    pub fn preview(&self, id: SoundId, clip: &Clip, gain: f32) {
+        self.mixer.lock().sounds.play(id | PREVIEW, clip.clone(), gain);
+    }
+    pub fn stop(&self, id: SoundId) {
+        self.shared.sounds.lock().stop(id);
+        self.mixer.lock().sounds.stop(id);
+    }
+    pub fn stop_preview(&self, id: SoundId) {
+        self.mixer.lock().sounds.stop(id | PREVIEW);
+    }
+    pub fn stop_all(&self) {
+        self.shared.sounds.lock().stop_all();
+        self.mixer.lock().sounds.stop_all();
+    }
+    /// How far a sound is (0..1), `None` when it is not being sent.
+    pub fn progress(&self, id: SoundId) -> Option<f32> {
+        self.shared.sounds.lock().progress(id)
+    }
+    pub fn preview_progress(&self, id: SoundId) -> Option<f32> {
+        self.mixer.lock().sounds.progress(id | PREVIEW)
+    }
+    /// Volume of all sounds, for the channel and for us (0..1).
+    pub fn set_volume(&self, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.shared.sounds.lock().volume = volume;
+        self.mixer.lock().sounds.volume = volume;
+    }
 }
 
 impl Client {
@@ -224,7 +329,7 @@ impl Client {
 
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<Event>();
-        let wake = Arc::new(wake);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
 
         let (ctrl_tx, mut ctrl_rx) = unbounded_channel::<ClientMsg>();
         let (welcome, voice_key, file_token, mut rd, mut wr) = rt.block_on(async {
@@ -350,7 +455,7 @@ impl Client {
             })),
             end_talk: Box::new(|| {}),
         };
-        let audio_errors = start_voice(&shared, &mixer, sink)?;
+        let audio_errors = start_voice(&shared, &mixer, sink, wake)?;
 
         let tls_trust = trust.lock().clone();
         Ok(Self {
@@ -382,7 +487,7 @@ impl Client {
             password: password.to_string(),
             identity_path: ts::identity_path(),
         };
-        let (welcome, cmd_tx) = ts::start(params, mixer.clone(), shared.clone(), ev_tx, wake)?;
+        let (welcome, cmd_tx) = ts::start(params, mixer.clone(), shared.clone(), ev_tx, wake.clone())?;
         let (tx1, tx2) = (cmd_tx.clone(), cmd_tx.clone());
         let sink = VoiceSink {
             send: Box::new(move |_, opus| {
@@ -393,7 +498,7 @@ impl Client {
                 let _ = tx2.send(ts::TsCmd::VoiceEnd);
             }),
         };
-        let audio_errors = start_voice(&shared, &mixer, sink)?;
+        let audio_errors = start_voice(&shared, &mixer, sink, wake)?;
         Ok(Self {
             net: Net::Ts(cmd_tx),
             kind: ServerKind::TeamSpeak,
@@ -492,6 +597,16 @@ impl Client {
         self.mixer.lock().set_spatial(user, pan, gain);
     }
 
+    /// Whether we have the DJ role on this TeamSpeak server.
+    pub fn is_dj(&self) -> bool {
+        self.shared.dj.load(Ordering::Relaxed)
+    }
+
+    /// The soundboard of this connection.
+    pub fn sounds(&self) -> SoundPlayer {
+        SoundPlayer { shared: self.shared.clone(), mixer: self.mixer.clone() }
+    }
+
     pub fn upload_file(&self, path: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
         let (tx, rx) = crossbeam_channel::unbounded();
         let Net::Dusk(n) = &self.net else { return unsupported_transfer(tx, rx, true) };
@@ -555,33 +670,85 @@ async fn read_msg<T: serde::de::DeserializeOwned>(rd: &mut (impl AsyncReadExt + 
     Ok(decode_body(&buf)?)
 }
 
+const FRAME: Duration = Duration::from_millis(20);
+const VOICE_BITRATE: i32 = 32_000;
+const SOUND_BITRATE: i32 = 96_000;
+
+/// Waits for microphone frames, which normally pace the encoder. When there is no microphone
+/// (none present, permission denied, stalled) it paces playing sounds with the system clock.
+struct FrameSource {
+    frames: Receiver<Vec<f32>>,
+    last_mic: Option<Instant>,
+    next_tick: Instant,
+}
+
+impl FrameSource {
+    /// The next microphone frame, or `None` if there is none right now.
+    fn next(&mut self, sounds_playing: bool) -> Option<Vec<f32>> {
+        let wait = if sounds_playing && self.mic_gone() {
+            let now = Instant::now();
+            // Resynchronise instead of bursting after a pause.
+            self.next_tick = if now > self.next_tick + FRAME * 5 { now } else { self.next_tick + FRAME };
+            self.next_tick.saturating_duration_since(now)
+        } else if sounds_playing || self.mic_gone() {
+            FRAME * 2 // stay responsive to sounds starting or the microphone dying
+        } else {
+            FRAME * 5 // some devices deliver several frames at a time
+        };
+        match self.frames.recv_timeout(wait) {
+            Ok(f) => {
+                self.last_mic = Some(Instant::now());
+                Some(f)
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                thread::sleep(wait);
+                None
+            }
+        }
+    }
+
+    /// Whether a missing frame means "tick anyway" rather than "the microphone is a bit late".
+    fn mic_gone(&self) -> bool {
+        self.last_mic.is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
+    }
+}
+
+fn encoder(sound: bool) -> audiopus::coder::Encoder {
+    use audiopus::{coder::Encoder, Application, Bitrate, Channels, SampleRate, Signal};
+    let app = if sound { Application::Audio } else { Application::Voip };
+    let mut enc = Encoder::new(SampleRate::Hz48000, Channels::Mono, app).expect("opus encoder");
+    let _ = enc.set_bitrate(Bitrate::BitsPerSecond(if sound { SOUND_BITRATE } else { VOICE_BITRATE }));
+    if sound {
+        let _ = enc.set_signal(Signal::Music);
+        let _ = enc.set_complexity(10);
+    } else {
+        let _ = enc.set_inband_fec(true);
+        let _ = enc.set_packet_loss_perc(8);
+        let _ = enc.set_complexity(7);
+    }
+    enc
+}
+
 fn encode_loop(frames: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>) {
-    let mut enc = audiopus::coder::Encoder::new(
-        audiopus::SampleRate::Hz48000,
-        audiopus::Channels::Mono,
-        audiopus::Application::Voip,
-    )
-    .expect("opus encoder");
-    let _ = enc.set_bitrate(audiopus::Bitrate::BitsPerSecond(32_000));
-    let _ = enc.set_inband_fec(true);
-    let _ = enc.set_packet_loss_perc(8);
-    let _ = enc.set_complexity(7);
+    let mut voice_enc = encoder(false);
+    // The speech encoder filters and distorts music and effects, so sounds get their own.
+    let mut sound_enc = encoder(true);
 
     let mut seq: u64 = 0;
-    let mut opus_buf = [0u8; 400];
+    let mut opus_buf = [0u8; 480] /* TeamSpeak packets hold 487 */;
     let mut hangover = 0u32;
     let mut was_transmitting = false;
+    let mut was_playing = false;
     let mut last_keepalive = Instant::now() - Duration::from_secs(10);
+    let mut source = FrameSource { frames, last_mic: None, next_tick: Instant::now() };
 
     while !sh.stop.load(Ordering::Relaxed) {
-        let frame = match frames.recv_timeout(Duration::from_millis(100)) {
-            Ok(f) => f,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Vec::new(),
-            Err(_) => break,
-        };
+        let playing = sh.sounds.lock().active();
+        let mic = source.next(playing).filter(|f| f.len() == FRAME_SAMPLES);
 
-        let transmit = if frame.len() == FRAME_SAMPLES {
-            let level = rms(&frame);
+        let mic_open = mic.as_ref().is_some_and(|frame| {
+            let level = rms(frame);
             sh.level.store(level.to_bits(), Ordering::Relaxed);
             let open = match sh.mode.load(Ordering::Relaxed) {
                 0 => true,
@@ -596,12 +763,31 @@ fn encode_loop(frames: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>)
                 _ => sh.ptt.load(Ordering::Relaxed),
             };
             open && !sh.muted.load(Ordering::Relaxed)
-        } else {
-            false
+        });
+
+        // One 20 ms tick: a microphone frame, or our own clock when there is no microphone.
+        let have_mic = mic.is_some();
+        let tick = have_mic || (playing && source.mic_gone());
+        if playing && !tick {
+            continue; // microphone frame is late: keep the talk spurt going
+        }
+        let mut frame = match mic {
+            Some(f) if mic_open => f,
+            _ => vec![0.0; FRAME_SAMPLES],
         };
+        if playing {
+            sh.sounds.lock().mix_into(&mut frame);
+            frame.iter_mut().for_each(|s| *s = sound::limit(*s));
+        }
+        let transmit = mic_open || playing;
         sh.transmitting.store(transmit, Ordering::Relaxed);
 
         if transmit {
+            let enc = if playing { &mut sound_enc } else { &mut voice_enc };
+            if playing != was_playing {
+                was_playing = playing;
+                let _ = audiopus::coder::GenericCtl::reset_state(enc); // what it last heard is long gone
+            }
             seq += 1;
             if let Ok(n) = enc.encode_float(&frame, &mut opus_buf) {
                 // Single-byte packets are Opus DTX/silence markers; empty ones mean keep-alive.
@@ -609,7 +795,7 @@ fn encode_loop(frames: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>)
                     (sink.send)(seq, &opus_buf[..n]);
                 }
             }
-        } else if frame.len() == FRAME_SAMPLES {
+        } else if have_mic {
             seq += 1; // silent tick keeps receivers able to tell loss from silence
         }
         if was_transmitting && !transmit {
@@ -701,4 +887,56 @@ pub fn config_dir() -> std::path::PathBuf {
         .or_else(dirs::config_dir)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("DuskHope")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run the encoder for `run`, returning (voice packets sent, talk spurts ended, keep-alives).
+    fn encode(shared: &Arc<Shared>, frames: Receiver<Vec<f32>>, run: Duration) -> (usize, usize, usize) {
+        let n: [Arc<AtomicU32>; 3] = Default::default();
+        let [sent, ended, alive] = n.clone();
+        let sink = VoiceSink {
+            send: Box::new(move |_, _| { sent.fetch_add(1, Ordering::Relaxed); }),
+            end_talk: Box::new(move || { ended.fetch_add(1, Ordering::Relaxed); }),
+            keepalive: Some(Box::new(move |_| { alive.fetch_add(1, Ordering::Relaxed); })),
+        };
+        let sh = shared.clone();
+        let t = thread::spawn(move || encode_loop(frames, sink, sh));
+        thread::sleep(run);
+        shared.stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+        let get = |i: usize| n[i].load(Ordering::Relaxed) as usize;
+        (get(0), get(1), get(2))
+    }
+
+    #[test]
+    fn sounds_play_without_a_microphone() {
+        let shared = new_shared();
+        shared.sounds.lock().play(1, sound::test_clip(FRAME_SAMPLES * 10, 0.3), 1.0);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        drop(tx);
+        let (sent, ended, alive) = encode(&shared, rx, Duration::from_millis(800));
+        assert_eq!((sent, ended), (10, 1));
+        assert!(alive >= 1, "a listener without a microphone still needs keep-alives");
+    }
+
+    #[test]
+    fn sounds_play_while_muted_but_the_microphone_does_not() {
+        for clip_frames in [0, 10] {
+            let shared = new_shared();
+            shared.muted.store(true, Ordering::Relaxed);
+            shared.mode.store(MicMode::Open as u8, Ordering::Relaxed);
+            if clip_frames > 0 {
+                shared.sounds.lock().play(1, sound::test_clip(FRAME_SAMPLES * clip_frames, 0.3), 1.0);
+            }
+            let (tx, rx) = crossbeam_channel::bounded(64);
+            for _ in 0..30 {
+                tx.send(vec![0.5; FRAME_SAMPLES]).unwrap();
+            }
+            let (sent, _, _) = encode(&shared, rx, Duration::from_millis(400));
+            assert_eq!(sent, clip_frames);
+        }
+    }
 }

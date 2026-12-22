@@ -14,15 +14,21 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
+base64 = "0.22"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 crossbeam-channel = "0.5.17"
 duskhope-client-core = { version = "0.1.0", path = "../client-core" }
+egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = "0.3.24"
+unicode-bidi = "0.3.18"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "json"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = "0.38.1"
+global-hotkey = "0.11.0"
 keyring = { version = "4.2.0", features = ["v1"] }
 rfd = "0.18.0"
 

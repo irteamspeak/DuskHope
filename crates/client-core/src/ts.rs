@@ -4,10 +4,11 @@
 
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     path::PathBuf,
     sync::{atomic::Ordering, Arc},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crossbeam_channel::Sender;
@@ -16,7 +17,7 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tsclientlib::{
     data, events::Event as TsEvent, prelude::*, ChannelId as TsChannelId,
-    Connection, DisconnectOptions, Identity, MessageTarget, StreamItem,
+    Connection, DisconnectOptions, Identity, MessageTarget, ServerAddress, StreamItem,
 };
 use tsproto_packets::packets::{AudioData, CodecType, OutAudio};
 
@@ -133,6 +134,77 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
     (channels, users)
 }
 
+/// Whether we hold the server group "DJ", however it is decorated ("🎧 DJ"). The music bot's
+/// website decides for itself (`isDjGroup` there); this only tells whether asking makes sense.
+fn is_dj(st: &data::Connection) -> bool {
+    let Some(me) = st.clients.get(&st.own_client) else { return false };
+    me.server_groups.iter().filter_map(|g| st.server_groups.get(g)).any(|g| dj_name(&g.name))
+}
+
+fn dj_name(name: &str) -> bool {
+    name.chars().filter(|c| c.is_alphabetic()).collect::<String>().eq_ignore_ascii_case("dj")
+}
+
+/// Proof that we are the owner of our TeamSpeak unique id.
+pub struct Proof {
+    /// Uncompressed P-256 point.
+    pub key: Vec<u8>,
+    /// ECDSA with SHA-256, DER.
+    pub signature: Vec<u8>,
+    pub uid: String,
+}
+
+/// Sign with our TeamSpeak identity. The text must say what it is for, so that the signature is
+/// worth nothing anywhere else.
+pub fn prove_identity(text: &str) -> Proof {
+    let identity = load_identity(&identity_path());
+    let public = identity.key().to_pub();
+    Proof { key: public.to_short(), signature: identity.key().clone().sign(text.as_bytes()), uid: public.get_uid() }
+}
+
+/// The host to ask for an SRV record, or `None` when the address already says where to go
+/// (an IP, an explicit port) or is not a domain (TeamSpeak nicknames, localhost).
+fn srv_host(address: &str) -> Option<&str> {
+    let host = address.trim().trim_end_matches('.');
+    let domain = host.contains('.') && !host.contains(':') && host.parse::<std::net::IpAddr>().is_err();
+    domain.then_some(host)
+}
+
+/// Where the domain's `_ts3._udp` SRV record points. Hosting providers use it to put each server
+/// on its own port. `tsclientlib` looks it up too, but drops records with weight 0 (the usual
+/// value) and then tries the default port, so do it here first.
+async fn srv_address(address: &str) -> Option<SocketAddr> {
+    use hickory_resolver::{
+        config::{ResolverConfig, ResolverOpts, CLOUDFLARE},
+        net::runtime::TokioRuntimeProvider,
+        proto::rr::RData,
+        system_conf::read_system_conf,
+        TokioResolver,
+    };
+    let host = srv_host(address)?;
+    let (mut config, options) =
+        read_system_conf().unwrap_or_else(|_| (ResolverConfig::udp_and_tcp(&CLOUDFLARE), ResolverOpts::default()));
+    // Windows lists unreachable site-local (fec0::/10) DNS servers.
+    config.name_servers.retain(|ns| !matches!(ns.ip, std::net::IpAddr::V6(ip) if ip.segments()[0] & 0xffc0 == 0xfec0));
+    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+    *builder.options_mut() = options;
+    let resolver = builder.build().ok()?;
+    let query = resolver.srv_lookup(format!("_ts3._udp.{host}."));
+    let answer = tokio::time::timeout(Duration::from_secs(8), query).await.ok()?.ok()?;
+    let best = answer
+        .answers()
+        .iter()
+        .filter_map(|r| match &r.data {
+            RData::SRV(srv) => Some(srv),
+            _ => None,
+        })
+        // Lowest priority value first, then the heaviest.
+        .min_by_key(|srv| (srv.priority, std::cmp::Reverse(srv.weight)))?;
+    let found = tokio::net::lookup_host((best.target.to_ascii().as_str(), best.port)).await.ok()?.next();
+    tracing::info!("SRV record of {host}: {found:?}");
+    found
+}
+
 async fn run(
     p: TsParams,
     mixer: Arc<Mutex<Mixer>>,
@@ -143,7 +215,11 @@ async fn run(
     ready: std::sync::mpsc::Sender<Result<Welcome, String>>,
 ) {
     let identity = load_identity(&p.identity_path);
-    let mut opts = Connection::build(p.address.clone()).name(p.nickname.clone()).identity(identity);
+    let address: ServerAddress = match srv_address(&p.address).await {
+        Some(a) => a.into(),
+        None => p.address.clone().into(),
+    };
+    let mut opts = Connection::build(address).name(p.nickname.clone()).identity(identity);
     if !p.password.is_empty() {
         opts = opts.password(p.password.clone());
     }
@@ -174,9 +250,16 @@ async fn run(
             }
         }
     }
+    // Otherwise the server only tells us about people in our own channel.
+    if let Ok(cmd) = con.get_state().map(|st| st.server.set_subscribed(true)) {
+        if let Err(e) = cmd.send(&mut con) {
+            tracing::warn!("could not subscribe to all channels: {e}");
+        }
+    }
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
+            shared.dj.store(is_dj(st), Ordering::Relaxed);
             Welcome { user: st.own_client.0 as u32, channels, users, files: Vec::new() }
         }
         Err(e) => {
@@ -196,6 +279,10 @@ async fn run(
     // Per speaker: last raw 16-bit packet id and its unwrapped 64-bit counterpart.
     let mut unwrap: HashMap<u16, (u16, u64)> = HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
+    // Changes come in bursts (hundreds after login on a big server): send at most one snapshot
+    // per interval, not one per change.
+    let mut stale = false;
+    let mut last_snapshot = Instant::now();
 
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -215,6 +302,15 @@ async fn run(
                 _ = tick.tick() => Next::Tick,
             }
         };
+        if stale && last_snapshot.elapsed() >= Duration::from_millis(100) {
+            if let Ok(st) = con.get_state() {
+                let (channels, users) = snapshot(st);
+                shared.dj.store(is_dj(st), Ordering::Relaxed);
+                emit(Event::Snapshot { channels, users });
+            }
+            stale = false;
+            last_snapshot = Instant::now();
+        }
         match next {
             Next::Tick => {}
             Next::Cmd(None) => break,
@@ -281,7 +377,6 @@ async fn run(
                     }
                 }
                 StreamItem::BookEvents(events) => {
-                    let mut changed = false;
                     let mut msgs = Vec::new();
                     for e in &events {
                         match e {
@@ -296,12 +391,16 @@ async fn run(
                                 };
                                 msgs.push((invoker.id.0 as u32, format!("{prefix}{message}")));
                             }
-                            _ => changed = true,
+                            _ => stale = true,
                         }
                     }
                     if let Ok(st) = con.get_state() {
-                        if changed {
+                        // The sender's name must be known before their message shows up.
+                        if stale && !msgs.is_empty() {
+                            stale = false;
+                            last_snapshot = Instant::now();
                             let (channels, users) = snapshot(st);
+                            shared.dj.store(is_dj(st), Ordering::Relaxed);
                             emit(Event::Snapshot { channels, users });
                         }
                         let my_channel = st.clients.get(&st.own_client).map_or(0, |c| c.channel.0 as u32);
@@ -322,5 +421,35 @@ async fn run(
     // Leave politely, but never hang the shutdown.
     if con.disconnect(DisconnectOptions::new()).is_ok() {
         let _ = tokio::time::timeout(Duration::from_secs(2), con.events().for_each(|_| async {})).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dj_name, srv_host};
+
+    #[test]
+    fn recognizes_the_dj_role() {
+        assert!(["DJ", "dj", "🎧 DJ", "[Dj]"].into_iter().all(dj_name));
+        assert!(!["Ex-DJ", "DJ Admin", "Guest", ""].into_iter().any(dj_name));
+    }
+
+    /// The website checks the same values in `dj.test.ts`.
+    #[test]
+    #[ignore = "prints a new test vector"]
+    fn identity_vector() {
+        use tsclientlib::Identity;
+        let id = Identity::create();
+        let text = "VoiceTeam music bot\nserver:s1\nnonce:n1";
+        let hex = |b: Vec<u8>| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        println!("VECTOR {} {} {}", hex(id.key().to_pub().to_short()), hex(id.key().clone().sign(text.as_bytes())), id.key().to_pub().get_uid());
+    }
+
+    #[test]
+    fn srv_lookup_only_for_plain_domains() {
+        assert_eq!(srv_host(" ts.example.com "), Some("ts.example.com"));
+        for direct in ["ts.example.com:9001", "10.0.0.1", "10.0.0.1:9987", "::1", "[::1]:9987", "localhost", "nickname"] {
+            assert_eq!(srv_host(direct), None, "{direct}");
+        }
     }
 }
