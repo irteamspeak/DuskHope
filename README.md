@@ -58,6 +58,8 @@ at a time on one machine (i7-11700K, 16 threads, Docker). Headless clients sit i
 speaker sends an 80 byte voice packet every 20 ms. Median of 30 second runs, lowest and highest in
 brackets. Memory is the server process's resident set.
 
+![Bar charts of server memory, upload and CPU for DuskHope and TeamSpeak 3; the figures are in the table below](docs/benchmark.svg)
+
 | Clients | Server | Runs | CPU, % of one core | Memory, MiB | Server sends, kB/s |
 |---|---|---|---|---|---|
 | none | DuskHope | 3 | 0.00 (0.00-0.00) | 4.9 (4.8-5.1) | 0 |

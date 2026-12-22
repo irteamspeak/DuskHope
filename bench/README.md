@@ -3,6 +3,7 @@
 ```bash
 bench/run.sh                     # by default 5 runs of every scenario, about 45 minutes
 REPS=1 SECS=10 bench/run.sh      # quick look
+python3 bench/chart.py bench/2026-12-23   # redraw docs/benchmark.svg from recorded runs
 ```
 
 Needs Linux with cgroup v2, Docker, bash and python3. It accepts the TeamSpeak 3 server license. Results
