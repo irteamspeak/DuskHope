@@ -11,4 +11,4 @@ COPY --from=build /src/target/release/duskhope-server /usr/local/bin/duskhope-se
 USER duskhope
 VOLUME /data
 EXPOSE 7878/tcp 7878/udp
-ENTRYPOINT ["duskhope-server", "--files-dir", "/data/files", "--tls-dir", "/data/tls"]
+ENTRYPOINT ["duskhope-server", "--files-dir", "/data/files", "--tls-dir", "/data/tls", "--status-file", "/data/users"]

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc, time::Duration};
 
 use duskhope_protocol::{encode_frame, FileReq, FileResp};
 use tokio::{
@@ -12,6 +12,32 @@ use crate::{state::State, Conn};
 async fn reply(sock: &mut Conn, r: FileResp) -> anyhow::Result<()> {
     sock.write_all(&encode_frame(&r)?).await?;
     Ok(())
+}
+
+/// An upload that sends nothing for this long is dropped, so it can't hold storage forever.
+const IDLE: Duration = Duration::from_secs(60);
+
+/// Write exactly `size` bytes to a new file; never overwrites one.
+async fn receive(sock: &mut Conn, path: &Path, size: u64) -> anyhow::Result<()> {
+    let mut f = File::options().write(true).create_new(true).open(path).await?;
+    let result = async {
+        let mut body = sock.take(size);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut copied = 0;
+        while copied < size {
+            let n = tokio::time::timeout(IDLE, body.read(&mut buf)).await??;
+            anyhow::ensure!(n > 0, "upload truncated");
+            f.write_all(&buf[..n]).await?;
+            copied += n as u64;
+        }
+        f.flush().await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result
 }
 
 /// Strip any path components and control characters from a client-supplied name.
@@ -30,17 +56,14 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: FileReq) -> anyhow::
             if size == 0 || size > state.max_file_bytes {
                 return reply(&mut sock, FileResp::Err("file size not allowed".into())).await;
             }
+            let Some(room) = state.storage.reserve(size) else {
+                return reply(&mut sock, FileResp::Err("the server's file storage is full".into())).await;
+            };
             let info = state.register_file(&user, sanitize(&name), size);
             let path = state.files_dir.join(format!("{}.bin", info.id));
             reply(&mut sock, FileResp::Ok { size }).await?;
-
-            let mut f = File::create(&path).await?;
-            let copied = tokio::io::copy(&mut (&mut sock).take(size), &mut f).await?;
-            f.flush().await?;
-            if copied != size {
-                let _ = tokio::fs::remove_file(&path).await;
-                anyhow::bail!("upload truncated");
-            }
+            receive(&mut sock, &path, size).await?;
+            room.keep();
             info!("{} shared {} ({} bytes)", user.name, info.name, size);
             state.publish_file(info);
             reply(&mut sock, FileResp::Ok { size }).await

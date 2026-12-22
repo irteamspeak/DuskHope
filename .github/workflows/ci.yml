@@ -1,15 +1,45 @@
 name: ci
-on: [push, pull_request]
+# Pull requests run the quick checks. Platform builds run on main, on v* tags, or by hand
+# (Actions → ci → Run workflow) when a change needs them before merging.
+on:
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+# A newer push to a pull request replaces the run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux client deps
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   client:
+    if: github.event_name != 'pull_request'
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The default key is "Linux" for every Ubuntu, and C objects built on a newer one
+          # don't link on an older one.
+          key: ${{ matrix.os }}
       - name: Linux client deps
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev
@@ -30,6 +60,7 @@ jobs:
       - run: cargo test -p duskhope-protocol -p duskhope-server
       - run: docker build -t duskhope-server .
   android:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,12 +69,21 @@ jobs:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
       - name: Build APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"
-          # Throwaway key: fine for sideloading test builds, not for Play Store releases.
-          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass duskhope-ci -keypass duskhope-ci -alias ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=DuskHope CI"
-          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/ci.jks" CARGO_APK_RELEASE_KEYSTORE_PASSWORD=duskhope-ci
+          # With the repository secrets the APK keeps one signature, so users can update in place.
+          # Without them (forks, pull requests) a throwaway key is enough for a test build.
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          else
+            KEYSTORE_PASSWORD=duskhope-ci
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass duskhope-ci -keypass duskhope-ci -alias ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=DuskHope CI"
+          fi
+          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/release.jks" CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
           cargo install cargo-apk --locked
           cargo apk build --release -p duskhope-client-app --lib
       - uses: actions/upload-artifact@v4
@@ -52,9 +92,9 @@ jobs:
           path: target/release/apk/*.apk
           if-no-files-found: error
   release:
-    # Rolling "latest" release: the newest build of every platform, on the repo's Releases page.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [client, android, server]
+    # A push to main refreshes the rolling "latest" pre-release; a v* tag publishes a version.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [lint, client, android, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -71,11 +111,16 @@ jobs:
           tar -C art/duskhope-client-Linux -czf out/DuskHope-linux-x64.tar.gz duskhope-client-app
           tar -C art/duskhope-client-macOS -czf out/DuskHope-macos-arm64.tar.gz duskhope-client-app
           ls -l out
-      - name: Publish rolling release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
-          gh release create latest out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Latest build" \
-            --notes "Automatic build of commit ${GITHUB_SHA::7}. Windows x64 (.exe), Linux x64 and macOS Apple Silicon (.tar.gz, run ./duskhope-client-app), Android arm64 (.apk, sideload; signed with a CI test key)."
+          (cd out && sha256sum * > SHA256SUMS)
+          notes="Windows x64 (.exe), Linux x64 (.tar.gz, Ubuntu 22.04 or newer) and macOS Apple Silicon (.tar.gz, run ./duskhope-client-app), Android arm64 (.apk, sideload). Checksums in SHA256SUMS."
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "DuskHope $GITHUB_REF_NAME" --notes "$notes" --generate-notes
+          else
+            gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+            gh release create latest out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Latest build" --notes "Automatic build of commit ${GITHUB_SHA::7}. $notes"
+          fi

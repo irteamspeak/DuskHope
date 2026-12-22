@@ -8,7 +8,7 @@
 //! sent), which lets the receiver tell packet loss from silence.
 //! An empty Opus payload is a keep-alive that registers the client's UDP address.
 
-use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, Key, KeyInit, Nonce, Tag};
+use chacha20poly1305::{aead::AeadInOut, ChaCha20Poly1305, Key, KeyInit, Nonce, Tag};
 
 use crate::UserId;
 
@@ -32,7 +32,7 @@ fn nonce(dir: u8, seq: u64) -> Nonce {
 
 impl VoiceCipher {
     pub fn new(key: &[u8; 32]) -> Self {
-        Self(ChaCha20Poly1305::new(Key::from_slice(key)))
+        Self(ChaCha20Poly1305::new(&Key::from(*key)))
     }
 
     /// Reads the (unauthenticated) user id used to look up the key.
@@ -46,7 +46,7 @@ impl VoiceCipher {
         out.extend_from_slice(&seq.to_le_bytes());
         out.extend_from_slice(opus);
         let (aad, body) = out.split_at_mut(C2S_HEADER);
-        let tag = self.0.encrypt_in_place_detached(&nonce(DIR_C2S, seq), aad, body).expect("encrypt");
+        let tag = self.0.encrypt_inout_detached(&nonce(DIR_C2S, seq), aad, body.into()).expect("encrypt");
         out.extend_from_slice(&tag);
     }
 
@@ -58,7 +58,7 @@ impl VoiceCipher {
         let seq = u64::from_le_bytes(pkt[4..12].try_into().ok()?);
         let (head, rest) = pkt.split_at_mut(C2S_HEADER);
         let (body, tag) = rest.split_at_mut(rest.len() - TAG_LEN);
-        self.0.decrypt_in_place_detached(&nonce(DIR_C2S, seq), head, body, Tag::from_slice(tag)).ok()?;
+        self.0.decrypt_inout_detached(&nonce(DIR_C2S, seq), head, (&mut *body).into(), &Tag::try_from(&*tag).ok()?).ok()?;
         Some((seq, body))
     }
 
@@ -69,7 +69,7 @@ impl VoiceCipher {
         out.extend_from_slice(&frame_seq.to_le_bytes());
         out.extend_from_slice(opus);
         let (aad, body) = out.split_at_mut(S2C_HEADER);
-        let tag = self.0.encrypt_in_place_detached(&nonce(DIR_S2C, seq), aad, body).expect("encrypt");
+        let tag = self.0.encrypt_inout_detached(&nonce(DIR_S2C, seq), aad, body.into()).expect("encrypt");
         out.extend_from_slice(&tag);
     }
 
@@ -81,7 +81,7 @@ impl VoiceCipher {
         let seq = u64::from_le_bytes(pkt[..8].try_into().ok()?);
         let (head, rest) = pkt.split_at_mut(S2C_HEADER);
         let (body, tag) = rest.split_at_mut(rest.len() - TAG_LEN);
-        self.0.decrypt_in_place_detached(&nonce(DIR_S2C, seq), head, body, Tag::from_slice(tag)).ok()?;
+        self.0.decrypt_inout_detached(&nonce(DIR_S2C, seq), head, (&mut *body).into(), &Tag::try_from(&*tag).ok()?).ok()?;
         let sender = u32::from_le_bytes(body[..4].try_into().ok()?);
         let frame_seq = u64::from_le_bytes(body[4..12].try_into().ok()?);
         Some((sender, frame_seq, &body[12..]))

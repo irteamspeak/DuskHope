@@ -1,8 +1,24 @@
 # DuskHope
 
-**Downloads:** the newest build for every platform is on the [Releases page](../../releases/tag/latest).
+[![CI](https://github.com/irteamspeak/DuskHope/actions/workflows/ci.yml/badge.svg)](https://github.com/irteamspeak/DuskHope/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/irteamspeak/DuskHope?include_prereleases)](https://github.com/irteamspeak/DuskHope/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Low-latency voice (and later video) chat in Rust. Think TeamSpeak, built for performance.
+
+## Install
+
+Get a build from the [Releases page](https://github.com/irteamspeak/DuskHope/releases).
+
+| System | File | Then |
+|---|---|---|
+| Windows x64 | `DuskHope-windows-x64.exe` | run it; the build is unsigned, so SmartScreen asks first |
+| Linux x64 (Ubuntu 22.04 or newer) | `DuskHope-linux-x64.tar.gz` | `tar -xzf DuskHope-linux-x64.tar.gz && ./duskhope-client-app` |
+| macOS, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack and run; unsigned, so allow it under Privacy & Security |
+| Android arm64 | `DuskHope-android-arm64.apk` | sideload |
+
+To try it on one machine: start the server (below), connect to `localhost:7878`, then open a second
+client under another name. Use headphones.
 
 ## Layout
 
@@ -18,21 +34,42 @@ Low-latency voice (and later video) chat in Rust. Think TeamSpeak, built for per
 **Server (Linux, Docker only):**
 
 ```bash
-docker compose up -d --build        # host networking, port 7878 tcp+udp
+git clone https://github.com/irteamspeak/DuskHope && cd DuskHope
+./server.sh install gaming      # or community, team, minimal; asks for a password
+./server.sh update              # newest release (main until there is one), then restart
+./server.sh rollback            # back to the version before the last update
+./server.sh auto on             # install new releases by itself while nobody is connected
 ```
+
+Settings are in `.env`: `DUSKHOPE_CHANNELS` (comma separated, everyone starts in the first) and
+`DUSKHOPE_PASSWORD`. After editing it, run `docker compose up -d`. Shared files and the server
+certificate live in a Docker volume and survive updates. An update disconnects users, who then reconnect.
+
+With `auto on`, cron checks every 15 minutes and installs a new `v*` release (never unreleased commits)
+once nobody has been connected for 10 minutes. A release that fails to start is rolled back and not
+retried. See `update.log`; `./server.sh auto off` turns it off.
 
 Open TCP and UDP 7878 in the firewall. Without Docker: `cargo run --release -p duskhope-server` (Linux).
 The server runs one UDP socket per CPU core (`SO_REUSEPORT`).
 
-**Client (Windows, Linux and macOS):** download the artifact from CI, or `cargo run --release -p duskhope-client-app`
+**Client (Windows, Linux and macOS):** use a release build (above), or `cargo run --release -p duskhope-client-app`
 (build deps: ALSA, cmake, xkbcommon, wayland, GTK3 dev packages — e.g. Debian/Ubuntu `libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev`, Fedora `alsa-lib-devel cmake libxkbcommon-devel wayland-devel gtk3-devel`, Arch `alsa-lib cmake libxkbcommon wayland gtk3`). Connect to `host:7878`.
 Push-to-talk: pick it under the gear next to your name, then hold `` ` `` in the client window.
 
 ## Server password
 
-Set `DUSKHOPE_PASSWORD` (or `--password`) to require a password at login, e.g. in `docker-compose.yml`:
-`environment: [DUSKHOPE_PASSWORD=your-secret]`. Clients save the password in the OS keychain
-(Keychain / Credential Manager / Secret Service), never in a plain file.
+Set `DUSKHOPE_PASSWORD` (or `--password`) to choose the password, e.g.
+`DUSKHOPE_PASSWORD=your-secret docker compose up -d`. Without one the server generates a password, keeps
+it in `--tls-dir` and prints it at startup (`docker compose logs duskhope`). For a server anyone may join,
+set `DUSKHOPE_OPEN=true` (or pass `--open`). Ten wrong passwords from one address block it for a minute.
+Clients save the password in the OS keychain (Keychain / Credential Manager / Secret Service), never in
+a plain file.
+
+## Shared files
+
+One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storage-mib`); further uploads
+are refused. Files stay on disk after a restart and still count, though they are no longer listed: delete
+them from the files directory (`/data/files` in Docker) and restart to free the space.
 
 ## Soundboard
 
@@ -78,15 +115,35 @@ Control and file connections run over TLS 1.2/1.3 (rustls); the per-session voic
 * Receiver: per-speaker adaptive-free jitter buffer (40 ms), FEC/PLC on loss, constant-power stereo pan per speaker (`Client::set_spatial`) as the hook for 3D audio.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
 
+## Development
+
+```bash
+cargo build -p duskhope-server            # the client tests start this binary
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Releasing
+
+1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
+2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
+
+For Android updates to install over an older version, add the repository secrets
+`ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`) and `ANDROID_KEYSTORE_PASSWORD` before the first
+release, and keep the keystore somewhere safe.
+
 ## Roadmap
 
-1. **Now:** voice, chat, file sharing, Windows client.
-2. Security: accounts/permissions (TLS is done).
-3. Video (hardware H.264/AV1, simulcast through the same relay).
-4. Music bot, 3D audio (HRTF).
-5. Global push-to-talk hotkeys, jitter-buffer adaptation, `recvmmsg`/io_uring server path.
+1. Accounts and channel permissions.
+2. Video (hardware H.264/AV1, simulcast through the same relay).
+3. 3D audio (HRTF).
+4. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
 
 ## Third-party assets
 
 The client embeds the [Inter](https://rsms.me/inter/) font (SIL Open Font License, see
 `crates/client-app/assets/LICENSE-Inter.txt`) and [Phosphor](https://phosphoricons.com/) icons (MIT).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party assets keep their own licenses, listed above.

@@ -2,3 +2,9 @@
 /files
 *.log
 /.claude
+.env
+.deployed
+.previous
+.built
+.bad-release
+.lock

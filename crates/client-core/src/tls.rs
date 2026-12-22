@@ -111,6 +111,8 @@ impl ServerCertVerifier for Verifier {
 
 /// Build a connector for `host` (the name used for SNI and as the pin key, e.g. `1.2.3.4:7878`).
 pub fn connector(host_key: &str, path: PathBuf) -> anyhow::Result<(TlsConnector, Arc<Mutex<TlsTrust>>)> {
+    // Ring keeps the build free of aws-lc; moving to it is what post-quantum TLS needs.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

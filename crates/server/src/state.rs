@@ -13,7 +13,31 @@ use duskhope_protocol::{
     voice::VoiceCipher, ChannelId, ChannelInfo, FileId, FileInfo, ServerMsg, UserId, UserInfo,
 };
 use parking_lot::RwLock;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc, Notify};
+
+use crate::limits::{LoginGuard, Storage};
+
+/// Messages waiting for one client. A client that stops reading is disconnected instead of
+/// being buffered without end.
+pub struct Outbox {
+    tx: mpsc::Sender<ServerMsg>,
+    pub overflow: Arc<Notify>,
+}
+
+impl Outbox {
+    const DEPTH: usize = 1024;
+
+    pub fn new() -> (Self, mpsc::Receiver<ServerMsg>) {
+        let (tx, rx) = mpsc::channel(Self::DEPTH);
+        (Self { tx, overflow: Arc::default() }, rx)
+    }
+
+    pub fn send(&self, msg: ServerMsg) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(msg) {
+            self.overflow.notify_one();
+        }
+    }
+}
 
 pub struct Session {
     pub id: UserId,
@@ -21,7 +45,7 @@ pub struct Session {
     pub channel: AtomicU32,
     pub cipher: VoiceCipher,
     pub file_token: [u8; 16],
-    pub tx: UnboundedSender<ServerMsg>,
+    pub tx: Outbox,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
     /// Highest client packet seq seen (replay protection).
@@ -37,6 +61,18 @@ struct Tables {
     members: HashMap<ChannelId, Vec<Arc<Session>>>,
 }
 
+const DEFAULT_CHANNELS: [&str; 5] = ["Lobby", "General", "Gaming", "Music", "AFK"];
+const MAX_CHANNELS: usize = 64;
+
+/// The server's channels from the configured names, or the default set if there are none.
+pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
+    let mut names: Vec<String> = names.iter().map(|n| n.trim().chars().take(32).collect()).filter(|n: &String| !n.is_empty()).collect();
+    if names.is_empty() {
+        names = DEFAULT_CHANNELS.map(String::from).to_vec();
+    }
+    names.into_iter().take(MAX_CHANNELS).enumerate().map(|(i, name)| ChannelInfo { id: i as u32, name }).collect()
+}
+
 pub struct State {
     tables: RwLock<Tables>,
     pub channels: Vec<ChannelInfo>,
@@ -46,28 +82,38 @@ pub struct State {
     pub files_dir: PathBuf,
     pub max_file_bytes: u64,
     pub password: Option<String>,
+    pub storage: Storage,
+    pub logins: LoginGuard,
+    status_file: Option<PathBuf>,
 }
 
 impl State {
-    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>) -> Self {
-        let channels = ["Lobby", "General", "Gaming", "Music", "AFK"]
-            .iter()
-            .enumerate()
-            .map(|(i, n)| ChannelInfo { id: i as u32, name: n.to_string() })
-            .collect();
+    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>) -> Self {
         Self {
             tables: RwLock::default(),
             channels,
             files: RwLock::default(),
             next_user: AtomicU32::new(1),
-            next_file: AtomicU64::new(1),
+            next_file: AtomicU64::new(first_file),
             files_dir,
             max_file_bytes,
             password,
+            storage,
+            logins: LoginGuard::default(),
+            status_file,
         }
     }
 
-    pub fn add_session(&self, name: String, tx: UnboundedSender<ServerMsg>) -> Arc<Session> {
+    /// Number of connected users. Called under the tables lock, so writes stay in order.
+    pub fn write_status(&self, users: usize) {
+        if let Some(path) = &self.status_file {
+            if let Err(e) = std::fs::write(path, users.to_string()) {
+                tracing::warn!("cannot write {}: {e}", path.display());
+            }
+        }
+    }
+
+    pub fn add_session(&self, name: String, tx: Outbox) -> Arc<Session> {
         let id = self.next_user.fetch_add(1, Ordering::Relaxed);
         let voice_key: [u8; 32] = rand::random();
         let file_token: [u8; 16] = rand::random();
@@ -87,12 +133,13 @@ impl State {
         let users: Vec<UserInfo> = t.sessions.values().map(|u| user_info(u)).collect();
         let info = user_info(&s);
         for u in t.sessions.values() {
-            let _ = u.tx.send(ServerMsg::UserJoined(info.clone()));
+            u.tx.send(ServerMsg::UserJoined(info.clone()));
         }
         t.sessions.insert(id, s.clone());
         t.members.entry(0).or_default().push(s.clone());
+        self.write_status(t.sessions.len());
         let files = self.files.read().values().cloned().collect();
-        let _ = s.tx.send(ServerMsg::Welcome {
+        s.tx.send(ServerMsg::Welcome {
             user: id,
             voice_key,
             file_token,
@@ -106,12 +153,13 @@ impl State {
     pub fn remove_session(&self, s: &Arc<Session>) {
         let mut t = self.tables.write();
         t.sessions.remove(&s.id);
+        self.write_status(t.sessions.len());
         let ch = s.channel.load(Ordering::Relaxed);
         if let Some(m) = t.members.get_mut(&ch) {
             m.retain(|u| u.id != s.id);
         }
         for u in t.sessions.values() {
-            let _ = u.tx.send(ServerMsg::UserLeft(s.id));
+            u.tx.send(ServerMsg::UserLeft(s.id));
         }
     }
 
@@ -129,7 +177,7 @@ impl State {
         }
         t.members.entry(to).or_default().push(s.clone());
         for u in t.sessions.values() {
-            let _ = u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
+            u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
         }
     }
 
@@ -138,7 +186,7 @@ impl State {
         let ts_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let t = self.tables.read();
         for u in t.members.get(&channel).into_iter().flatten() {
-            let _ = u.tx.send(ServerMsg::Chat { from: s.id, channel, text: text.clone(), ts_ms });
+            u.tx.send(ServerMsg::Chat { from: s.id, channel, text: text.clone(), ts_ms });
         }
     }
 
@@ -169,7 +217,7 @@ impl State {
         self.files.write().insert(info.id, info.clone());
         let t = self.tables.read();
         for u in t.members.get(&info.channel).into_iter().flatten() {
-            let _ = u.tx.send(ServerMsg::FileShared(info.clone()));
+            u.tx.send(ServerMsg::FileShared(info.clone()));
         }
     }
 
@@ -180,4 +228,16 @@ impl State {
 
 fn user_info(s: &Session) -> UserInfo {
     UserInfo { id: s.id, name: s.name.clone(), channel: s.channel.load(Ordering::Relaxed) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channels_come_from_the_configured_names_or_the_defaults() {
+        let names = |list: &[&str]| channels(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names(&[" Lobby ", "", "Squad 1"]), ["Lobby", "Squad 1"]);
+        assert_eq!(names(&[""]), DEFAULT_CHANNELS);
+    }
 }

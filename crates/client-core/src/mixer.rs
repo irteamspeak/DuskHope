@@ -144,18 +144,15 @@ impl Mixer {
 
     /// Position a speaker in the stereo field. Hook for 3D audio.
     pub fn set_spatial(&mut self, user: UserId, pan: f32, gain: f32) {
-        if !self.peers.contains_key(&user) {
-            let Some(peer) = Peer::new() else { return };
-            self.peers.insert(user, peer);
-        }
-        if let Some(p) = self.peers.get_mut(&user) {
-            p.pan = pan.clamp(-1.0, 1.0);
-            p.gain = gain.clamp(0.0, 4.0);
-        }
-    }
-
-    pub fn remove(&mut self, user: UserId) {
-        self.peers.remove(&user);
+        let p = match self.peers.entry(user) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => match Peer::new() {
+                Some(peer) => v.insert(peer),
+                None => return,
+            },
+        };
+        p.pan = pan.clamp(-1.0, 1.0);
+        p.gain = gain.clamp(0.0, 4.0);
     }
 
     /// Whose voice is arriving. Does not depend on playback, so it works without speakers too.
@@ -178,7 +175,7 @@ impl Mixer {
                 let a = (p.pan + 1.0) * std::f32::consts::FRAC_PI_4;
                 // Constant-power pan; centre = 0.707 each side.
                 let (l, r) = (a.cos() * p.gain, a.sin() * p.gain);
-                for (o, s) in out.chunks_exact_mut(2).zip(pcm.iter()) {
+                for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
                     o[0] += s * l;
                     o[1] += s * r;
                 }
@@ -187,7 +184,7 @@ impl Mixer {
         if self.sounds.active() {
             pcm.fill(0.0);
             self.sounds.mix_into(&mut pcm);
-            for (o, s) in out.chunks_exact_mut(2).zip(pcm.iter()) {
+            for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
                 // Centre of the constant-power pan law, like a voice.
                 o[0] += s * std::f32::consts::FRAC_1_SQRT_2;
                 o[1] += s * std::f32::consts::FRAC_1_SQRT_2;

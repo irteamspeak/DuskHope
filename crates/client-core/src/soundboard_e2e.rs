@@ -47,7 +47,7 @@ fn others_hear_a_sound_even_when_muted() {
     let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/duskhope-server");
     let _server = Guard(
         Command::new(bin)
-            .args(["--bind", addr, "--files-dir", dir.join("files").to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+            .args(["--open", "--bind", addr, "--files-dir", dir.join("files").to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
             .spawn()
             .expect("server binary (run `cargo build -p duskhope-server` first)"),
     );

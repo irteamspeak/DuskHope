@@ -1,3 +1,10 @@
 target
 .git
 files
+.env
+.deployed
+.previous
+.built
+.bad-release
+.lock
+*.log

@@ -107,7 +107,7 @@ pub fn start_playback(
                             break s;
                         }
                         mixer.lock().mix_frame(&mut frame);
-                        rs.push(frame.chunks_exact(2).map(|f| [f[0], f[1]]));
+                        rs.push(frame.as_chunks::<2>().0.iter().copied());
                     };
                     let (l, r) = if deaf { (0.0, 0.0) } else { (l, r) };
                     match ch {
