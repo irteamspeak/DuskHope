@@ -1,0 +1,46 @@
+# Client
+
+## Voice
+
+Voice activation is the default. For push-to-talk, pick it under the gear next to your name, then hold
+`` ` `` in the client window.
+
+## Soundboard
+
+Open it with the confetti button above the chat. Drop audio files on it, or use **+** (MP3, WAV, OGG,
+FLAC, M4A, AAC; up to 2 minutes each), click one to play it to everyone in your channel, click again to
+stop. Hover a sound to preview it privately, mark it as a favorite or edit it: its name, emoji, volume,
+the part to play, and a hotkey. Hotkeys work while another app is in front, but only while connected,
+and not on Wayland. Sounds are mixed into your own voice stream, so they need no server support and
+work on TeamSpeak servers too. They play even while your microphone is muted, push-to-talk is up, or
+there is no microphone. Files are copied to `sounds/` in the config dir. Not on Android yet (no file
+picker).
+
+## TeamSpeak servers
+
+The client can also join a **TeamSpeak 3** server: pick *TeamSpeak* on the connect screen and enter
+`host[:9987]`, a nickname and the server password if any. Channels (with sub-channels), users, channel
+chat and voice work; file sharing is not available there. It uses the unofficial
+[`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could
+break it.
+
+If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
+server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity,
+so keep its file.
+
+A TeamSpeak identity is created on first use and stored next to the saved connections
+(`ts_identity.json` in the config dir); servers that require a high identity security level may need it
+upgraded.
+
+## Music bot
+
+On TeamSpeak servers hosted by [VoiceTeam](https://voiceteam.ir), the music notes button opens the
+bot's controls: search, play in your channel, queue, pause, next and stop. Two kinds of people get them:
+
+- **DJs**: anyone with a server group named `DJ` (`🎧 DJ` works too). No account needed: the app proves
+  who you are by signing a challenge with your TeamSpeak identity, and the website checks the role on
+  the server. DJs start the bot in the channel they are in.
+- **The owner**, by signing in once through the browser. The token is kept in the OS keychain.
+
+Everyone else gets buttons for the bot's chat commands, if the owner allows those. `DUSKHOPE_SITE`
+points the app at another copy of the website, for development.
