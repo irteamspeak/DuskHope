@@ -96,19 +96,27 @@ pub enum Poll {
     Expired,
 }
 
+fn agent(https: bool) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        // The token must never follow a redirect to somewhere else.
+        .max_redirects(0)
+        .https_only(https)
+        // The site refuses requests without it.
+        .middleware(|mut req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
+            req.headers_mut().insert("x-duskhope-client", ureq::http::HeaderValue::from_static(env!("CARGO_PKG_VERSION")));
+            next.handle(req)
+        })
+        .user_agent(format!("DuskHope ({})", std::env::consts::OS))
+        .build()
+        .into()
+}
+
 impl Site {
     pub fn new() -> Self {
         let base = base();
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            // The token must never follow a redirect to somewhere else.
-            .max_redirects(0)
-            .https_only(base.starts_with("https://"))
-            .user_agent(format!("DuskHope ({})", std::env::consts::OS))
-            .build()
-            .into();
-        Self { agent, base }
+        Self { agent: agent(base.starts_with("https://")), base }
     }
 
     fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value), Error> {
@@ -214,6 +222,22 @@ pub fn same_server(server: &Server, typed: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_which_app_it_is() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = Site { base: format!("http://{}", server.local_addr().unwrap()), agent: agent(false) };
+        let asked = std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let mut buf = [0; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 429 x\r\ncontent-type: application/json\r\ncontent-length: 16\r\n\r\n{\"error\":\"slow\"}").unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        assert!(matches!(site.servers("t"), Err(Error::Code(c)) if c == "slow"));
+        assert!(asked.join().unwrap().contains(concat!("x-duskhope-client: ", env!("CARGO_PKG_VERSION"))));
+    }
 
     #[test]
     fn finds_the_connected_server() {
