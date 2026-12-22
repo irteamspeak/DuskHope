@@ -1,5 +1,6 @@
 mod bidi;
 mod hotkeys;
+mod key;
 mod library;
 mod login;
 mod music;

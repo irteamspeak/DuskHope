@@ -104,6 +104,9 @@ The client can also join a **TeamSpeak 3** server: pick *TeamSpeak* on the conne
 `host[:9987]`, a nickname and the server password if any. Channels (with sub-channels), users, channel chat
 and voice work; file sharing and DuskHope-only features are not available there. It uses the unofficial
 [`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could break it.
+If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
+server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity, so
+keep its file.
 A TeamSpeak identity is created on first use and stored next to the saved connections
 (`ts_identity.json` in the config dir); servers that require a high identity security level may need it upgraded.
 

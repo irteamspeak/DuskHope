@@ -16,8 +16,8 @@ use futures::StreamExt;
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tsclientlib::{
-    data, events::Event as TsEvent, prelude::*, ChannelId as TsChannelId,
-    Connection, DisconnectOptions, Identity, MessageTarget, ServerAddress, StreamItem,
+    data, events::Event as TsEvent, messages::c2s, prelude::*, ChannelId as TsChannelId,
+    Connection, DisconnectOptions, Identity, MessageHandle, MessageTarget, ServerAddress, StreamItem, TsError,
 };
 use tsproto_packets::packets::{AudioData, CodecType, OutAudio};
 
@@ -35,6 +35,8 @@ pub enum TsCmd {
     Chat(String),
     Voice(Vec<u8>),
     VoiceEnd,
+    /// Redeem a privilege ("admin") key. It is a secret: never log or store it.
+    UseKey(String),
 }
 
 pub fn identity_path() -> PathBuf {
@@ -70,6 +72,23 @@ fn load_identity(path: &PathBuf) -> Identity {
         write_private(path, t.as_bytes());
     }
     id
+}
+
+/// Where the identity is stored, or `None` when it could not be saved: server groups belong to
+/// it, so they would not survive a restart.
+pub fn saved_identity() -> Option<PathBuf> {
+    let path = identity_path();
+    serde_json::from_str::<Identity>(&std::fs::read_to_string(&path).ok()?).ok()?;
+    Some(path)
+}
+
+/// Our own user-visible state that only the server knows.
+fn note_me(st: &data::Connection, shared: &Shared) {
+    let Some(me) = st.clients.get(&st.own_client) else { return };
+    let mut groups: Vec<String> = me.server_groups.iter().filter_map(|g| st.server_groups.get(g)).map(|g| g.name.clone()).collect();
+    groups.sort_unstable();
+    shared.dj.store(groups.iter().any(|g| dj_name(g)), Ordering::Relaxed);
+    *shared.groups.lock() = groups;
 }
 
 pub(crate) fn start(
@@ -134,13 +153,8 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
     (channels, users)
 }
 
-/// Whether we hold the server group "DJ", however it is decorated ("🎧 DJ"). The music bot's
-/// website decides for itself (`isDjGroup` there); this only tells whether asking makes sense.
-fn is_dj(st: &data::Connection) -> bool {
-    let Some(me) = st.clients.get(&st.own_client) else { return false };
-    me.server_groups.iter().filter_map(|g| st.server_groups.get(g)).any(|g| dj_name(&g.name))
-}
-
+/// The server group "DJ", however it is decorated ("🎧 DJ"). The music bot's website decides for
+/// itself (`isDjGroup` there); this only tells whether asking makes sense.
 fn dj_name(name: &str) -> bool {
     name.chars().filter(|c| c.is_alphabetic()).collect::<String>().eq_ignore_ascii_case("dj")
 }
@@ -259,7 +273,7 @@ async fn run(
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
-            shared.dj.store(is_dj(st), Ordering::Relaxed);
+            note_me(st, &shared);
             Welcome { user: st.own_client.0 as u32, channels, users, files: Vec::new() }
         }
         Err(e) => {
@@ -283,6 +297,8 @@ async fn run(
     // per interval, not one per change.
     let mut stale = false;
     let mut last_snapshot = Instant::now();
+    // The privilege key we are waiting for the server to answer.
+    let mut pending_key: Option<MessageHandle> = None;
 
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -305,7 +321,7 @@ async fn run(
         if stale && last_snapshot.elapsed() >= Duration::from_millis(100) {
             if let Ok(st) = con.get_state() {
                 let (channels, users) = snapshot(st);
-                shared.dj.store(is_dj(st), Ordering::Relaxed);
+                note_me(st, &shared);
                 emit(Event::Snapshot { channels, users });
             }
             stale = false;
@@ -349,6 +365,13 @@ async fn run(
                         Ok(()) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),
                         Err(e) => emit(Event::ServerError(format!("message not sent: {e}"))),
                     }
+                }
+            }
+            Next::Cmd(Some(TsCmd::UseKey(key))) => {
+                let cmd = c2s::OutTokenUseMessage::new(&mut std::iter::once(c2s::OutTokenUsePart { token: key.into() }));
+                match cmd.send_with_result(&mut con) {
+                    Ok(handle) => pending_key = Some(handle),
+                    Err(e) => emit(Event::PrivilegeKey(Err(format!("The key was not sent: {e}")))),
                 }
             }
             Next::Item(None) => {
@@ -400,7 +423,7 @@ async fn run(
                             stale = false;
                             last_snapshot = Instant::now();
                             let (channels, users) = snapshot(st);
-                            shared.dj.store(is_dj(st), Ordering::Relaxed);
+                            note_me(st, &shared);
                             emit(Event::Snapshot { channels, users });
                         }
                         let my_channel = st.clients.get(&st.own_client).map_or(0, |c| c.channel.0 as u32);
@@ -410,7 +433,17 @@ async fn run(
                         }
                     }
                 }
+                StreamItem::MessageResult(handle, result) if pending_key == Some(handle) => {
+                    pending_key = None;
+                    emit(Event::PrivilegeKey(result.map_err(|e| match e.error {
+                        TsError::PrivilegeKeyInvalid => "The server did not accept this key: it is wrong or has already been used.".into(),
+                        e => format!("The server refused the key: {e}"),
+                    })));
+                }
                 StreamItem::DisconnectedTemporarily(_) => {
+                    if pending_key.take().is_some() {
+                        emit(Event::PrivilegeKey(Err("Connection lost before the server answered. Try again.".into())));
+                    }
                     emit(Event::ServerError("connection lost, reconnecting…".into()));
                 }
                 _ => {}

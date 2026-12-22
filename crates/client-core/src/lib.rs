@@ -4,12 +4,14 @@ mod audio;
 mod mixer;
 mod sound;
 #[cfg(test)]
+mod key_e2e;
+#[cfg(test)]
 mod soundboard_e2e;
 mod tls;
 mod ts;
 
 pub use sound::{Clip, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
-pub use ts::{prove_identity, Proof};
+pub use ts::{prove_identity, saved_identity, Proof};
 pub use tls::TlsTrust;
 
 use std::{
@@ -86,6 +88,8 @@ pub enum Event {
     /// Control-channel round trip time.
     Rtt(Duration),
     ServerError(String),
+    /// The server's answer to [`Client::use_privilege_key`].
+    PrivilegeKey(Result<(), String>),
     Disconnected(String),
 }
 
@@ -113,6 +117,8 @@ struct Shared {
     udp_ok: AtomicBool,
     /// We hold the TeamSpeak server group "DJ".
     dj: AtomicBool,
+    /// Names of the TeamSpeak server groups we hold.
+    groups: Mutex<Vec<String>>,
     stop: AtomicBool,
     /// Soundboard clips going out with our voice.
     sounds: Mutex<sound::Player>,
@@ -166,6 +172,7 @@ fn new_shared() -> Arc<Shared> {
         transmitting: AtomicBool::new(false),
         udp_ok: AtomicBool::new(false),
         dj: AtomicBool::new(false),
+        groups: Mutex::default(),
         stop: AtomicBool::new(false),
         sounds: Mutex::default(),
     })
@@ -545,6 +552,19 @@ impl Client {
     }
 
     /// Whether this server supports file sharing (DuskHope does, TeamSpeak is not wired up yet).
+    /// Redeem a TeamSpeak privilege key; the answer arrives as [`Event::PrivilegeKey`].
+    /// Does nothing on DuskHope servers.
+    pub fn use_privilege_key(&self, key: String) {
+        if let Net::Ts(tx) = &self.net {
+            let _ = tx.send(ts::TsCmd::UseKey(key));
+        }
+    }
+
+    /// The TeamSpeak server groups we are in.
+    pub fn server_groups(&self) -> Vec<String> {
+        self.shared.groups.lock().clone()
+    }
+
     pub fn supports_files(&self) -> bool {
         self.kind == ServerKind::Dusk
     }
