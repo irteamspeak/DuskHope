@@ -1,0 +1,331 @@
+//! The soundboard's "VoiceTeam" tab: the sounds published on the site, downloaded when first used.
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::mpsc::{channel, Receiver, Sender},
+    thread,
+};
+
+use duskhope_client_core::{Clip, SoundId, SoundPlayer};
+use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use egui_phosphor::regular as icon;
+
+use crate::{
+    bidi,
+    library::{Library, Published},
+    site::{Error, Site},
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
+};
+
+/// Decoded clips kept in memory.
+const KEEP_CLIPS: usize = 40;
+
+#[derive(Clone, Copy)]
+enum Want {
+    Play,
+    Preview,
+}
+
+enum Msg {
+    /// The list, the ids already downloaded, and what went wrong asking the site.
+    List(Vec<Published>, HashSet<String>, Option<Error>),
+    Clip(String, Result<Clip, String>),
+}
+
+pub struct SiteSounds {
+    library: Library,
+    list: Vec<Published>,
+    on_disk: HashSet<String>,
+    asked: bool,
+    asking: bool,
+    problem: Option<&'static str>,
+    clips: HashMap<String, Clip>,
+    /// Downloads under way, and what to do when each arrives (nothing after a second click).
+    busy: HashMap<String, Option<Want>>,
+    failed: HashMap<String, String>,
+    search: String,
+    category: String,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    ctx: egui::Context,
+}
+
+/// Ids of their own, clear of the user's sounds (small numbers) and previews (the top bit).
+fn sound_id(id: &str) -> SoundId {
+    (1 << 62) | u64::from_str_radix(id.get(id.len().saturating_sub(15)..).unwrap_or_default(), 16).unwrap_or_default()
+}
+
+/// For searching: case, and the Arabic letters and half-space people type differently, don't matter.
+fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ي' | 'ى' => 'ی',
+            'ك' => 'ک',
+            '\u{200c}' => ' ',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn explain(e: &Error) -> &'static str {
+    match e {
+        Error::Network => "Can't reach voiceteam.ir",
+        Error::Code(c) if c == "missing" => "The site doesn't offer its sounds to the app yet",
+        Error::Code(c) if c == "slow" => "Too many requests. Try again in a minute",
+        Error::Code(c) if c == "gone" => "No longer on the site. Refresh the list",
+        Error::Code(c) if c == "damaged" => "The download was damaged",
+        Error::Code(c) if c == "disk" => "Couldn't save the download",
+        _ => "The site couldn't answer",
+    }
+}
+
+impl SiteSounds {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = channel();
+        Self {
+            library: Library::new(Site::new(), duskhope_client_core::config_dir().join("site-sounds")),
+            list: Vec::new(),
+            on_disk: HashSet::new(),
+            asked: false,
+            asking: false,
+            problem: None,
+            clips: HashMap::new(),
+            busy: HashMap::new(),
+            failed: HashMap::new(),
+            search: String::new(),
+            category: String::new(),
+            tx,
+            rx,
+            ctx,
+        }
+    }
+
+    fn refresh(&mut self) {
+        if self.asking {
+            return;
+        }
+        (self.asked, self.asking, self.problem) = (true, true, None);
+        self.failed.clear();
+        let (library, tx, ctx) = (self.library.clone(), self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let send = |list: Vec<Published>, problem: Option<Error>| {
+                let on_disk = list.iter().filter(|s| library.has(s)).map(|s| s.id.clone()).collect();
+                let _ = tx.send(Msg::List(list, on_disk, problem));
+                ctx.request_repaint();
+            };
+            match library.refresh() {
+                Ok(list) => send(list, None),
+                Err(e) => send(library.saved(), Some(e)),
+            }
+        });
+    }
+
+    /// Take in finished background work. `player` is the current connection, if any.
+    pub fn poll(&mut self, player: Option<&SoundPlayer>, hear: bool) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::List(list, on_disk, problem) => {
+                    self.asking = false;
+                    self.problem = problem.as_ref().map(explain);
+                    (self.list, self.on_disk) = (list, on_disk);
+                    if !self.list.iter().any(|s| s.category == self.category) {
+                        self.category.clear();
+                    }
+                }
+                Msg::Clip(id, Err(e)) => {
+                    self.busy.remove(&id);
+                    self.failed.insert(id, e);
+                }
+                Msg::Clip(id, Ok(clip)) => {
+                    let want = self.busy.remove(&id).flatten();
+                    if let (Some(player), Some(want)) = (player, want) {
+                        start(player, &id, &clip, want, hear);
+                    }
+                    if self.clips.len() >= KEEP_CLIPS {
+                        self.clips.clear(); // what is playing holds its own copy
+                    }
+                    self.on_disk.insert(id.clone());
+                    self.clips.insert(id, clip);
+                }
+            }
+        }
+    }
+
+    /// The connection is gone: nothing still downloading should play into the next one.
+    pub fn detach(&mut self) {
+        self.busy.values_mut().for_each(|w| *w = None);
+    }
+
+    /// Whether any of these sounds is going out or being previewed.
+    pub fn playing(&self, player: &SoundPlayer) -> bool {
+        self.clips.keys().any(|id| player.progress(sound_id(id)).is_some() || player.preview_progress(sound_id(id)).is_some())
+    }
+
+    /// A click on a sound: stop it, play it, or fetch it first.
+    fn press(&mut self, i: usize, want: Want, player: &SoundPlayer, hear: bool) {
+        let s = self.list[i].clone();
+        let id = sound_id(&s.id);
+        match want {
+            Want::Play if player.progress(id).is_some() => return player.stop(id),
+            Want::Preview if player.preview_progress(id).is_some() => return player.stop_preview(id),
+            _ => {}
+        }
+        if let Some(clip) = self.clips.get(&s.id) {
+            return start(player, &s.id, clip, want, hear);
+        }
+        if let Some(waiting) = self.busy.get_mut(&s.id) {
+            *waiting = if waiting.is_some() { None } else { Some(want) };
+            return;
+        }
+        self.failed.remove(&s.id);
+        self.busy.insert(s.id.clone(), Some(want));
+        let (library, tx, ctx) = (self.library.clone(), self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let clip = library.fetch(&s).map_err(|e| explain(&e).to_string()).and_then(|p| Clip::load(&p).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Msg::Clip(s.id, clip));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, player: &SoundPlayer, hear: bool) {
+        if !self.asked {
+            self.refresh();
+        }
+        if let Some(problem) = self.problem {
+            let text = if self.list.is_empty() { problem.to_string() } else { format!("{problem}. Downloaded sounds still play.") };
+            theme::notice(ui, icon::CLOUD_SLASH, &text, DANGER);
+        }
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.asking {
+                    ui.spinner();
+                } else if theme::icon_button(ui, icon::ARROW_CLOCKWISE, "Get the latest list", SUBTLE).clicked() {
+                    self.refresh();
+                }
+                theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, "Find a sound", false);
+            });
+        });
+        if self.list.is_empty() {
+            if !self.asking {
+                let title = if self.problem.is_some() { "Not available" } else { "No sounds yet" };
+                theme::empty_state(ui, icon::CONFETTI, title, "Sounds from voiceteam.ir/soundboard");
+            }
+            return;
+        }
+        let categories: BTreeSet<&str> = self.list.iter().map(|s| s.category.as_str()).filter(|c| !c.is_empty()).collect();
+        if !categories.is_empty() {
+            let mut chosen = self.category.clone();
+            ui.horizontal_wrapped(|ui| {
+                for c in std::iter::once("").chain(categories) {
+                    let text = if c.is_empty() { "All".into() } else { bidi::visual(c) };
+                    if ui.selectable_label(chosen == c, text).clicked() {
+                        chosen = c.to_string();
+                    }
+                }
+            });
+            self.category = chosen;
+        }
+        ui.add_space(4.0);
+        let find = fold(self.search.trim());
+        let hits: Vec<usize> = (0..self.list.len())
+            .filter(|&i| {
+                let s = &self.list[i];
+                (self.category.is_empty() || s.category == self.category) && fold(&s.title).contains(&find)
+            })
+            .collect();
+        if hits.is_empty() {
+            ui.label(RichText::new("Nothing found").color(MUTED));
+            return;
+        }
+        let mut act = None;
+        egui::ScrollArea::vertical().id_salt("site-sounds").auto_shrink([false, false]).show(ui, |ui| {
+            let w = (ui.available_width() - 8.0) / 2.0;
+            for pair in hits.chunks(2) {
+                ui.horizontal(|ui| {
+                    for &i in pair {
+                        if let Some(want) = self.tile(ui, &self.list[i], player, w) {
+                            act = Some((i, want));
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+        });
+        if let Some((i, want)) = act {
+            self.press(i, want, player, hear);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn tile(&self, ui: &mut Ui, s: &Published, player: &SoundPlayer, width: f32) -> Option<Want> {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 62.0), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return None;
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &s.title));
+        let id = sound_id(&s.id);
+        let round = CornerRadius::same(9);
+        ui.painter().rect_filled(rect, round, if ui.rect_contains_pointer(rect) { CARD_HOVER } else { CARD });
+        let progress = player.progress(id);
+        if let Some(p) = progress {
+            ui.painter().rect_filled(rect, round, ACCENT.gamma_multiply(0.35));
+            let done = rect.with_max_x(rect.left() + rect.width() * p);
+            ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, ACCENT);
+        }
+        let failed = self.failed.get(&s.id);
+        // Offline, what was never downloaded can't be played.
+        let away = self.problem.is_some() && !self.on_disk.contains(&s.id);
+        let color = if failed.is_some() { DANGER } else if away { MUTED } else { TEXT };
+        let name = theme::lines(ui, &s.title, theme::regular(13.0), color, rect.width() - 20.0, 2);
+        ui.painter().galley(Pos2::new(rect.left() + 10.0, rect.top() + 6.0), name, color);
+
+        let y = rect.bottom() - 12.0;
+        let previewing = player.preview_progress(id).is_some();
+        let ear = Rect::from_center_size(Pos2::new(rect.right() - 17.0, y), Vec2::splat(22.0));
+        let ear_resp = ui.interact(ear, ui.scope_id().with(&s.id), Sense::click()).on_hover_text("Preview, only you hear it");
+        if ear_resp.hovered() {
+            ui.painter().rect_filled(ear, CornerRadius::same(6), BG);
+        }
+        let mark = if previewing { icon::STOP } else { icon::EAR };
+        ui.painter().text(ear.center(), Align2::CENTER_CENTER, mark, theme::icons(15.0), if progress.is_some() { TEXT } else { SUBTLE });
+
+        let info = match self.clips.get(&s.id) {
+            _ if self.busy.get(&s.id).is_some_and(Option::is_some) => "Downloading…".into(),
+            _ if failed.is_some() => "Failed, click to retry".into(),
+            Some(c) => format!("{:.1} s", c.seconds()),
+            None if self.on_disk.contains(&s.id) => "Downloaded".into(),
+            None if away => "Not downloaded".into(),
+            None => format!("{} KB", s.size.div_ceil(1024)),
+        };
+        let info_color = if progress.is_some() { TEXT } else { MUTED };
+        theme::paint_line(ui, Pos2::new(rect.left() + 10.0, y), &info, theme::regular(11.0), info_color, rect.width() - 44.0);
+        let tip = failed.map_or_else(|| s.title.clone(), |e| format!("{}: {e}", s.title));
+        let resp = resp.on_hover_text(bidi::visual(&tip).into_owned());
+        if ear_resp.clicked() {
+            Some(Want::Preview)
+        } else {
+            resp.clicked().then_some(Want::Play)
+        }
+    }
+}
+
+fn start(player: &SoundPlayer, id: &str, clip: &Clip, want: Want, hear: bool) {
+    match want {
+        Want::Play => player.play(sound_id(id), clip, 1.0, hear),
+        Want::Preview => player.preview(sound_id(id), clip, 1.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fold, sound_id};
+
+    #[test]
+    fn searches_persian_as_typed_and_keeps_ids_apart() {
+        assert!(fold("صدای خنده‌دار Boom").contains(&fold("صدای خنده دار boom")));
+        assert!(fold("کیک").contains(&fold("كيك")));
+        let id = sound_id("ffffffffffffffffffffffff");
+        assert!((1 << 62..1 << 63).contains(&id));
+    }
+}

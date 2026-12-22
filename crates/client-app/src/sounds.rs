@@ -3,6 +3,7 @@
 //!
 //! Laid out like Discord's (a searchable grid of emoji tiles, favorites first, private preview)
 //! with what TeamSpeak's soundboard plugins add: hotkeys, trimming, volume per sound, and stop.
+//! A second tab plays the sounds published on voiceteam.ir (`site_sounds`).
 
 use std::{
     fs,
@@ -18,8 +19,10 @@ use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    CAN_PICK_FILES,
     hotkeys::{captured, Bound, Hotkeys},
     session_ui::dock_header,
+    site_sounds::SiteSounds,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
 };
 
@@ -57,6 +60,12 @@ impl Default for Saved {
     fn default() -> Self {
         Self { volume: 0.8, hear: true, sounds: Vec::new() }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Mine,
+    VoiceTeam,
 }
 
 enum Audio {
@@ -108,6 +117,8 @@ pub struct Sounds {
     errors: Vec<String>,
     search: String,
     edit: Option<Edit>,
+    tab: Tab,
+    site: SiteSounds,
     hotkeys: Hotkeys,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -167,6 +178,9 @@ impl Sounds {
             errors: Vec::new(),
             search: String::new(),
             edit: None,
+            // Adding files needs a picker, so without one there are only the site's sounds.
+            tab: if CAN_PICK_FILES { Tab::Mine } else { Tab::VoiceTeam },
+            site: SiteSounds::new(ctx.clone()),
             hotkeys: Hotkeys::new(ctx.clone()),
             tx,
             rx,
@@ -196,6 +210,7 @@ impl Sounds {
     pub fn detach(&mut self) {
         self.hotkeys.live.lock().unwrap().player = None;
         self.hotkeys.set(Vec::new());
+        self.site.detach();
     }
 
     /// Hand the current clips, volumes and shortcuts to the hotkeys.
@@ -226,6 +241,7 @@ impl Sounds {
 
     pub fn add(&mut self, paths: Vec<PathBuf>) {
         self.errors.clear();
+        self.tab = Tab::Mine;
         self.adding += 1;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
@@ -272,12 +288,15 @@ impl Sounds {
         if changed {
             self.rebind();
         }
+        let player = self.hotkeys.live.lock().unwrap().player.clone();
+        self.site.poll(player.as_ref(), self.hear);
     }
 
     /// Draw the panel. `Pick` asks for files to add, `Close` closes it.
     pub fn ui(&mut self, ui: &mut Ui, client: &Client) -> Option<Ask> {
         let player = client.sounds();
-        let moving = self.list.iter().any(|s| player.progress(s.id).is_some() || player.preview_progress(s.id).is_some());
+        let moving = self.list.iter().any(|s| player.progress(s.id).is_some() || player.preview_progress(s.id).is_some())
+            || self.site.playing(&player);
         if moving {
             ui.ctx().request_repaint_after(Duration::from_millis(33)); // moving progress bars
         }
@@ -294,7 +313,7 @@ impl Sounds {
             if theme::icon_button(ui, icon::X, "Close", MUTED).clicked() {
                 ask = Some(Ask::Close);
             }
-            if theme::icon_button(ui, icon::PLUS, "Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes", SUBTLE).clicked() {
+            if CAN_PICK_FILES && theme::icon_button(ui, icon::PLUS, "Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes", SUBTLE).clicked() {
                 ask = Some(Ask::Pick);
             }
             if self.adding > 0 {
@@ -304,6 +323,15 @@ impl Sounds {
         let foot = egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 10));
         egui::Panel::bottom("sound-foot").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| self.footer(ui, &player));
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
+            if CAN_PICK_FILES {
+                ui.add_space(6.0);
+                theme::segmented(ui, &mut self.tab, &[(Tab::Mine, "My sounds"), (Tab::VoiceTeam, "VoiceTeam")]);
+                ui.add_space(6.0);
+            }
+            if self.tab == Tab::VoiceTeam {
+                self.site.ui(ui, &player, self.hear);
+                return;
+            }
             for e in &self.errors {
                 theme::notice(ui, icon::WARNING, e, DANGER);
             }
@@ -350,7 +378,7 @@ impl Sounds {
                 changed = true;
                 self.rebind();
             }
-            let playing = self.list.iter().any(|s| player.progress(s.id).is_some());
+            let playing = self.list.iter().any(|s| player.progress(s.id).is_some()) || self.site.playing(player);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if playing && ui.button(theme::with_icon(icon::STOP, "Stop all", 13.5, TEXT)).clicked() {
                     player.stop_all();
