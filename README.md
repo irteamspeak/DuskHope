@@ -99,3 +99,7 @@ Control and file connections run over TLS 1.2/1.3 (rustls); the per-session voic
 
 The client embeds the [Inter](https://rsms.me/inter/) font (SIL Open Font License, see
 `crates/client-app/assets/LICENSE-Inter.txt`) and [Phosphor](https://phosphoricons.com/) icons (MIT).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party assets keep their own licenses, listed above.
