@@ -34,6 +34,7 @@ pub struct Session {
     pub transfers: Vec<(Receiver<Transfer>, Transfer)>,
     pub rtt_ms: Option<f32>,
     pub input: String,
+    pub key: crate::key::KeyForm,
     pub disconnected: Option<String>,
     next_line: u64,
     started: Instant,
@@ -57,6 +58,7 @@ impl Session {
             transfers: Vec::new(),
             rtt_ms: None,
             input: String::new(),
+            key: Default::default(),
             disconnected: None,
             next_line: 0,
             started: Instant::now(),
@@ -134,6 +136,7 @@ impl Session {
             Event::Rtt(d) => self.rtt_ms = Some(d.as_secs_f32() * 1000.0),
             Event::ServerError(e) => self.system(self.my_channel(), format!("Server: {e}")),
             Event::Disconnected(r) => self.disconnected = Some(r),
+            Event::PrivilegeKey(r) => self.key.answer(r),
             Event::Transfer(_) => {}
         }
     }

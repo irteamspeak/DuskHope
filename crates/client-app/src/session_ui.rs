@@ -370,7 +370,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, dock: &mut Opt
             let name = s.channels.iter().find(|c| c.id == my_ch).map_or("", |c| c.name.as_str());
             let people = s.users.values().filter(|u| u.channel == my_ch).count();
             ui.label(RichText::new(icon::SPEAKER_SIMPLE_HIGH).font(theme::icons(19.0)).color(MUTED));
-            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - 200.0);
+            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - 300.0);
             ui.label(title);
             ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text("People in this channel");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -386,6 +386,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, dock: &mut Opt
                 }
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, "Music bot", Dock::Music);
+                    crate::key::button(ui, &s.client, &mut s.key);
                 }
                 let files: Vec<&FileInfo> = s.files.iter().filter(|f| f.channel == my_ch).collect();
                 if files.is_empty() {
