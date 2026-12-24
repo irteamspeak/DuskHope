@@ -44,6 +44,8 @@ struct App {
     passwords: HashMap<String, String>,
     selected: Option<usize>,
     form: Form,
+    /// The user pressed Connect with a required field still empty: show which.
+    show_missing: bool,
     error: Option<String>,
     notice: Option<String>,
     /// The connection being made, and the form it was started with: the one on screen can change.
@@ -65,6 +67,7 @@ impl App {
             passwords: HashMap::new(),
             selected: None,
             form: Form::default(),
+            show_missing: false,
             error: None,
             notice: None,
             pending: None,
@@ -94,6 +97,7 @@ impl App {
             save: true,
         };
         self.selected = Some(i);
+        self.show_missing = false;
         self.error = None;
     }
 
@@ -101,6 +105,7 @@ impl App {
         // People usually keep their nickname from server to server.
         self.form = Form { nickname: std::mem::take(&mut self.form.nickname), ..Default::default() };
         self.selected = None;
+        self.show_missing = false;
         self.error = None;
     }
 

@@ -128,18 +128,21 @@ impl Session {
             }
             Event::UserLeft(id) => {
                 if let Some(u) = self.users.remove(&id) {
+                    if u.channel == self.my_channel() {
+                        self.client.cue(Cue::Left);
+                    }
                     self.system(u.channel, format!("{} disconnected", u.name));
                 }
             }
             Event::UserMoved { user, channel } => {
                 let name = self.name(user);
-                if let Some(u) = self.users.get_mut(&user) {
-                    u.channel = channel;
-                }
+                let before = self.users.get_mut(&user).map(|u| std::mem::replace(&mut u.channel, channel));
                 if user == self.me {
                     self.client.cue(Cue::Entered);
                 } else if channel == self.my_channel() {
                     self.client.cue(Cue::Joined);
+                } else if before == Some(self.my_channel()) {
+                    self.client.cue(Cue::Left);
                 }
                 self.system(channel, format!("{name} joined the channel"));
             }
@@ -172,7 +175,10 @@ impl Session {
                     _ => {}
                 }
             }
-            cue = cue.or_else(|| someone_joined(&self.users, &new, self.me).then_some(Cue::Joined));
+            cue = cue
+                .or_else(|| someone_joined(&self.users, &new, self.me).then_some(Cue::Joined))
+                // The same the other way round.
+                .or_else(|| someone_joined(&new, &self.users, self.me).then_some(Cue::Left));
             for (_, u) in self.users.iter().filter(|(id, _)| !new.contains_key(id)) {
                 notes.push((u.channel, format!("{} disconnected", u.name)));
             }
@@ -254,6 +260,10 @@ mod tests {
         assert!(someone_joined(&before, &users(&[(1, 5), (2, 5), (3, 6), (4, 5)]), 1), "by connecting");
         assert!(!someone_joined(&before, &users(&[(1, 5), (2, 6), (4, 6)]), 1), "not into ours");
         assert!(!someone_joined(&before, &before, 1));
+        // Swapped, it tells who left.
+        assert!(someone_joined(&users(&[(1, 5), (2, 6)]), &before, 1), "to another channel");
+        assert!(someone_joined(&users(&[(1, 5), (3, 6)]), &before, 1), "by disconnecting");
+        assert!(!someone_joined(&users(&[(1, 5), (2, 5)]), &before, 1), "from another channel");
 
         assert!(moved(&before, &users(&[(1, 6)]), 1));
         assert!(!moved(&before, &before, 1));

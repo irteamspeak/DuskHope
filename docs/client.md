@@ -5,8 +5,8 @@
 Voice activation is the default. For push-to-talk, pick it under the gear next to your name, then hold
 `` ` `` in the client window.
 
-You hear a short sound when you come into a channel, and another when somebody comes into yours. Deafen
-turns them off too.
+You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves
+it. Deafen turns them off too.
 
 ## Soundboard
 

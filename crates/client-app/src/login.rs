@@ -6,8 +6,8 @@ use egui_phosphor::regular as icon;
 use crate::{
     session_ui::NARROW,
     store::Profile,
-    theme::{self, ACCENT, AMBER, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
-    App, Form,
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
+    App,
 };
 
 enum Pick {
@@ -127,24 +127,19 @@ impl App {
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
             let mut enter = false;
-            enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false);
-            enter |= field(ui, NICKNAME, "How others see you", &mut self.form.nickname, false);
-            enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true);
-            enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false);
+            enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false, self.show_missing);
+            enter |= field(ui, NICKNAME, "How others see you", &mut self.form.nickname, false, self.show_missing);
+            enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true, false);
+            enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false, false);
             ui.checkbox(&mut self.form.save, RichText::new("Save this connection").color(SUBTLE));
             ui.add_space(6.0);
-            let missing = missing(&self.form);
             let text = if busy { "Connecting…" } else { "Connect" };
-            let button = theme::primary_button(ui, text, egui::vec2(width, 42.0), missing.is_none() && !busy);
-            if let Some((label, hint)) = missing {
-                ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.5).color(AMBER)));
-                // Pressing the gray button leads to the empty field.
-                let pressed = ui.interact(button.rect, button.id.with("missing"), Sense::click()).clicked();
-                if pressed || enter {
-                    ui.memory_mut(|m| m.request_focus(field_id(label)));
-                }
-            } else {
-                connect = button.clicked() || enter;
+            connect = theme::primary_button(ui, text, egui::vec2(width, 42.0), !busy).clicked() || enter;
+            let first_empty = [(ADDRESS, &self.form.address), (NICKNAME, &self.form.nickname)].into_iter().find(|(_, v)| v.trim().is_empty());
+            if let (true, Some((label, _))) = (connect, first_empty) {
+                connect = false;
+                self.show_missing = true;
+                ui.memory_mut(|m| m.request_focus(field_id(label)));
             }
         });
         if let Some(e) = &self.error {
@@ -159,16 +154,6 @@ impl App {
 
 const ADDRESS: &str = "Server address";
 const NICKNAME: &str = "Nickname";
-
-/// The first field that still has to be filled in, and what to tell the user.
-fn missing(form: &Form) -> Option<(&'static str, &'static str)> {
-    match (form.address.trim().is_empty(), form.nickname.trim().is_empty()) {
-        (true, true) => Some((ADDRESS, "Enter a server address and a nickname to connect.")),
-        (true, false) => Some((ADDRESS, "Enter a server address to connect.")),
-        (false, true) => Some((NICKNAME, "Enter a nickname to connect.")),
-        (false, false) => None,
-    }
-}
 
 fn field_id(label: &str) -> egui::Id {
     egui::Id::unique(("connect form", label))
@@ -243,11 +228,12 @@ fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool, touch: bool) 
     }
 }
 
-/// Labeled text box. Returns true when Enter was pressed in it.
-fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: bool) -> bool {
+/// Labeled text box, red while it is empty but `required`. Returns true when Enter was pressed in it.
+fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: bool, required: bool) -> bool {
+    let missing = required && value.trim().is_empty();
     ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let l = ui.label(RichText::new(label).size(12.5).color(SUBTLE));
+    let l = ui.label(RichText::new(label).size(12.5).color(if missing { DANGER } else { SUBTLE }));
     let edit = egui::TextEdit::singleline(value)
         .id(field_id(label))
         .hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
@@ -256,24 +242,14 @@ fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: boo
         .margin(egui::vec2(12.0, 9.0))
         .background_color(PANEL);
     let r = ui.add(edit).labelled_by(l.id);
-    let stroke = if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
+    let stroke = if missing { DANGER } else if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
     ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{friendly, missing, Form, ADDRESS, NICKNAME};
-
-    #[test]
-    fn says_what_is_missing() {
-        let form = |address: &str, nickname: &str| Form { address: address.into(), nickname: nickname.into(), ..Default::default() };
-        assert_eq!(missing(&form("", " ")).unwrap().0, ADDRESS);
-        assert_eq!(missing(&form(" ", "me")).unwrap().0, ADDRESS);
-        let (field, hint) = missing(&form("ts.example.com", "  ")).unwrap();
-        assert!(field == NICKNAME && hint.contains("nickname"));
-        assert!(missing(&form("ts.example.com", "me")).is_none());
-    }
+    use super::friendly;
 
     #[test]
     fn explains_common_errors() {

@@ -263,6 +263,8 @@ pub enum Cue {
     Entered,
     /// Somebody came into ours.
     Joined,
+    /// Somebody left ours.
+    Left,
 }
 
 impl Cue {
@@ -273,6 +275,7 @@ impl Cue {
         let notes: &[(f32, f32)] = match self {
             Self::Entered => &[(523.25, 0.0), (659.25, 0.09), (783.99, 0.18)],
             Self::Joined => &[(659.25, 0.0), (880.0, 0.1)],
+            Self::Left => &[(659.25, 0.0), (440.0, 0.1)],
         };
         let sample = |i: usize| {
             let at = i as f32 / RATE as f32;
@@ -391,13 +394,13 @@ mod tests {
 
     #[test]
     fn cues_are_soft_and_end_without_a_click() {
-        for cue in [Cue::Entered, Cue::Joined] {
+        for cue in [Cue::Entered, Cue::Joined, Cue::Left] {
             let clip = cue.clip();
             let peak = clip.pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
             assert!((0.08..0.35).contains(&peak), "{cue:?}: {peak}");
             assert!(clip.pcm[0].abs() < 1e-3 && clip.pcm[clip.pcm.len() - 1].abs() < 1e-3);
         }
-        assert_ne!(Cue::Entered.clip().pcm, Cue::Joined.clip().pcm);
+        assert_ne!(Cue::Joined.clip().pcm, Cue::Left.clip().pcm);
     }
 
     #[test]
