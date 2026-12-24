@@ -63,6 +63,9 @@ struct Tables {
 
 const DEFAULT_CHANNELS: [&str; 5] = ["Lobby", "General", "Gaming", "Music", "AFK"];
 const MAX_CHANNELS: usize = 64;
+/// Files listed at login, the newest ones. Even with the longest names they fit in one frame;
+/// older files can still be downloaded by those who already see them.
+const MAX_LISTED: usize = 1000;
 
 /// The server's channels from the configured names, or the default set if there are none.
 pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
@@ -138,7 +141,9 @@ impl State {
         t.sessions.insert(id, s.clone());
         t.members.entry(0).or_default().push(s.clone());
         self.write_status(t.sessions.len());
-        let files = self.files.read().values().cloned().collect();
+        let mut files: Vec<FileInfo> = self.files.read().values().cloned().collect();
+        files.sort_unstable_by_key(|f| f.id);
+        files.drain(..files.len().saturating_sub(MAX_LISTED));
         s.tx.send(ServerMsg::Welcome {
             user: id,
             voice_key,
@@ -213,10 +218,12 @@ impl State {
         FileInfo { id, name, size, from: from.id, channel: from.channel.load(Ordering::Relaxed) }
     }
 
+    /// Tell everyone, like the list at login does: people can move to the file's channel later.
     pub fn publish_file(&self, info: FileInfo) {
-        self.files.write().insert(info.id, info.clone());
+        // Taken first, so somebody logging in right now gets the file once, not twice.
         let t = self.tables.read();
-        for u in t.members.get(&info.channel).into_iter().flatten() {
+        self.files.write().insert(info.id, info.clone());
+        for u in t.sessions.values() {
             u.tx.send(ServerMsg::FileShared(info.clone()));
         }
     }
@@ -239,5 +246,22 @@ mod tests {
         let names = |list: &[&str]| channels(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()).into_iter().map(|c| c.name).collect::<Vec<_>>();
         assert_eq!(names(&[" Lobby ", "", "Squad 1"]), ["Lobby", "Squad 1"]);
         assert_eq!(names(&[""]), DEFAULT_CHANNELS);
+    }
+
+    #[test]
+    fn login_works_however_many_files_are_shared() {
+        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None);
+        let (up, _rx) = Outbox::new();
+        let up = state.add_session("up".into(), up);
+        let shared = MAX_LISTED as u64 * 3;
+        for _ in 0..shared {
+            state.publish_file(state.register_file(&up, "\u{1F600}".repeat(128), u64::MAX));
+        }
+        let (late, mut rx) = Outbox::new();
+        state.add_session("late".into(), late);
+        let welcome = rx.try_recv().unwrap();
+        duskhope_protocol::encode_frame(&welcome).expect("the welcome must fit in a frame");
+        let ServerMsg::Welcome { files, .. } = welcome else { panic!("no welcome") };
+        assert_eq!((files.len(), files.last().unwrap().id), (MAX_LISTED, shared));
     }
 }
