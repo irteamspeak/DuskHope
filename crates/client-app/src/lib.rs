@@ -18,14 +18,13 @@ use std::{
     thread,
 };
 
-use duskhope_client_core::Client;
+use duskhope_client_core::{find_server, Client};
 use eframe::egui;
 use session::Session;
 use store::{Kind, KeyMsg, Profile};
 
 #[derive(Clone)]
 struct Form {
-    kind: Kind,
     name: String,
     address: String,
     nickname: String,
@@ -36,7 +35,7 @@ struct Form {
 impl Default for Form {
     fn default() -> Self {
         let empty = String::new;
-        Self { kind: Kind::TeamSpeak, name: empty(), address: empty(), nickname: empty(), password: empty(), save: true }
+        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), save: true }
     }
 }
 
@@ -45,6 +44,8 @@ struct App {
     passwords: HashMap<String, String>,
     selected: Option<usize>,
     form: Form,
+    /// The user pressed Connect with a required field still empty: show which.
+    show_missing: bool,
     error: Option<String>,
     notice: Option<String>,
     /// The connection being made, and the form it was started with: the one on screen can change.
@@ -66,6 +67,7 @@ impl App {
             passwords: HashMap::new(),
             selected: None,
             form: Form::default(),
+            show_missing: false,
             error: None,
             notice: None,
             pending: None,
@@ -88,7 +90,6 @@ impl App {
     fn select(&mut self, i: usize) {
         let p = self.profiles[i].clone();
         self.form = Form {
-            kind: p.kind,
             password: self.passwords.get(&p.id()).cloned().unwrap_or_default(),
             name: p.name,
             address: p.address,
@@ -96,6 +97,7 @@ impl App {
             save: true,
         };
         self.selected = Some(i);
+        self.show_missing = false;
         self.error = None;
     }
 
@@ -103,6 +105,7 @@ impl App {
         // People usually keep their nickname from server to server.
         self.form = Form { nickname: std::mem::take(&mut self.form.nickname), ..Default::default() };
         self.selected = None;
+        self.show_missing = false;
         self.error = None;
     }
 
@@ -117,13 +120,17 @@ impl App {
     fn start_connect(&mut self, ctx: &egui::Context) {
         let f = self.form.clone();
         let form = f.clone();
+        // A saved connection knows what it is, as long as it is the same address.
+        let saved = self.selected.map(|i| &self.profiles[i]).filter(|p| p.address.trim() == f.address.trim()).map(|p| p.kind);
         let (tx, rx) = channel();
         let (c1, c2) = (ctx.clone(), ctx.clone());
         thread::spawn(move || {
             let wake = move || c1.request_repaint();
-            let r = match f.kind {
-                Kind::Dusk => Client::connect(f.address.trim(), f.nickname.trim(), &f.password, wake),
-                Kind::TeamSpeak => Client::connect_teamspeak(f.address.trim(), f.nickname.trim(), &f.password, wake),
+            let (address, nickname) = (f.address.trim(), f.nickname.trim());
+            // When neither answers, TeamSpeak's own search for the address gets a try.
+            let r = match saved.unwrap_or_else(|| find_server(address).map_or(Kind::TeamSpeak, Kind::from)) {
+                Kind::Dusk => Client::connect(address, nickname, &f.password, wake),
+                Kind::TeamSpeak => Client::connect_teamspeak(address, nickname, &f.password, wake),
             }
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
@@ -137,7 +144,7 @@ impl App {
         self.form = f.clone();
         self.selected = None;
         if f.save {
-            let p = Profile { kind: f.kind, name: f.name.trim().into(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
+            let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
             let id = p.id();
             match self.profiles.iter().position(|q| q.id() == id) {
                 Some(i) => self.profiles[i] = p,

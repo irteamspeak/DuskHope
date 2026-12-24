@@ -6,6 +6,7 @@ use std::{fs, path::PathBuf, sync::mpsc::Sender};
 #[cfg(not(target_os = "android"))]
 use std::thread;
 
+use duskhope_client_core::ServerKind;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,15 @@ pub enum Kind {
     #[default]
     Dusk,
     TeamSpeak,
+}
+
+impl From<ServerKind> for Kind {
+    fn from(kind: ServerKind) -> Self {
+        match kind {
+            ServerKind::Dusk => Self::Dusk,
+            ServerKind::TeamSpeak => Self::TeamSpeak,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

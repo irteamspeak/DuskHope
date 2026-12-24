@@ -5,7 +5,7 @@ use egui_phosphor::regular as icon;
 
 use crate::{
     session_ui::NARROW,
-    store::{Kind, Profile},
+    store::Profile,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
     App,
 };
@@ -123,21 +123,24 @@ impl App {
         let title = self.selected.map_or("New connection", |i| self.profiles[i].title()).to_string();
         let title = theme::line(ui, &title, theme::semibold(24.0), TEXT, width);
         ui.label(title);
-        ui.label(RichText::new("Join a server with your voice.").color(MUTED));
+        ui.label(RichText::new("Join a TeamSpeak or DuskHope server.").color(MUTED));
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
-            theme::segmented(ui, &mut self.form.kind, &[(Kind::TeamSpeak, "TeamSpeak"), (Kind::Dusk, "DuskHope")]);
-            let example = if self.form.kind == Kind::TeamSpeak { "ts.example.com" } else { "host:7878" };
             let mut enter = false;
-            enter |= field(ui, "Server address", example, &mut self.form.address, false);
-            enter |= field(ui, "Nickname", "How others see you", &mut self.form.nickname, false);
-            enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true);
-            enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false);
+            enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false, self.show_missing);
+            enter |= field(ui, NICKNAME, "How others see you", &mut self.form.nickname, false, self.show_missing);
+            enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true, false);
+            enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false, false);
             ui.checkbox(&mut self.form.save, RichText::new("Save this connection").color(SUBTLE));
             ui.add_space(6.0);
-            let ready = !self.form.address.trim().is_empty() && !self.form.nickname.trim().is_empty();
             let text = if busy { "Connecting…" } else { "Connect" };
-            connect = theme::primary_button(ui, text, egui::vec2(width, 42.0), ready && !busy).clicked() || (enter && ready);
+            connect = theme::primary_button(ui, text, egui::vec2(width, 42.0), !busy).clicked() || enter;
+            let first_empty = [(ADDRESS, &self.form.address), (NICKNAME, &self.form.nickname)].into_iter().find(|(_, v)| v.trim().is_empty());
+            if let (true, Some((label, _))) = (connect, first_empty) {
+                connect = false;
+                self.show_missing = true;
+                ui.memory_mut(|m| m.request_focus(field_id(label)));
+            }
         });
         if let Some(e) = &self.error {
             theme::notice(ui, icon::WARNING, &friendly(e), DANGER).on_hover_text(e);
@@ -147,6 +150,13 @@ impl App {
         }
         connect
     }
+}
+
+const ADDRESS: &str = "Server address";
+const NICKNAME: &str = "Nickname";
+
+fn field_id(label: &str) -> egui::Id {
+    egui::Id::unique(("connect form", label))
 }
 
 fn brand(ui: &mut Ui) {
@@ -218,19 +228,21 @@ fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool, touch: bool) 
     }
 }
 
-/// Labeled text box. Returns true when Enter was pressed in it.
-fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: bool) -> bool {
+/// Labeled text box, red while it is empty but `required`. Returns true when Enter was pressed in it.
+fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: bool, required: bool) -> bool {
+    let missing = required && value.trim().is_empty();
     ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let l = ui.label(RichText::new(label).size(12.5).color(SUBTLE));
+    let l = ui.label(RichText::new(label).size(12.5).color(if missing { DANGER } else { SUBTLE }));
     let edit = egui::TextEdit::singleline(value)
+        .id(field_id(label))
         .hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
         .password(password)
         .desired_width(f32::INFINITY)
         .margin(egui::vec2(12.0, 9.0))
         .background_color(PANEL);
     let r = ui.add(edit).labelled_by(l.id);
-    let stroke = if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
+    let stroke = if missing { DANGER } else if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
     ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use crossbeam_channel::Receiver;
-use duskhope_client_core::{ChannelId, ChannelNode, Client, Event, FileInfo, Transfer, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, ChannelNode, Client, Cue, Event, FileInfo, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -43,6 +43,7 @@ pub struct Session {
 impl Session {
     pub fn new(client: Client, title: String, address: String, nickname: String) -> Self {
         let w = client.welcome.clone();
+        client.cue(Cue::Entered);
         let mut users: HashMap<UserId, UserInfo> = w.users.into_iter().map(|u| (u.id, u)).collect();
         // DuskHope's welcome omits our own entry; TeamSpeak's snapshot already has the real one.
         users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, channel: 0 });
@@ -115,21 +116,33 @@ impl Session {
             Event::Reconnected => {
                 // The server lists everyone again: not news.
                 self.started = Instant::now();
+                self.client.cue(Cue::Entered);
                 self.system(self.my_channel(), "Connected again".into());
             }
             Event::UserJoined(u) => {
                 self.system(u.channel, format!("{} connected", u.name));
+                if u.channel == self.my_channel() {
+                    self.client.cue(Cue::Joined);
+                }
                 self.users.insert(u.id, u);
             }
             Event::UserLeft(id) => {
                 if let Some(u) = self.users.remove(&id) {
+                    if u.channel == self.my_channel() {
+                        self.client.cue(Cue::Left);
+                    }
                     self.system(u.channel, format!("{} disconnected", u.name));
                 }
             }
             Event::UserMoved { user, channel } => {
                 let name = self.name(user);
-                if let Some(u) = self.users.get_mut(&user) {
-                    u.channel = channel;
+                let before = self.users.get_mut(&user).map(|u| std::mem::replace(&mut u.channel, channel));
+                if user == self.me {
+                    self.client.cue(Cue::Entered);
+                } else if channel == self.my_channel() {
+                    self.client.cue(Cue::Joined);
+                } else if before == Some(self.my_channel()) {
+                    self.client.cue(Cue::Left);
                 }
                 self.system(channel, format!("{name} joined the channel"));
             }
@@ -152,6 +165,7 @@ impl Session {
     fn snapshot(&mut self, channels: Vec<ChannelNode>, users: Vec<UserInfo>) {
         let new: HashMap<UserId, UserInfo> = users.into_iter().map(|u| (u.id, u)).collect();
         let mut notes = Vec::new();
+        let mut cue = moved(&self.users, &new, self.me).then_some(Cue::Entered);
         // Right after (re)connecting the server is still listing who was already there.
         if self.started.elapsed() > Duration::from_secs(3) {
             for (id, u) in new.iter().filter(|(id, _)| **id != self.me) {
@@ -161,6 +175,10 @@ impl Session {
                     _ => {}
                 }
             }
+            cue = cue
+                .or_else(|| someone_joined(&self.users, &new, self.me).then_some(Cue::Joined))
+                // The same the other way round.
+                .or_else(|| someone_joined(&new, &self.users, self.me).then_some(Cue::Left));
             for (_, u) in self.users.iter().filter(|(id, _)| !new.contains_key(id)) {
                 notes.push((u.channel, format!("{} disconnected", u.name)));
             }
@@ -170,7 +188,27 @@ impl Session {
         for (ch, text) in notes {
             self.system(ch, text);
         }
+        if let Some(cue) = cue {
+            self.client.cue(cue);
+        }
     }
+}
+
+type Users = HashMap<UserId, UserInfo>;
+
+/// Whether we are in another channel than before.
+fn moved(old: &Users, new: &Users, me: UserId) -> bool {
+    match (old.get(&me), new.get(&me)) {
+        // Channel 0: the server had not told us yet where we are.
+        (Some(a), Some(b)) => a.channel != 0 && a.channel != b.channel,
+        _ => false,
+    }
+}
+
+/// Whether anybody else came into our channel, from another one or by connecting.
+fn someone_joined(old: &Users, new: &Users, me: UserId) -> bool {
+    let Some(here) = new.get(&me).map(|u| u.channel) else { return false };
+    new.values().any(|u| u.id != me && u.channel == here && old.get(&u.id).is_none_or(|o| o.channel != here))
 }
 
 /// How a TeamSpeak channel is meant to look. Admins build headings and dividers out of channels
@@ -211,6 +249,26 @@ pub fn channel_look(c: &ChannelNode) -> ChannelLook<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_who_comes_into_our_channel() {
+        let users = |list: &[(UserId, ChannelId)]| -> Users {
+            list.iter().map(|&(id, channel)| (id, UserInfo { id, name: id.to_string(), channel })).collect()
+        };
+        let before = users(&[(1, 5), (2, 5), (3, 6)]);
+        assert!(someone_joined(&before, &users(&[(1, 5), (2, 5), (3, 5)]), 1), "from another channel");
+        assert!(someone_joined(&before, &users(&[(1, 5), (2, 5), (3, 6), (4, 5)]), 1), "by connecting");
+        assert!(!someone_joined(&before, &users(&[(1, 5), (2, 6), (4, 6)]), 1), "not into ours");
+        assert!(!someone_joined(&before, &before, 1));
+        // Swapped, it tells who left.
+        assert!(someone_joined(&users(&[(1, 5), (2, 6)]), &before, 1), "to another channel");
+        assert!(someone_joined(&users(&[(1, 5), (3, 6)]), &before, 1), "by disconnecting");
+        assert!(!someone_joined(&users(&[(1, 5), (2, 5)]), &before, 1), "from another channel");
+
+        assert!(moved(&before, &users(&[(1, 6)]), 1));
+        assert!(!moved(&before, &before, 1));
+        assert!(!moved(&users(&[(1, 0)]), &before, 1), "only learned where we are");
+    }
 
     #[test]
     fn spacer_channels() {

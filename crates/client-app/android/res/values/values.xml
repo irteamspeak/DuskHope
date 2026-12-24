@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- theme::ACCENT and theme::PANEL -->
-    <color name="accent">#7462EE</color>
+    <color name="logo">#1D1D1F</color>
+    <!-- theme::PANEL -->
     <color name="panel">#171820</color>
     <style name="App" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/panel</item>

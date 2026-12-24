@@ -5,6 +5,9 @@
 Voice activation is the default. For push-to-talk, pick it under the gear next to your name, then hold
 `` ` `` in the client window.
 
+You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves
+it. Deafen turns them off too.
+
 ## Soundboard
 
 Open it with the confetti button above the chat. Drop audio files on it, or use **+** (MP3, WAV, OGG,
@@ -24,8 +27,9 @@ On Android this tab is the whole soundboard, since there is no file picker there
 
 ## TeamSpeak servers
 
-The client can also join a **TeamSpeak 3** server: pick *TeamSpeak* on the connect screen and enter
-`host[:9987]`, a nickname and the server password if any. Channels (with sub-channels), users, channel
+The client can also join a **TeamSpeak 3** server: enter its address like any other, and the client finds
+out which kind it is. When TeamSpeak and DuskHope run on the same machine, the plain address means
+TeamSpeak, so add DuskHope's port (`host:7878`) for the other one. Channels (with sub-channels), users, channel
 chat and voice work; file sharing is not available there. It uses the unofficial
 [`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could
 break it.

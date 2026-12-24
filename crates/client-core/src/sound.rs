@@ -256,6 +256,41 @@ fn level(pcm: &mut [f32]) {
     }
 }
 
+/// Short sounds the app itself makes. Only we hear them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cue {
+    /// We came into a channel.
+    Entered,
+    /// Somebody came into ours.
+    Joined,
+    /// Somebody left ours.
+    Left,
+}
+
+impl Cue {
+    /// Bell-like notes, one after the other.
+    pub(crate) fn clip(self) -> Clip {
+        const SECS: f32 = 0.6;
+        // Pitch, and when it starts.
+        let notes: &[(f32, f32)] = match self {
+            Self::Entered => &[(523.25, 0.0), (659.25, 0.09), (783.99, 0.18)],
+            Self::Joined => &[(659.25, 0.0), (880.0, 0.1)],
+            Self::Left => &[(659.25, 0.0), (440.0, 0.1)],
+        };
+        let sample = |i: usize| {
+            let at = i as f32 / RATE as f32;
+            let sum: f32 = notes
+                .iter()
+                .map(|&(hz, start)| (hz * std::f32::consts::TAU, at - start))
+                .filter(|&(_, t)| t > 0.0)
+                .map(|(w, t)| (t / 0.005).min(1.0) * (-9.0 * t).exp() * ((w * t).sin() + 0.25 * (2.0 * w * t).sin()))
+                .sum();
+            0.14 * sum * ((SECS - at) / 0.05).min(1.0)
+        };
+        Clip::new((0..(SECS * RATE as f32) as usize).map(sample).collect())
+    }
+}
+
 struct Playing {
     id: SoundId,
     clip: Clip,
@@ -355,6 +390,17 @@ mod tests {
     }
     fn rms(s: &[f32]) -> f32 {
         (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn cues_are_soft_and_end_without_a_click() {
+        for cue in [Cue::Entered, Cue::Joined, Cue::Left] {
+            let clip = cue.clip();
+            let peak = clip.pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!((0.08..0.35).contains(&peak), "{cue:?}: {peak}");
+            assert!(clip.pcm[0].abs() < 1e-3 && clip.pcm[clip.pcm.len() - 1].abs() < 1e-3);
+        }
+        assert_ne!(Cue::Joined.clip().pcm, Cue::Left.clip().pcm);
     }
 
     #[test]

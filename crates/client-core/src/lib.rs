@@ -12,7 +12,7 @@ mod soundboard_e2e;
 mod tls;
 mod ts;
 
-pub use sound::{Clip, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
+pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
 pub use ts::{prove_identity, saved_identity, Proof};
 pub use tls::TlsTrust;
 
@@ -32,7 +32,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use duskhope_protocol::{
     decode_body, encode_frame,
     voice::{VoiceCipher, MAX_PACKET},
-    ClientMsg, FileReq, FileResp, Hello, ServerMsg, FRAME_SAMPLES, MAX_FRAME,
+    ClientMsg, FileReq, FileResp, Hello, ServerMsg, DEFAULT_PORT, FRAME_SAMPLES, MAX_FRAME,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -330,7 +330,7 @@ impl Client {
         password: &str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
-        let (host, port) = split_address(addr).context("bad server address")?;
+        let (host, port) = split_address(addr, DEFAULT_PORT).context("bad server address")?;
         let server = (host, port)
             .to_socket_addrs()
             .context("bad server address")?
@@ -636,6 +636,11 @@ impl Client {
         self.shared.dj.load(Ordering::Relaxed)
     }
 
+    /// Play one of the app's own sounds on our speakers. Silent while deafened.
+    pub fn cue(&self, cue: Cue) {
+        self.mixer.lock().cues.play(0, cue.clip(), 1.0);
+    }
+
     /// The soundboard of this connection.
     pub fn sounds(&self) -> SoundPlayer {
         SoundPlayer { shared: self.shared.clone(), mixer: self.mixer.clone() }
@@ -691,8 +696,7 @@ impl Drop for Client {
 
 /// Host and port of an address as people type it: a name, an IPv4 or an IPv6 address (with or
 /// without brackets), and maybe a port.
-fn split_address(addr: &str) -> Option<(&str, u16)> {
-    let default = duskhope_protocol::DEFAULT_PORT;
+fn split_address(addr: &str, default: u16) -> Option<(&str, u16)> {
     if addr.parse::<std::net::Ipv6Addr>().is_ok() {
         return Some((addr, default));
     }
@@ -705,6 +709,39 @@ fn split_address(addr: &str) -> Option<(&str, u16)> {
         None => (addr, default),
     };
     (!host.is_empty()).then_some((host, port))
+}
+
+/// Which kind of server answers at an address. `None` when neither does, which does not prove that
+/// there is none: TeamSpeak has more ways to look up an address than are tried here.
+pub fn find_server(addr: &str) -> Option<ServerKind> {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    /// Both can run on one machine, and then TeamSpeak has the preference: an address without a
+    /// port means its usual one, while DuskHope's can be given.
+    const TEAMSPEAK_FIRST: Duration = Duration::from_secs(1);
+    let (tx, rx) = crossbeam_channel::bounded(2);
+    let (tx2, a, b) = (tx.clone(), addr.to_string(), addr.to_string());
+    thread::spawn(move || tx.send((ServerKind::TeamSpeak, ts::answers(&a, PATIENCE))));
+    thread::spawn(move || tx2.send((ServerKind::Dusk, dusk_answers(&b, PATIENCE))));
+    let mut end = Instant::now() + PATIENCE;
+    let mut found = None;
+    while let Ok((kind, answers)) = rx.recv_deadline(end) {
+        match kind {
+            ServerKind::TeamSpeak if answers => return Some(kind),
+            ServerKind::TeamSpeak if found.is_some() => break,
+            ServerKind::Dusk if answers => {
+                found = Some(kind);
+                end = end.min(Instant::now() + TEAMSPEAK_FIRST);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether something takes connections there. TeamSpeak uses UDP, so it is not that.
+fn dusk_answers(addr: &str, patience: Duration) -> bool {
+    let Some(mut to) = split_address(addr, DEFAULT_PORT).and_then(|a| a.to_socket_addrs().ok()) else { return false };
+    to.any(|a| std::net::TcpStream::connect_timeout(&a, patience).is_ok())
 }
 
 /// What a server's certificate is remembered under: the address as typed, not what it resolves to,
@@ -956,7 +993,7 @@ mod tests {
 
     #[test]
     fn addresses_as_people_type_them() {
-        let pin = |a: &str| split_address(a).map(|(h, p)| pin_name(h, p));
+        let pin = |a: &str| split_address(a, DEFAULT_PORT).map(|(h, p)| pin_name(h, p));
         for (typed, want) in [
             ("Voice.Example.com", "voice.example.com:7878"),
             ("voice.example.com.:99", "voice.example.com:99"),
@@ -989,6 +1026,36 @@ mod tests {
         t.join().unwrap();
         let get = |i: usize| n[i].load(Ordering::Relaxed) as usize;
         (get(0), get(1), get(2))
+    }
+
+    #[test]
+    fn finds_out_which_server_it_is() {
+        // Answers like TeamSpeak (UDP) and takes connections like DuskHope (TCP).
+        let server = |ts: bool, dusk: bool| {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = tcp.local_addr().unwrap();
+            let udp = UdpSocket::bind(at).unwrap();
+            thread::spawn(move || {
+                let mut buf = [0; 64];
+                while let Ok((n, from)) = udp.recv_from(&mut buf) {
+                    assert!(buf[..n].starts_with(b"TS3INIT1"));
+                    if ts {
+                        let _ = udp.send_to(b"TS3INIT1 and more", from);
+                    }
+                }
+            });
+            (at.to_string(), dusk.then_some(tcp))
+        };
+        for (ts, dusk, want) in [
+            (true, false, Some(ServerKind::TeamSpeak)),
+            (false, true, Some(ServerKind::Dusk)),
+            (true, true, Some(ServerKind::TeamSpeak)),
+            (false, false, None),
+        ] {
+            let (at, _tcp) = server(ts, dusk);
+            assert_eq!(find_server(&at), want, "TeamSpeak {ts}, DuskHope {dusk}");
+        }
+        assert_eq!(find_server("not an address"), None);
     }
 
     #[test]

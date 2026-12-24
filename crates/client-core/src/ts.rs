@@ -19,7 +19,7 @@ use tsclientlib::{
     data, events::Event as TsEvent, messages::c2s, prelude::*, ChannelId as TsChannelId,
     Connection, DisconnectOptions, Identity, MessageHandle, MessageTarget, ServerAddress, StreamItem, TsError, Version,
 };
-use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio, OutCommand, PacketType};
+use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio, OutC2SInit0, OutCommand, PacketType};
 
 use crate::{mixer::Mixer, ChannelNode, Event, Shared, UserInfo, Welcome};
 
@@ -120,6 +120,7 @@ pub(crate) fn start(
 /// The longest message TeamSpeak 3.13 takes, in bytes. Slightly longer ones it refuses, much longer
 /// ones it ignores.
 pub const MAX_CHAT_LEN: usize = 8192;
+const TS_PORT: u16 = 9987;
 /// How long the server gets to answer a command.
 const ANSWER: Duration = Duration::from_secs(10);
 
@@ -275,6 +276,57 @@ async fn srv_address(address: &str) -> Option<SocketAddr> {
     let found = tokio::net::lookup_host((best.target.to_ascii().as_str(), best.port)).await.ok()?.next();
     tracing::info!("SRV record of {host}: {found:?}");
     found
+}
+
+/// Whether a TeamSpeak server answers there. It gets the first packet of every connection, which
+/// commits neither side to anything.
+pub(crate) fn answers(address: &str, patience: Duration) -> bool {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+    let found = async {
+        let direct = async {
+            let to = crate::split_address(address, TS_PORT)?;
+            let to: Vec<SocketAddr> = tokio::net::lookup_host(to).await.ok()?.take(4).collect();
+            answers_any(to).await
+        };
+        let srv = async { answers_any(srv_address(address).await.into_iter().collect()).await };
+        tokio::select! {
+            Some(()) = direct => true,
+            Some(()) = srv => true,
+            else => false,
+        }
+    };
+    let answers = rt.block_on(async { tokio::time::timeout(patience, found).await.unwrap_or(false) });
+    // A DNS lookup may still be running, on a thread that can't be stopped.
+    rt.shutdown_background();
+    answers
+}
+
+async fn answers_any(servers: Vec<SocketAddr>) -> Option<()> {
+    let asked: Vec<_> = servers.into_iter().map(|to| Box::pin(async move { ask(to).await.ok_or(()) })).collect();
+    if asked.is_empty() {
+        return None;
+    }
+    futures::future::select_ok(asked).await.ok().map(|_| ())
+}
+
+async fn ask(server: SocketAddr) -> Option<()> {
+    let any = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let socket = tokio::net::UdpSocket::bind(any).await.ok()?;
+    socket.connect(server).await.ok()?;
+    let now = now_ms() / 1000;
+    // The version is when the client was built, in seconds since 2013.
+    let hello = OutC2SInit0::new((now - 1_356_998_400) as u32, now as u32, (now_ms() as u32).to_be_bytes()).into_vec();
+    let mut reply = [0u8; 256];
+    // Packets get lost.
+    for _ in 0..4 {
+        socket.send(&hello).await.ok()?;
+        match tokio::time::timeout(Duration::from_millis(400), socket.recv(&mut reply)).await {
+            Ok(Ok(n)) if reply[..n].starts_with(b"TS3INIT1") => return Some(()),
+            Ok(Err(_)) => return None, // nothing is running at this port
+            _ => {}
+        }
+    }
+    None
 }
 
 async fn run(
