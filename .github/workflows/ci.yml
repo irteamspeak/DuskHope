@@ -33,6 +33,8 @@ jobs:
   client:
     if: github.event_name != 'pull_request'
     strategy:
+      # GitHub sometimes has no free Mac. That must not stop the other builds.
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -102,7 +104,11 @@ jobs:
           if-no-files-found: error
   release:
     # A push to main refreshes the rolling "latest" pre-release; a v* tag publishes a version.
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    # It runs even when a client build is missing: the Package step decides which ones it needs.
+    if: >-
+      always() && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && needs.lint.result == 'success' && needs.server.result == 'success' && needs.android.result == 'success'
     needs: [lint, client, android, server]
     runs-on: ubuntu-latest
     permissions:
@@ -116,9 +122,17 @@ jobs:
           mkdir out
           cp art/duskhope-client-Windows/duskhope-client-app.exe out/DuskHope-windows-x64.exe
           find art/duskhope-client-Android -name "*.apk" | tee /dev/stderr | head -1 | xargs -I{} cp {} out/DuskHope-android-arm64.apk
-          chmod +x art/duskhope-client-Linux/duskhope-client-app art/duskhope-client-macOS/duskhope-client-app
+          chmod +x art/duskhope-client-Linux/duskhope-client-app
           tar -C art/duskhope-client-Linux -czf out/DuskHope-linux-x64.tar.gz duskhope-client-app
-          tar -C art/duskhope-client-macOS -czf out/DuskHope-macos-arm64.tar.gz duskhope-client-app
+          if [ -f art/duskhope-client-macOS/duskhope-client-app ]; then
+            chmod +x art/duskhope-client-macOS/duskhope-client-app
+            tar -C art/duskhope-client-macOS -czf out/DuskHope-macos-arm64.tar.gz duskhope-client-app
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::A version needs the macOS build. Use 'Re-run failed jobs' to try it again."
+            exit 1
+          else
+            echo "::warning::Publishing without the macOS build. 'Re-run failed jobs' adds it."
+          fi
           ls -l out
       - name: Publish release
         env:
@@ -129,7 +143,22 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "DuskHope $GITHUB_REF_NAME" --notes "$notes" --generate-notes
           else
-            gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
-            gh release create latest out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/latest...$GITHUB_SHA" --jq .status || true)
+            if [ "$status" = behind ]; then
+              echo "::notice::A newer build is already published, so this one is not."
+              exit 0
+            fi
+            [ -f out/DuskHope-macos-arm64.tar.gz ] || notes="The macOS build is missing this time. $notes"
+            # The old download stays until the new one is uploaded. Moving the tag comes first
+            # because GitHub refuses it when a newer commit on main has changed a workflow; that
+            # commit's own run then publishes.
+            api="repos/$GITHUB_REPOSITORY/git/refs"
+            gh api -X PATCH "$api/tags/latest" -f sha="$GITHUB_SHA" -F force=true ||
+              gh api -X POST "$api" -f ref=refs/tags/latest -f sha="$GITHUB_SHA"
+            export GH_REPO="$GITHUB_REPOSITORY"
+            gh release delete latest-next --yes || true # a draft left by a run that failed
+            gh release create latest-next out/* --draft --target "$GITHUB_SHA" --prerelease \
               --title "Latest build" --notes "Automatic build of commit ${GITHUB_SHA::7}. $notes"
+            gh release delete latest --yes || true
+            gh release edit latest-next --tag latest --target "$GITHUB_SHA" --draft=false
           fi
