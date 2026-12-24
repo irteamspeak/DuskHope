@@ -1,19 +1,10 @@
 name: ci
-# Changes to docs, the benchmark and other Markdown only start nothing.
-# Pull requests run the quick checks. Platform builds run on main, on v* tags, or by hand
-# (Actions → ci → Run workflow) when a change needs them before merging.
+# Runs only for versions (v* tags), which it publishes. To check a branch before that, start it by
+# hand (Actions → ci → Run workflow): it then builds everything and publishes nothing.
 on:
-  pull_request:
-    paths-ignore: ["**.md", "LICENSE", "docs/**", "bench/**"]
   push:
-    branches: [main]
     tags: ["v*"]
-    paths-ignore: ["**.md", "LICENSE", "docs/**", "bench/**"]
   workflow_dispatch:
-# A newer push to a pull request replaces the run still going.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -31,7 +22,6 @@ jobs:
       - run: cargo test -p duskhope-client-core -p duskhope-client-app --locked
 
   client:
-    if: github.event_name != 'pull_request'
     strategy:
       # GitHub sometimes has no free Mac. That must not stop the other builds.
       fail-fast: false
@@ -39,8 +29,8 @@ jobs:
         os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      # Versions get the full optimization set in Cargo.toml. It takes minutes, so builds of main
-      # make do with less.
+      # Versions get the full optimization set in Cargo.toml. It takes minutes, so builds started by
+      # hand make do with less.
       CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/v') && 'fat' || 'thin' }}
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '16' }}
     steps:
@@ -71,7 +61,6 @@ jobs:
       - run: cargo test -p duskhope-protocol -p duskhope-server
       - run: docker build -t duskhope-server .
   android:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,7 +76,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"
           # With the repository secrets the APK keeps one signature, so users can update in place.
-          # Without them (forks, pull requests) a throwaway key is enough for a test build.
+          # Without them a throwaway key is enough for a test build.
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           else
@@ -103,11 +92,9 @@ jobs:
           path: target/release/apk/*.apk
           if-no-files-found: error
   release:
-    # A push to main refreshes the rolling "latest" pre-release; a v* tag publishes a version.
     # It runs even when a client build is missing: the Package step decides which ones it needs.
     if: >-
       always() && github.event_name == 'push'
-      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
       && needs.lint.result == 'success' && needs.server.result == 'success' && needs.android.result == 'success'
     needs: [lint, client, android, server]
     runs-on: ubuntu-latest
@@ -127,9 +114,6 @@ jobs:
           if [ -f art/duskhope-client-macOS/duskhope-client-app ]; then
             chmod +x art/duskhope-client-macOS/duskhope-client-app
             tar -C art/duskhope-client-macOS -czf out/DuskHope-macos-arm64.tar.gz duskhope-client-app
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "::error::A version needs the macOS build. Use 'Re-run failed jobs' to try it again."
-            exit 1
           else
             echo "::warning::Publishing without the macOS build. 'Re-run failed jobs' adds it."
           fi
@@ -137,28 +121,19 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           (cd out && sha256sum * > SHA256SUMS)
           notes="Windows x64 (.exe), Linux x64 (.tar.gz, Ubuntu 22.04 or newer) and macOS Apple Silicon (.tar.gz, run ./duskhope-client-app), Android arm64 (.apk, sideload). Checksums in SHA256SUMS."
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "DuskHope $GITHUB_REF_NAME" --notes "$notes" --generate-notes
-          else
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/latest...$GITHUB_SHA" --jq .status || true)
-            if [ "$status" = behind ]; then
-              echo "::notice::A newer build is already published, so this one is not."
-              exit 0
+          missing="The macOS app is not here yet."
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            # Published by an earlier attempt: this one adds what was missing.
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+            if [ -f out/DuskHope-macos-arm64.tar.gz ]; then
+              body=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)
+              gh release edit "$GITHUB_REF_NAME" --notes "${body/"$missing "/}"
             fi
-            [ -f out/DuskHope-macos-arm64.tar.gz ] || notes="The macOS build is missing this time. $notes"
-            # The old download stays until the new one is uploaded. Moving the tag comes first
-            # because GitHub refuses it when a newer commit on main has changed a workflow; that
-            # commit's own run then publishes.
-            api="repos/$GITHUB_REPOSITORY/git/refs"
-            gh api -X PATCH "$api/tags/latest" -f sha="$GITHUB_SHA" -F force=true ||
-              gh api -X POST "$api" -f ref=refs/tags/latest -f sha="$GITHUB_SHA"
-            export GH_REPO="$GITHUB_REPOSITORY"
-            gh release delete latest-next --yes || true # a draft left by a run that failed
-            gh release create latest-next out/* --draft --target "$GITHUB_SHA" --prerelease \
-              --title "Latest build" --notes "Automatic build of commit ${GITHUB_SHA::7}. $notes"
-            gh release delete latest --yes || true
-            gh release edit latest-next --tag latest --target "$GITHUB_SHA" --draft=false
+          else
+            [ -f out/DuskHope-macos-arm64.tar.gz ] || notes="$missing $notes"
+            gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "DuskHope $GITHUB_REF_NAME" --notes "$notes" --generate-notes
           fi
