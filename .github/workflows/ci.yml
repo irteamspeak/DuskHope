@@ -73,8 +73,6 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"
           # With the repository secrets the APK keeps one signature, so users can update in place.
           # Without them a throwaway key is enough for a test build.
           if [ -n "$KEYSTORE_BASE64" ]; then
@@ -83,13 +81,12 @@ jobs:
             KEYSTORE_PASSWORD=duskhope-ci
             keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass duskhope-ci -keypass duskhope-ci -alias ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=DuskHope CI"
           fi
-          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/release.jks" CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
-          cargo install cargo-apk --locked
-          cargo apk build --release -p duskhope-client-app --lib
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          crates/client-app/android/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: duskhope-client-Android
-          path: target/release/apk/*.apk
+          path: target/android/DuskHope.apk
           if-no-files-found: error
   release:
     # It runs even when a client build is missing: the Package step decides which ones it needs.

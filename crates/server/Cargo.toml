@@ -8,7 +8,7 @@ repository.workspace = true
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-duskhope-protocol = { version = "0.1.0", path = "../protocol" }
+duskhope-protocol = { path = "../protocol" }
 parking_lot = "0.13.0"
 rand = "0.10.5"
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }

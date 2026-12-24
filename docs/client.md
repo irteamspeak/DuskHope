@@ -8,6 +8,16 @@ Voice activation is the default. For push-to-talk, pick it under the gear next t
 You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves
 it. Deafen turns them off too.
 
+## Notifications
+
+While you are in another app, you get a notification when somebody writes, when somebody comes into your
+channel, and when the connection is lost. The first two can be turned off under the gear next to your name.
+A new one replaces the last of its kind. They need a running call: nothing is sent to a phone or computer
+that is not connected.
+
+On Android the call, voice included, goes on while another app is in front or the screen is off, and a
+notification shows that you are connected. Swiping the app away ends the call.
+
 ## Soundboard
 
 Open it with the confetti button above the chat. Drop audio files on it, or use **+** (MP3, WAV, OGG,

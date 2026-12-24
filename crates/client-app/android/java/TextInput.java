@@ -17,13 +17,15 @@ import android.view.inputmethod.InputMethodManager;
  * Takes what the on-screen keyboard types and hands it to the UI. NativeActivity alone only sees key
  * codes, which exist for Latin letters but not for Persian, emoji or word suggestions.
  *
- * All methods run on the main thread. build.rs compiles this, and android.rs loads it.
+ * All methods run on the main thread. android.rs makes and calls it.
  */
 public final class TextInput extends View {
     // Kinds of onInput, as in android.rs.
     private static final int COMMIT = 0, COMPOSE = 1, DELETE = 2, ENTER = 3, LAYOUT = 4;
 
     private static native void onInput(int kind, String text, int before, int after);
+
+    private static native void onVisible(boolean visible);
 
     private boolean password;
 
@@ -39,6 +41,13 @@ public final class TextInput extends View {
     private void setOpen(boolean open) {
         setFocusable(open);
         setFocusableInTouchMode(open);
+    }
+
+    /** Not visible: another app is in front, or the screen is off. */
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        onVisible(visibility == VISIBLE);
     }
 
     private InputMethodManager keyboard() {

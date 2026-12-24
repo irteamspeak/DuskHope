@@ -21,6 +21,15 @@ pub struct ChatLine {
     pub height: Option<f32>,
 }
 
+/// Something worth telling a user who is not looking at the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum News {
+    Message { from: String, text: String },
+    /// Came into our channel.
+    Joined { name: String },
+    Disconnected,
+}
+
 pub struct Session {
     pub client: Client,
     pub me: UserId,
@@ -36,6 +45,8 @@ pub struct Session {
     pub input: String,
     pub key: crate::key::KeyForm,
     pub disconnected: Option<String>,
+    /// Since they were last taken.
+    pub news: Vec<News>,
     next_line: u64,
     started: Instant,
 }
@@ -61,6 +72,7 @@ impl Session {
             input: String::new(),
             key: Default::default(),
             disconnected: None,
+            news: Vec::new(),
             next_line: 0,
             started: Instant::now(),
         }
@@ -123,6 +135,7 @@ impl Session {
                 self.system(u.channel, format!("{} connected", u.name));
                 if u.channel == self.my_channel() {
                     self.client.cue(Cue::Joined);
+                    self.news.push(News::Joined { name: u.name.clone() });
                 }
                 self.users.insert(u.id, u);
             }
@@ -141,14 +154,18 @@ impl Session {
                     self.client.cue(Cue::Entered);
                 } else if channel == self.my_channel() {
                     self.client.cue(Cue::Joined);
+                    self.news.push(News::Joined { name: name.clone() });
                 } else if before == Some(self.my_channel()) {
                     self.client.cue(Cue::Left);
                 }
                 self.system(channel, format!("{name} joined the channel"));
             }
             Event::Chat { from, channel, text, ts_ms } => {
-                let from = self.name(from);
-                self.push(channel, from, text, ts_ms, false);
+                let name = self.name(from);
+                if from != self.me {
+                    self.news.push(News::Message { from: name.clone(), text: text.clone() });
+                }
+                self.push(channel, name, text, ts_ms, false);
             }
             Event::FileShared(f) => {
                 self.system(f.channel, format!("{} shared “{}”", self.name(f.from), f.name));
@@ -156,7 +173,10 @@ impl Session {
             }
             Event::Rtt(d) => self.rtt_ms = Some(d.as_secs_f32() * 1000.0),
             Event::ServerError(e) => self.system(self.my_channel(), format!("Server: {e}")),
-            Event::Disconnected(r) => self.disconnected = Some(r),
+            Event::Disconnected(r) => {
+                self.news.push(News::Disconnected);
+                self.disconnected = Some(r);
+            }
             Event::PrivilegeKey(r) => self.key.answer(r),
             Event::Transfer(_) => {}
         }
@@ -175,10 +195,17 @@ impl Session {
                     _ => {}
                 }
             }
-            cue = cue
-                .or_else(|| someone_joined(&self.users, &new, self.me).then_some(Cue::Joined))
-                // The same the other way round.
-                .or_else(|| someone_joined(&new, &self.users, self.me).then_some(Cue::Left));
+            // Coming into a channel, everybody there would look new.
+            if cue.is_none() {
+                let joined = who_joined(&self.users, &new, self.me);
+                cue = if !joined.is_empty() {
+                    Some(Cue::Joined)
+                } else {
+                    // The same the other way round.
+                    (!who_joined(&new, &self.users, self.me).is_empty()).then_some(Cue::Left)
+                };
+                self.news.extend(joined.into_iter().map(|u| News::Joined { name: u.name.clone() }));
+            }
             for (_, u) in self.users.iter().filter(|(id, _)| !new.contains_key(id)) {
                 notes.push((u.channel, format!("{} disconnected", u.name)));
             }
@@ -205,10 +232,10 @@ fn moved(old: &Users, new: &Users, me: UserId) -> bool {
     }
 }
 
-/// Whether anybody else came into our channel, from another one or by connecting.
-fn someone_joined(old: &Users, new: &Users, me: UserId) -> bool {
-    let Some(here) = new.get(&me).map(|u| u.channel) else { return false };
-    new.values().any(|u| u.id != me && u.channel == here && old.get(&u.id).is_none_or(|o| o.channel != here))
+/// Who else came into our channel, from another one or by connecting.
+fn who_joined<'a>(old: &Users, new: &'a Users, me: UserId) -> Vec<&'a UserInfo> {
+    let Some(here) = new.get(&me).map(|u| u.channel) else { return Vec::new() };
+    new.values().filter(|u| u.id != me && u.channel == here && old.get(&u.id).is_none_or(|o| o.channel != here)).collect()
 }
 
 /// How a TeamSpeak channel is meant to look. Admins build headings and dividers out of channels
@@ -255,7 +282,9 @@ mod tests {
         let users = |list: &[(UserId, ChannelId)]| -> Users {
             list.iter().map(|&(id, channel)| (id, UserInfo { id, name: id.to_string(), channel })).collect()
         };
+        let someone_joined = |old: &Users, new: &Users, me| !who_joined(old, new, me).is_empty();
         let before = users(&[(1, 5), (2, 5), (3, 6)]);
+        assert_eq!(who_joined(&before, &users(&[(1, 5), (2, 5), (3, 5)]), 1)[0].name, "3");
         assert!(someone_joined(&before, &users(&[(1, 5), (2, 5), (3, 5)]), 1), "from another channel");
         assert!(someone_joined(&before, &users(&[(1, 5), (2, 5), (3, 6), (4, 5)]), 1), "by connecting");
         assert!(!someone_joined(&before, &users(&[(1, 5), (2, 6), (4, 6)]), 1), "not into ours");
