@@ -232,6 +232,22 @@ fn read_resp(s: &mut Tls) -> FileResp {
     decode_body(&buf).unwrap()
 }
 
+/// The next message that `pick` wants.
+fn next<T>(s: &mut Tls, pick: impl Fn(ServerMsg) -> Option<T>) -> T {
+    loop {
+        if let Some(found) = pick(read_msg(s)) {
+            return found;
+        }
+    }
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("duskhope-e2e-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 /// Uploads `body`; false if the server refuses it.
 fn upload(port: u16, token: [u8; 16], body: &[u8]) -> bool {
     let mut s = tls_connect(port);
@@ -285,5 +301,69 @@ fn status_file_counts_connected_users() {
     drop(session);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(count(), "0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn files_reach_people_in_other_channels_and_long_messages_are_answered() {
+    let (port, dir) = (47_884, temp("share"));
+    let _server = serve(port, &dir, &["--open"]);
+    let (mut lobby, _) = login_as(port, "");
+    let (mut other, ServerMsg::Welcome { file_token, .. }) = login_as(port, "") else { panic!("no welcome") };
+    other.write_all(&encode_frame(&ClientMsg::Join { channel: 1 }).unwrap()).unwrap();
+    next(&mut other, |m| matches!(m, ServerMsg::UserMoved { .. }).then_some(()));
+    assert!(upload(port, file_token, b"plan"));
+    let file = next(&mut lobby, |m| if let ServerMsg::FileShared(f) = m { Some(f) } else { None });
+    assert_eq!(file.channel, 1);
+
+    let long = "x".repeat(duskhope_protocol::MAX_CHAT_LEN + 1);
+    lobby.write_all(&encode_frame(&ClientMsg::Chat { text: long }).unwrap()).unwrap();
+    let error = next(&mut lobby, |m| if let ServerMsg::Error(e) = m { Some(e) } else { None });
+    assert!(error.contains("not sent"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn silent_clients_are_disconnected_but_pinging_ones_stay() {
+    let (port, dir) = (47_885, temp("silent"));
+    let _server = serve(port, &dir, &["--open", "--idle-secs", "1"]);
+    let (mut alive, _) = login_as(port, "");
+    let (_silent, ServerMsg::Welcome { user: silent, .. }) = login_as(port, "") else { panic!("no welcome") };
+    let started = std::time::Instant::now();
+    let mut left = false;
+    while started.elapsed() < Duration::from_millis(2500) {
+        alive.write_all(&encode_frame(&ClientMsg::Ping(1)).unwrap()).unwrap();
+        left |= next(&mut alive, |m| match m {
+            ServerMsg::UserLeft(id) => Some(id == silent),
+            ServerMsg::Pong(_) => Some(false),
+            _ => None,
+        });
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(left, "the silent client is still listed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Connections that never log in must not end the server or anybody's session.
+#[cfg(unix)]
+#[test]
+fn survives_running_out_of_file_descriptors() {
+    let (port, dir) = (47_886, temp("files"));
+    // Fewer than the limit on waiting connections, so that accepting really fails.
+    let _server = Guard(
+        Command::new("sh")
+            .args(["-c", "ulimit -n 40; exec \"$@\"", "sh", env!("CARGO_BIN_EXE_duskhope-server"), "--open", "--voice-workers", "1"])
+            .args(["--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(port);
+    let (mut session, _) = login_as(port, "");
+    let held: Vec<TcpStream> = (0..60).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500));
+    session.write_all(&encode_frame(&ClientMsg::Ping(7)).unwrap()).unwrap();
+    next(&mut session, |m| matches!(m, ServerMsg::Pong(7)).then_some(()));
+    drop(held);
+    assert!(matches!(login_as(port, "").1, ServerMsg::Welcome { .. }), "new logins work again");
     let _ = std::fs::remove_dir_all(&dir);
 }

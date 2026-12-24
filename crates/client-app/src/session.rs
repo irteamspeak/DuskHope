@@ -108,7 +108,15 @@ impl Session {
 
     fn apply(&mut self, ev: Event) {
         match ev {
-            Event::Snapshot { channels, users } => self.snapshot(channels, users),
+            Event::Snapshot { me, channels, users } => {
+                self.me = me;
+                self.snapshot(channels, users);
+            }
+            Event::Reconnected => {
+                // The server lists everyone again: not news.
+                self.started = Instant::now();
+                self.system(self.my_channel(), "Connected again".into());
+            }
             Event::UserJoined(u) => {
                 self.system(u.channel, format!("{} connected", u.name));
                 self.users.insert(u.id, u);
@@ -144,7 +152,7 @@ impl Session {
     fn snapshot(&mut self, channels: Vec<ChannelNode>, users: Vec<UserInfo>) {
         let new: HashMap<UserId, UserInfo> = users.into_iter().map(|u| (u.id, u)).collect();
         let mut notes = Vec::new();
-        // Right after login the server is still listing who was already there.
+        // Right after (re)connecting the server is still listing who was already there.
         if self.started.elapsed() > Duration::from_secs(3) {
             for (id, u) in new.iter().filter(|(id, _)| **id != self.me) {
                 match self.users.get(id) {

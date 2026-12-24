@@ -9,20 +9,20 @@ mod state;
 mod tls;
 mod voice;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use duskhope_protocol::{
     decode_body, encode_frame, ClientMsg, Hello, ServerMsg, MAX_CHAT_LEN, MAX_FRAME,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
-use limits::Login;
+use limits::{Admitted, Login, Waiting};
 use state::{Outbox, Session, State};
 
 pub type Conn = tokio_rustls::server::TlsStream<TcpStream>;
@@ -67,6 +67,9 @@ struct Args {
     /// Keep the number of connected users in this file, so an update can wait for an empty server.
     #[arg(long)]
     status_file: Option<PathBuf>,
+    /// Disconnect a client that sent nothing for this many seconds. Clients ping every 3 seconds.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..))]
+    idle_secs: u64,
     /// UDP receive sockets (SO_REUSEPORT); 0 = one per CPU core.
     #[arg(long, default_value_t = 0)]
     voice_workers: usize,
@@ -96,13 +99,27 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = TcpListener::bind(args.bind).await?;
     info!("listening on {} (tcp+udp)", args.bind);
+    let idle = Duration::from_secs(args.idle_secs);
+    let waiting = Arc::new(Waiting::default());
     loop {
-        let (sock, peer) = listener.accept().await?;
+        let (sock, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Out of file descriptors, or a client that already hung up: no reason to drop everyone.
+            Err(e) => {
+                warn!("cannot accept a connection: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let Some(admitted) = waiting.admit(peer.ip()) else {
+            tracing::debug!("{peer}: too many connections that have not logged in");
+            continue;
+        };
         sock.set_nodelay(true).ok();
         let state = state.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_conn(state, acceptor, sock, peer).await {
+            if let Err(e) = handle_conn(state, acceptor, sock, peer, admitted, idle).await {
                 if e.to_string().contains("close_notify") {
                     tracing::debug!("{peer}: {e}");
                 } else {
@@ -146,7 +163,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     d == 0
 }
 
-async fn read_frame(sock: &mut Conn, buf: &mut Vec<u8>) -> anyhow::Result<()> {
+async fn read_frame(sock: &mut (impl AsyncRead + Unpin), buf: &mut Vec<u8>) -> anyhow::Result<()> {
     let mut len = [0u8; 4];
     sock.read_exact(&mut len).await?;
     let len = u32::from_le_bytes(len) as usize;
@@ -157,10 +174,10 @@ async fn read_frame(sock: &mut Conn, buf: &mut Vec<u8>) -> anyhow::Result<()> {
 }
 
 /// First frame decides what this connection is: a control session or a file transfer.
-async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, peer: SocketAddr) -> anyhow::Result<()> {
-    let mut sock = tokio::time::timeout(std::time::Duration::from_secs(10), acceptor.accept(tcp)).await??;
+async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, peer: SocketAddr, admitted: Admitted, idle: Duration) -> anyhow::Result<()> {
+    let mut sock = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await??;
     let mut buf = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(10), read_frame(&mut sock, &mut buf)).await??;
+    tokio::time::timeout(Duration::from_secs(10), read_frame(&mut sock, &mut buf)).await??;
 
     match decode_body::<Hello>(&buf)? {
         Hello::Control { name, password } => {
@@ -177,9 +194,13 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
                     anyhow::bail!(why);
                 }
             }
-            control_session(state, sock, peer, name).await
+            drop(admitted);
+            control_session(state, sock, peer, name, idle).await
         }
-        Hello::File(req) => files::handle(state, sock, req).await,
+        Hello::File(req) => {
+            drop(admitted);
+            files::handle(state, sock, req).await
+        }
     }
 }
 
@@ -188,6 +209,7 @@ async fn control_session(
     sock: Conn,
     peer: SocketAddr,
     name: String,
+    idle: Duration,
 ) -> anyhow::Result<()> {
     let name: String = name.trim().chars().take(32).collect();
     anyhow::ensure!(!name.is_empty(), "empty name");
@@ -200,7 +222,13 @@ async fn control_session(
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            let Ok(frame) = encode_frame(&msg) else { continue };
+            let frame = match encode_frame(&msg) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    warn!("{peer}: message not sent: {e}");
+                    continue;
+                }
+            };
             if wr.write_all(&frame).await.is_err() {
                 break;
             }
@@ -211,12 +239,8 @@ async fn control_session(
     let mut limit = limits::RateLimit::new(std::time::Instant::now());
     let reader = async {
         loop {
-            let mut len = [0u8; 4];
-            rd.read_exact(&mut len).await?;
-            let len = u32::from_le_bytes(len) as usize;
-            anyhow::ensure!(len <= MAX_FRAME, "frame too large");
-            buf.resize(len, 0);
-            rd.read_exact(&mut buf).await?;
+            // A client that lost its network never says goodbye.
+            tokio::time::timeout(idle, read_frame(&mut rd, &mut buf)).await.map_err(|_| anyhow::anyhow!("client went silent"))??;
             let msg = decode_body::<ClientMsg>(&buf)?;
             if !matches!(msg, ClientMsg::Ping(_)) && !limit.allow(std::time::Instant::now()) {
                 session.tx.send(ServerMsg::Error("you are sending too fast".into()));
@@ -225,7 +249,9 @@ async fn control_session(
             match msg {
                 ClientMsg::Join { channel } => state.move_user(&session, channel),
                 ClientMsg::Chat { text } => {
-                    if text.len() <= MAX_CHAT_LEN && !text.trim().is_empty() {
+                    if text.len() > MAX_CHAT_LEN {
+                        session.tx.send(ServerMsg::Error(format!("message not sent: longer than {MAX_CHAT_LEN} bytes")));
+                    } else if !text.trim().is_empty() {
                         state.chat(&session, text);
                     }
                 }

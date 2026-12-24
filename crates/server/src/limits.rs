@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv6Addr},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -102,6 +103,46 @@ fn network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Connections that have not logged in yet, in total and from one address. They need no password,
+/// so without a limit anyone could use up the server's file descriptors.
+const MAX_WAITING: u32 = 256;
+const MAX_WAITING_PER_IP: u32 = 32;
+
+#[derive(Default)]
+pub struct Waiting {
+    counts: Mutex<HashMap<IpAddr, u32>>,
+}
+
+/// A place among the waiting connections, given back on drop.
+pub struct Admitted {
+    waiting: Arc<Waiting>,
+    ip: IpAddr,
+}
+
+impl Waiting {
+    pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Admitted> {
+        let ip = network(ip);
+        let mut counts = self.counts.lock();
+        if counts.values().sum::<u32>() >= MAX_WAITING || counts.get(&ip).is_some_and(|n| *n >= MAX_WAITING_PER_IP) {
+            return None;
+        }
+        *counts.entry(ip).or_default() += 1;
+        Some(Admitted { waiting: self.clone(), ip })
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        let mut counts = self.waiting.counts.lock();
+        if let Some(n) = counts.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// Messages a client may send in a burst, and how fast the allowance comes back.
 const BURST: f32 = 10.0;
 const PER_SECOND: f32 = 2.0;
@@ -150,6 +191,26 @@ mod tests {
         assert!((0..10).all(|_| limit.allow(now)));
         assert!(!limit.allow(now));
         assert!(limit.allow(now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn connections_that_never_log_in_are_limited() {
+        let waiting = Arc::new(Waiting::default());
+        let ip = |n: u8| IpAddr::from([192, 0, 2, n]);
+        let mut held: Vec<_> = (0..MAX_WAITING_PER_IP).map(|_| waiting.admit(ip(1)).unwrap()).collect();
+        assert!(waiting.admit(ip(1)).is_none());
+        held.pop();
+        held.push(waiting.admit(ip(1)).expect("a place was given back"));
+        for n in 2.. {
+            let Some(a) = waiting.admit(ip(n)) else { panic!("one address must not lock out the others") };
+            held.push(a);
+            if held.len() == MAX_WAITING as usize {
+                break;
+            }
+        }
+        assert!(waiting.admit(ip(0)).is_none());
+        held.clear();
+        assert!(waiting.counts.lock().is_empty());
     }
 
     #[test]

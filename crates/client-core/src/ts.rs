@@ -117,6 +117,39 @@ pub(crate) fn start(
     }
 }
 
+/// The longest message TeamSpeak 3.13 takes, in bytes. Slightly longer ones it refuses, much longer
+/// ones it ignores.
+pub const MAX_CHAT_LEN: usize = 8192;
+/// How long the server gets to answer a command.
+const ANSWER: Duration = Duration::from_secs(10);
+
+/// Commands the server has yet to answer.
+enum Pending {
+    Key,
+    Join,
+    Chat { channel: u32, text: String },
+}
+
+impl Pending {
+    /// What to tell the user when it did not work out.
+    fn failed(self, why: &str) -> Event {
+        match self {
+            Self::Key => Event::PrivilegeKey(Err(format!("The server refused the key: {why}"))),
+            Self::Join => Event::ServerError(format!("could not switch channel: {why}")),
+            Self::Chat { text, .. } => Event::ServerError(format!("message not sent: {why}: “{text}”")),
+        }
+    }
+}
+
+/// Without this the server only tells us about people in our own channel.
+fn subscribe(con: &mut Connection) {
+    if let Ok(cmd) = con.get_state().map(|st| st.server.set_subscribed(true)) {
+        if let Err(e) = cmd.send(con) {
+            tracing::warn!("could not subscribe to all channels: {e}");
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -264,12 +297,7 @@ async fn run(
             }
         }
     }
-    // Otherwise the server only tells us about people in our own channel.
-    if let Ok(cmd) = con.get_state().map(|st| st.server.set_subscribed(true)) {
-        if let Err(e) = cmd.send(&mut con) {
-            tracing::warn!("could not subscribe to all channels: {e}");
-        }
-    }
+    subscribe(&mut con);
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
@@ -281,7 +309,7 @@ async fn run(
             return;
         }
     };
-    let me = welcome.user;
+    let mut me = welcome.user;
     shared.udp_ok.store(true, Ordering::Relaxed);
     let _ = ready.send(Ok(welcome));
 
@@ -297,8 +325,9 @@ async fn run(
     // per interval, not one per change.
     let mut stale = false;
     let mut last_snapshot = Instant::now();
-    // The privilege key we are waiting for the server to answer.
-    let mut pending_key: Option<MessageHandle> = None;
+    let mut pending: HashMap<MessageHandle, (Instant, Pending)> = HashMap::new();
+    // The connection dropped; `tsclientlib` is making a new one.
+    let mut lost = false;
 
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -322,13 +351,21 @@ async fn run(
             if let Ok(st) = con.get_state() {
                 let (channels, users) = snapshot(st);
                 note_me(st, &shared);
-                emit(Event::Snapshot { channels, users });
+                emit(Event::Snapshot { me, channels, users });
             }
             stale = false;
             last_snapshot = Instant::now();
         }
         match next {
-            Next::Tick => {}
+            Next::Tick => {
+                let late: Vec<MessageHandle> = pending.iter().filter(|(_, (sent, _))| sent.elapsed() >= ANSWER).map(|(h, _)| *h).collect();
+                for (_, p) in late.iter().filter_map(|h| pending.remove(h)) {
+                    emit(match p {
+                        Pending::Key => Event::PrivilegeKey(Err("The server did not answer. Try again.".into())),
+                        p => p.failed("the server did not answer"),
+                    });
+                }
+            }
             Next::Cmd(None) => break,
             Next::Cmd(Some(TsCmd::Voice(opus))) => {
                 voice_id = voice_id.wrapping_add(1);
@@ -345,10 +382,12 @@ async fn run(
                     let me = st.clients.get(&st.own_client)?;
                     Some(me.client_move(TsChannelId(ch as u64)).to_packet())
                 });
-                if let Some(cmd) = cmd {
-                    if let Err(e) = cmd.send(&mut con) {
-                        emit(Event::ServerError(format!("could not switch channel: {e}")));
+                match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
+                    Some(Ok(handle)) => {
+                        pending.insert(handle, (Instant::now(), Pending::Join));
                     }
+                    Some(Err(e)) => emit(Pending::Join.failed(&e)),
+                    None => emit(Pending::Join.failed("not connected")),
                 }
             }
             Next::Cmd(Some(TsCmd::Chat(text))) => {
@@ -359,18 +398,22 @@ async fn run(
                     ),
                     Err(_) => (None, 0),
                 };
-                if let Some(cmd) = cmd {
-                    match cmd.send(&mut con) {
-                        // The server does not echo our own messages back.
-                        Ok(()) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),
-                        Err(e) => emit(Event::ServerError(format!("message not sent: {e}"))),
+                let chat = Pending::Chat { channel, text };
+                match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
+                    // Shown once the server has taken it.
+                    Some(Ok(handle)) => {
+                        pending.insert(handle, (Instant::now(), chat));
                     }
+                    Some(Err(e)) => emit(chat.failed(&e)),
+                    None => emit(chat.failed("not connected")),
                 }
             }
             Next::Cmd(Some(TsCmd::UseKey(key))) => {
                 let cmd = c2s::OutTokenUseMessage::new(&mut std::iter::once(c2s::OutTokenUsePart { token: key.into() }));
                 match cmd.send_with_result(&mut con) {
-                    Ok(handle) => pending_key = Some(handle),
+                    Ok(handle) => {
+                        pending.insert(handle, (Instant::now(), Pending::Key));
+                    }
                     Err(e) => emit(Event::PrivilegeKey(Err(format!("The key was not sent: {e}")))),
                 }
             }
@@ -400,6 +443,17 @@ async fn run(
                     }
                 }
                 StreamItem::BookEvents(events) => {
+                    if lost {
+                        // A new connection: we have another id and no subscriptions.
+                        lost = false;
+                        subscribe(&mut con);
+                        if let Ok(st) = con.get_state() {
+                            me = st.own_client.0 as u32;
+                            emit(Event::Reconnected);
+                        }
+                        // In a moment: the server is still listing its channels and people.
+                        (stale, last_snapshot) = (true, Instant::now());
+                    }
                     let mut msgs = Vec::new();
                     for e in &events {
                         match e {
@@ -424,7 +478,7 @@ async fn run(
                             last_snapshot = Instant::now();
                             let (channels, users) = snapshot(st);
                             note_me(st, &shared);
-                            emit(Event::Snapshot { channels, users });
+                            emit(Event::Snapshot { me, channels, users });
                         }
                         let my_channel = st.clients.get(&st.own_client).map_or(0, |c| c.channel.0 as u32);
                         for (from, text) in msgs {
@@ -433,16 +487,24 @@ async fn run(
                         }
                     }
                 }
-                StreamItem::MessageResult(handle, result) if pending_key == Some(handle) => {
-                    pending_key = None;
-                    emit(Event::PrivilegeKey(result.map_err(|e| match e.error {
-                        TsError::PrivilegeKeyInvalid => "The server did not accept this key: it is wrong or has already been used.".into(),
-                        e => format!("The server refused the key: {e}"),
-                    })));
-                }
+                StreamItem::MessageResult(handle, result) => match (pending.remove(&handle).map(|(_, p)| p), result.map_err(|e| e.error)) {
+                    (None, _) | (Some(Pending::Join), Ok(())) => {}
+                    (Some(Pending::Key), Ok(())) => emit(Event::PrivilegeKey(Ok(()))),
+                    // The server does not echo our own messages back.
+                    (Some(Pending::Chat { channel, text }), Ok(())) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),
+                    (Some(Pending::Key), Err(TsError::PrivilegeKeyInvalid)) => {
+                        emit(Event::PrivilegeKey(Err("The server did not accept this key: it is wrong or has already been used.".into())))
+                    }
+                    (Some(p), Err(e)) => emit(p.failed(&e.to_string())),
+                },
                 StreamItem::DisconnectedTemporarily(_) => {
-                    if pending_key.take().is_some() {
-                        emit(Event::PrivilegeKey(Err("Connection lost before the server answered. Try again.".into())));
+                    lost = true;
+                    // The new connection counts its commands from zero again.
+                    for (_, (_, p)) in pending.drain() {
+                        emit(match p {
+                            Pending::Key => Event::PrivilegeKey(Err("Connection lost before the server answered. Try again.".into())),
+                            p => p.failed("connection lost"),
+                        });
                     }
                     emit(Event::ServerError("connection lost, reconnecting…".into()));
                 }

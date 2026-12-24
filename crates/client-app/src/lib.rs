@@ -47,7 +47,8 @@ struct App {
     form: Form,
     error: Option<String>,
     notice: Option<String>,
-    pending: Option<Receiver<Result<Client, String>>>,
+    /// The connection being made, and the form it was started with: the one on screen can change.
+    pending: Option<(Form, Receiver<Result<Client, String>>)>,
     keys: store::Keychain,
     key_rx: Receiver<KeyMsg>,
     session: Option<Session>,
@@ -114,6 +115,7 @@ impl App {
 
     fn start_connect(&mut self, ctx: &egui::Context) {
         let f = self.form.clone();
+        let form = f.clone();
         let (tx, rx) = channel();
         let (c1, c2) = (ctx.clone(), ctx.clone());
         thread::spawn(move || {
@@ -126,12 +128,13 @@ impl App {
             let _ = tx.send(r);
             c2.request_repaint();
         });
-        self.pending = Some(rx);
+        self.pending = Some((form, rx));
         self.error = None;
     }
 
-    fn finish_connect(&mut self, client: Client) {
-        let f = self.form.clone();
+    fn finish_connect(&mut self, f: Form, client: Client) {
+        self.form = f.clone();
+        self.selected = None;
         if f.save {
             let p = Profile { kind: f.kind, name: f.name.trim().into(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
             let id = p.id();
@@ -168,10 +171,10 @@ impl App {
                 KeyMsg::Failed(e) => self.notice = Some(e),
             }
         }
-        if let Some(r) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.pending = None;
+        if let Some(r) = self.pending.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
+            let form = self.pending.take().map(|(form, _)| form).unwrap_or_default();
             match r {
-                Ok(c) => self.finish_connect(c),
+                Ok(c) => self.finish_connect(form, c),
                 Err(e) => self.error = Some(e),
             }
         }
