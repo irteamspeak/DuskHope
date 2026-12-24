@@ -5,9 +5,9 @@ use egui_phosphor::regular as icon;
 
 use crate::{
     session_ui::NARROW,
-    store::{Kind, Profile},
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
-    App,
+    store::Profile,
+    theme::{self, ACCENT, AMBER, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
+    App, Form,
 };
 
 enum Pick {
@@ -123,21 +123,29 @@ impl App {
         let title = self.selected.map_or("New connection", |i| self.profiles[i].title()).to_string();
         let title = theme::line(ui, &title, theme::semibold(24.0), TEXT, width);
         ui.label(title);
-        ui.label(RichText::new("Join a server with your voice.").color(MUTED));
+        ui.label(RichText::new("Join a TeamSpeak or DuskHope server.").color(MUTED));
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
-            theme::segmented(ui, &mut self.form.kind, &[(Kind::TeamSpeak, "TeamSpeak"), (Kind::Dusk, "DuskHope")]);
-            let example = if self.form.kind == Kind::TeamSpeak { "ts.example.com" } else { "host:7878" };
             let mut enter = false;
-            enter |= field(ui, "Server address", example, &mut self.form.address, false);
-            enter |= field(ui, "Nickname", "How others see you", &mut self.form.nickname, false);
+            enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false);
+            enter |= field(ui, NICKNAME, "How others see you", &mut self.form.nickname, false);
             enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true);
             enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false);
             ui.checkbox(&mut self.form.save, RichText::new("Save this connection").color(SUBTLE));
             ui.add_space(6.0);
-            let ready = !self.form.address.trim().is_empty() && !self.form.nickname.trim().is_empty();
+            let missing = missing(&self.form);
             let text = if busy { "Connecting…" } else { "Connect" };
-            connect = theme::primary_button(ui, text, egui::vec2(width, 42.0), ready && !busy).clicked() || (enter && ready);
+            let button = theme::primary_button(ui, text, egui::vec2(width, 42.0), missing.is_none() && !busy);
+            if let Some((label, hint)) = missing {
+                ui.vertical_centered(|ui| ui.label(RichText::new(hint).size(12.5).color(AMBER)));
+                // Pressing the gray button leads to the empty field.
+                let pressed = ui.interact(button.rect, button.id.with("missing"), Sense::click()).clicked();
+                if pressed || enter {
+                    ui.memory_mut(|m| m.request_focus(field_id(label)));
+                }
+            } else {
+                connect = button.clicked() || enter;
+            }
         });
         if let Some(e) = &self.error {
             theme::notice(ui, icon::WARNING, &friendly(e), DANGER).on_hover_text(e);
@@ -147,6 +155,23 @@ impl App {
         }
         connect
     }
+}
+
+const ADDRESS: &str = "Server address";
+const NICKNAME: &str = "Nickname";
+
+/// The first field that still has to be filled in, and what to tell the user.
+fn missing(form: &Form) -> Option<(&'static str, &'static str)> {
+    match (form.address.trim().is_empty(), form.nickname.trim().is_empty()) {
+        (true, true) => Some((ADDRESS, "Enter a server address and a nickname to connect.")),
+        (true, false) => Some((ADDRESS, "Enter a server address to connect.")),
+        (false, true) => Some((NICKNAME, "Enter a nickname to connect.")),
+        (false, false) => None,
+    }
+}
+
+fn field_id(label: &str) -> egui::Id {
+    egui::Id::unique(("connect form", label))
 }
 
 fn brand(ui: &mut Ui) {
@@ -224,6 +249,7 @@ fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: boo
     ui.spacing_mut().item_spacing.y = 6.0;
     let l = ui.label(RichText::new(label).size(12.5).color(SUBTLE));
     let edit = egui::TextEdit::singleline(value)
+        .id(field_id(label))
         .hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
         .password(password)
         .desired_width(f32::INFINITY)
@@ -237,7 +263,17 @@ fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: boo
 
 #[cfg(test)]
 mod tests {
-    use super::friendly;
+    use super::{friendly, missing, Form, ADDRESS, NICKNAME};
+
+    #[test]
+    fn says_what_is_missing() {
+        let form = |address: &str, nickname: &str| Form { address: address.into(), nickname: nickname.into(), ..Default::default() };
+        assert_eq!(missing(&form("", " ")).unwrap().0, ADDRESS);
+        assert_eq!(missing(&form(" ", "me")).unwrap().0, ADDRESS);
+        let (field, hint) = missing(&form("ts.example.com", "  ")).unwrap();
+        assert!(field == NICKNAME && hint.contains("nickname"));
+        assert!(missing(&form("ts.example.com", "me")).is_none());
+    }
 
     #[test]
     fn explains_common_errors() {

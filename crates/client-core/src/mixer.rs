@@ -123,6 +123,8 @@ pub struct Mixer {
     peers: HashMap<UserId, Peer>,
     /// Our own soundboard clips, played back locally so we hear them too.
     pub(crate) sounds: Player,
+    /// Apart from the soundboard, whose volume and "stop all" are not meant for these.
+    pub(crate) cues: Player,
 }
 
 impl Mixer {
@@ -181,9 +183,10 @@ impl Mixer {
                 }
             }
         }
-        if self.sounds.active() {
+        if self.sounds.active() || self.cues.active() {
             pcm.fill(0.0);
             self.sounds.mix_into(&mut pcm);
+            self.cues.mix_into(&mut pcm);
             for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
                 // Centre of the constant-power pan law, like a voice.
                 o[0] += s * std::f32::consts::FRAC_1_SQRT_2;
@@ -200,6 +203,17 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cues_ignore_the_soundboard_volume() {
+        let mut m = Mixer::default();
+        m.sounds.volume = 0.0;
+        m.cues.play(0, crate::Cue::Joined.clip(), 1.0);
+        m.sounds.stop_all();
+        let mut out = [0f32; FRAME_SAMPLES * 2];
+        m.mix_frame(&mut out);
+        assert!(out.iter().any(|s| s.abs() > 0.05));
+    }
 
     /// Without a speaker nobody calls `mix_frame`: people must still show as speaking, and their
     /// voice must not pile up in memory.

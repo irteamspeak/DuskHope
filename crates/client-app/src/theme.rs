@@ -188,14 +188,18 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, name: &str, speaking: bool) {
     p.text(c, Align2::CENTER_CENTER, initial, semibold(r * 0.95), Color32::WHITE);
 }
 
-/// The app mark: level bars on a rounded square, same as the window icon.
+/// The app mark: VoiceTeam's five voice bars in the shape of a V (`BrandMark` on the website).
+/// Dark on white, as there on dark pages; the app icon is the other way round.
 pub fn paint_logo(ui: &Ui, rect: Rect) {
     let p = ui.painter();
-    let s = rect.width();
-    p.rect_filled(rect, CornerRadius::same((s * 0.24) as u8), ACCENT);
-    for (x, h) in [(-0.26, 0.16), (-0.13, 0.32), (0.0, 0.48), (0.13, 0.32), (0.26, 0.16)] {
-        let bar = Rect::from_center_size(rect.center() + egui::vec2(x * s, 0.0), egui::vec2(s * 0.075, h * s));
-        p.rect_filled(bar, CornerRadius::same(2), Color32::WHITE);
+    let s = rect.width() / 32.0;
+    let ink = Color32::from_rgb(29, 29, 31);
+    p.rect_filled(rect, CornerRadius::same((9.0 * s) as u8), Color32::WHITE);
+    for (x, top, bottom) in [(6.0, 9.0, 14.0), (11.0, 12.0, 19.0), (16.0, 16.0, 24.0), (21.0, 11.0, 19.0), (26.0, 7.0, 14.0)] {
+        let [a, b] = [top, bottom].map(|y| rect.min + egui::vec2(x, y) * s);
+        p.line_segment([a, b], Stroke::new(3.6 * s, ink));
+        p.circle_filled(a, 1.8 * s, ink);
+        p.circle_filled(b, 1.8 * s, ink);
     }
 }
 

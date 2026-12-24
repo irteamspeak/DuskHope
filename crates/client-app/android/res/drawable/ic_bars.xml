@@ -1,15 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The bars of theme::paint_logo. -->
+<!-- The bars of theme::paint_logo. Android shows only the middle of the icon, so they are smaller here. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34.18,48.24h2.20a1.6,1.6 0 0 1 1.6,1.6v8.32a1.6,1.6 0 0 1 -1.6,1.6h-2.20a1.6,1.6 0 0 1 -1.6,-1.6v-8.32a1.6,1.6 0 0 1 1.6,-1.6z
-            M43.54,42.48h2.20a1.6,1.6 0 0 1 1.6,1.6v19.84a1.6,1.6 0 0 1 -1.6,1.6h-2.20a1.6,1.6 0 0 1 -1.6,-1.6v-19.84a1.6,1.6 0 0 1 1.6,-1.6z
-            M52.90,36.72h2.20a1.6,1.6 0 0 1 1.6,1.6v31.36a1.6,1.6 0 0 1 -1.6,1.6h-2.20a1.6,1.6 0 0 1 -1.6,-1.6v-31.36a1.6,1.6 0 0 1 1.6,-1.6z
-            M62.26,42.48h2.20a1.6,1.6 0 0 1 1.6,1.6v19.84a1.6,1.6 0 0 1 -1.6,1.6h-2.20a1.6,1.6 0 0 1 -1.6,-1.6v-19.84a1.6,1.6 0 0 1 1.6,-1.6z
-            M71.62,48.24h2.20a1.6,1.6 0 0 1 1.6,1.6v8.32a1.6,1.6 0 0 1 -1.6,1.6h-2.20a1.6,1.6 0 0 1 -1.6,-1.6v-8.32a1.6,1.6 0 0 1 1.6,-1.6z" />
+    <group
+        android:scaleX="2.1"
+        android:scaleY="2.1"
+        android:translateX="20.4"
+        android:translateY="20.4">
+        <path
+            android:pathData="M6,9V14M11,12V19M16,16V24M21,11V19M26,7V14"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="3.6" />
+    </group>
 </vector>
