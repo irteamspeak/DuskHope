@@ -382,11 +382,11 @@ async fn run(
                     let me = st.clients.get(&st.own_client)?;
                     Some(me.client_move(TsChannelId(ch as u64)).to_packet())
                 });
-                match cmd.map(|cmd| cmd.send_with_result(&mut con)) {
+                match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
                     Some(Ok(handle)) => {
                         pending.insert(handle, (Instant::now(), Pending::Join));
                     }
-                    Some(Err(e)) => emit(Pending::Join.failed(&e.to_string())),
+                    Some(Err(e)) => emit(Pending::Join.failed(&e)),
                     None => emit(Pending::Join.failed("not connected")),
                 }
             }
@@ -399,12 +399,12 @@ async fn run(
                     Err(_) => (None, 0),
                 };
                 let chat = Pending::Chat { channel, text };
-                match cmd.map(|cmd| cmd.send_with_result(&mut con)) {
+                match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
                     // Shown once the server has taken it.
                     Some(Ok(handle)) => {
                         pending.insert(handle, (Instant::now(), chat));
                     }
-                    Some(Err(e)) => emit(chat.failed(&e.to_string())),
+                    Some(Err(e)) => emit(chat.failed(&e)),
                     None => emit(chat.failed("not connected")),
                 }
             }
