@@ -5,7 +5,7 @@ use duskhope_client_core::Client;
 use eframe::egui::{self, Frame, RichText, Stroke, Ui};
 use egui_phosphor::regular as icon;
 
-use crate::theme::{self, CARD, CARD_HOVER, DANGER, GREEN, MUTED, TEXT};
+use crate::theme::{self, CARD, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT};
 
 #[derive(Default)]
 pub struct KeyForm {
@@ -25,9 +25,13 @@ impl KeyForm {
     }
 }
 
-/// The header button and its popup.
-pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
-    let b = ui.button(theme::with_icon(icon::KEY, "Admin key", 13.0, TEXT)).on_hover_text("Enter a privilege key for this server");
+/// The header button and its popup. `narrow` leaves only the icon.
+pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
+    let b = if narrow {
+        theme::icon_button(ui, icon::KEY, "Admin key", SUBTLE)
+    } else {
+        ui.button(theme::with_icon(icon::KEY, "Admin key", 13.0, TEXT)).on_hover_text("Enter a privilege key for this server")
+    };
     let field = egui::Id::unique("privilege-key");
     if b.clicked() {
         form.answer = None;
