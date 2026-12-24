@@ -17,9 +17,9 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tsclientlib::{
     data, events::Event as TsEvent, messages::c2s, prelude::*, ChannelId as TsChannelId,
-    Connection, DisconnectOptions, Identity, MessageHandle, MessageTarget, ServerAddress, StreamItem, TsError,
+    Connection, DisconnectOptions, Identity, MessageHandle, MessageTarget, ServerAddress, StreamItem, TsError, Version,
 };
-use tsproto_packets::packets::{AudioData, CodecType, OutAudio};
+use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio, OutCommand, PacketType};
 
 use crate::{mixer::Mixer, ChannelNode, Event, Shared, UserInfo, Welcome};
 
@@ -141,8 +141,33 @@ impl Pending {
     }
 }
 
-/// Without this the server only tells us about people in our own channel.
-fn subscribe(con: &mut Connection) {
+/// The system we run on, and the version label for it. TeamSpeak signs the labels, so ours can't
+/// name DuskHope: they all say "3.?.?".
+const SYSTEM: (&str, Version) = if cfg!(target_os = "android") {
+    ("Android", Version::Android_3_X_X)
+} else if cfg!(target_os = "macos") {
+    ("macOS", Version::OS_X_3_X_X)
+} else if cfg!(windows) {
+    ("Windows", Version::Windows_3_X_X__1)
+} else {
+    ("Linux", Version::Linux_3_X_X)
+};
+
+/// What we really are, for `client_meta_data`: a free text every client may set. The VoiceTeam
+/// panel reads it (`clientSoftware` there), so keep the format.
+fn software() -> String {
+    format!("DuskHope/{} ({})", env!("CARGO_PKG_VERSION"), SYSTEM.0)
+}
+
+/// What the server has to hear on every new connection.
+fn introduce(con: &mut Connection) {
+    // The library knows this field but can't set it.
+    let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientupdate");
+    cmd.write_arg("client_meta_data", &software());
+    if let Err(e) = cmd.send(con) {
+        tracing::warn!("could not tell the server which app this is: {e}");
+    }
+    // Without this the server only tells us about people in our own channel.
     if let Ok(cmd) = con.get_state().map(|st| st.server.set_subscribed(true)) {
         if let Err(e) = cmd.send(con) {
             tracing::warn!("could not subscribe to all channels: {e}");
@@ -266,7 +291,7 @@ async fn run(
         Some(a) => a.into(),
         None => p.address.clone().into(),
     };
-    let mut opts = Connection::build(address).name(p.nickname.clone()).identity(identity);
+    let mut opts = Connection::build(address).name(p.nickname.clone()).identity(identity).version(SYSTEM.1);
     if !p.password.is_empty() {
         opts = opts.password(p.password.clone());
     }
@@ -297,7 +322,7 @@ async fn run(
             }
         }
     }
-    subscribe(&mut con);
+    introduce(&mut con);
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
@@ -446,7 +471,7 @@ async fn run(
                     if lost {
                         // A new connection: we have another id and no subscriptions.
                         lost = false;
-                        subscribe(&mut con);
+                        introduce(&mut con);
                         if let Ok(st) = con.get_state() {
                             me = st.own_client.0 as u32;
                             emit(Event::Reconnected);
@@ -521,7 +546,16 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{dj_name, srv_host};
+    use super::{dj_name, software, srv_host};
+
+    /// The panel's `clientSoftware` reads this format.
+    #[test]
+    fn names_the_app_and_its_system() {
+        let text = software();
+        let (version, system) = text.strip_prefix("DuskHope/").and_then(|t| t.strip_suffix(')')).and_then(|t| t.split_once(" (")).expect(&text);
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert!(["Android", "Linux", "macOS", "Windows"].contains(&system), "{system}");
+    }
 
     #[test]
     fn recognizes_the_dj_role() {
