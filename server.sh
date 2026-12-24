@@ -15,7 +15,8 @@ die() { echo "error: $*" >&2; exit 1; }
 commit() { git rev-parse "$1^{commit}"; }
 # The commit the running server was built from.
 deployed() { cat .deployed 2>/dev/null || commit HEAD; }
-newest_release() { git tag --list 'v*' --sort=-v:refname | head -1; }
+# Without the suffix setting, v1.0.0-rc1 would count as newer than v1.0.0.
+newest_release() { git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1; }
 
 # The first channel is where everyone lands.
 template() {
@@ -89,7 +90,8 @@ switch() {
 
 fetch() {
   git diff --quiet HEAD || die "there are local changes; commit or stash them first"
-  git fetch --quiet --tags --prune origin
+  # --force: the "latest" tag moves with every push to main, which git refuses otherwise.
+  git fetch --quiet --tags --force --prune origin
 }
 
 update() {
@@ -98,7 +100,8 @@ update() {
   # The newest release; main until there is one.
   target=$(newest_release)
   target=${target:-origin/main}
-  if [ "$(deployed)" = "$(commit "$target")" ]; then
+  # Also when what runs is newer: a server installed from main is ahead of the last release.
+  if git merge-base --is-ancestor "$(commit "$target")" "$(deployed)"; then
     echo "Already up to date ($target)."
     return
   fi

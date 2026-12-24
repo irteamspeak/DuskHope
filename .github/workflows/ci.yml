@@ -26,6 +26,9 @@ jobs:
       - name: Linux client deps
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The client's tests start the server binary. The server job runs the other tests.
+      - run: cargo build -p duskhope-server --locked
+      - run: cargo test -p duskhope-client-core -p duskhope-client-app --locked
 
   client:
     if: github.event_name != 'pull_request'

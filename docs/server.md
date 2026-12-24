@@ -13,9 +13,9 @@ one UDP socket per CPU core (`SO_REUSEPORT`).
 
 ## Updates
 
-`./server.sh update` installs the newest `v*` release (`main` until there is one), and
-`./server.sh rollback` goes back to the version before it. An update disconnects users, who then
-reconnect.
+`./server.sh update` installs the newest `v*` release (`main` until there is one), unless the server
+already runs something newer. `./server.sh rollback` goes back to the version before it. An update
+disconnects users, who then reconnect.
 
 With `./server.sh auto on`, cron checks every 15 minutes and installs a new `v*` release (never
 unreleased commits) once nobody has been connected for 10 minutes. A release that fails to start is
@@ -30,10 +30,15 @@ may join, set `DUSKHOPE_OPEN=true` (or pass `--open`). Ten wrong passwords from 
 for a minute. Clients save the password in the OS keychain (Keychain / Credential Manager / Secret
 Service), never in a plain file.
 
+## Connections
+
+Clients ping every 3 seconds; one that sends nothing for 30 seconds (`--idle-secs`) is disconnected. At
+most 256 connections, 32 from one address, may be open without having logged in.
+
 ## Shared files
 
 One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storage-mib`); further
-uploads are refused. Files stay on disk after a restart and still count, though they are no longer
+uploads are refused. The newest 1000 files are listed at login. Files stay on disk after a restart and still count, though they are no longer
 listed: delete them from the files directory (`/data/files` in Docker) and restart to free the space.
 
 ## TLS
@@ -43,6 +48,7 @@ inside it.
 
 * **Self-hosted default:** the server generates a self-signed certificate in `--tls-dir` (`/data/tls`
   in Docker) and logs its SHA-256 fingerprint. Clients pin it on first use and refuse the connection if
-  it ever changes (`known_hosts` in the client config dir).
+  it ever changes, also when the name then points to another IP address (`known_hosts` in the client
+  config dir).
 * **Real certificate:** pass `--tls-cert fullchain.pem --tls-key privkey.pem` (e.g. Let's Encrypt).
   Clients then verify it against public CAs, no pinning needed.
