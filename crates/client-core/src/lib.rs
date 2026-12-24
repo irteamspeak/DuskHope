@@ -6,6 +6,8 @@ mod sound;
 #[cfg(test)]
 mod key_e2e;
 #[cfg(test)]
+mod reconnect_e2e;
+#[cfg(test)]
 mod soundboard_e2e;
 mod tls;
 mod ts;
@@ -77,8 +79,11 @@ pub struct Transfer {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// Full channel/user state (TeamSpeak sends these instead of incremental events).
-    Snapshot { channels: Vec<ChannelNode>, users: Vec<UserInfo> },
+    /// Full channel/user state (TeamSpeak sends these instead of incremental events). `me` is our
+    /// own id, which changes when the connection is made again.
+    Snapshot { me: UserId, channels: Vec<ChannelNode>, users: Vec<UserInfo> },
+    /// The connection was lost and is back; a [`Event::Snapshot`] follows.
+    Reconnected,
     UserJoined(UserInfo),
     UserLeft(UserId),
     UserMoved { user: UserId, channel: ChannelId },
@@ -325,16 +330,15 @@ impl Client {
         password: &str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
-        let server = addr
+        let (host, port) = split_address(addr).context("bad server address")?;
+        let server = (host, port)
             .to_socket_addrs()
-            .or_else(|_| format!("{addr}:{}", duskhope_protocol::DEFAULT_PORT).to_socket_addrs())
             .context("bad server address")?
             .next()
             .context("server address did not resolve")?;
 
-        let host = addr.rsplit_once(':').map_or(addr, |(h, _)| h).trim_matches(['[', ']']).to_string();
-        let server_name = rustls::pki_types::ServerName::try_from(host.clone()).context("bad host name")?;
-        let (connector, trust) = tls::connector(&server.to_string(), tls::known_hosts_path())?;
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string()).context("bad host name")?;
+        let (connector, trust) = tls::connector(&pin_name(host, port), &server.to_string(), tls::known_hosts_path())?;
 
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<Event>();
@@ -551,7 +555,14 @@ impl Client {
         }
     }
 
-    /// Whether this server supports file sharing (DuskHope does, TeamSpeak is not wired up yet).
+    /// The longest message this server takes, in bytes.
+    pub fn max_chat_len(&self) -> usize {
+        match self.kind {
+            ServerKind::Dusk => duskhope_protocol::MAX_CHAT_LEN,
+            ServerKind::TeamSpeak => ts::MAX_CHAT_LEN,
+        }
+    }
+
     /// Redeem a TeamSpeak privilege key; the answer arrives as [`Event::PrivilegeKey`].
     /// Does nothing on DuskHope servers.
     pub fn use_privilege_key(&self, key: String) {
@@ -565,6 +576,7 @@ impl Client {
         self.shared.groups.lock().clone()
     }
 
+    /// Whether this server supports file sharing (DuskHope does, TeamSpeak is not wired up yet).
     pub fn supports_files(&self) -> bool {
         self.kind == ServerKind::Dusk
     }
@@ -674,6 +686,33 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Host and port of an address as people type it: a name, an IPv4 or an IPv6 address (with or
+/// without brackets), and maybe a port.
+fn split_address(addr: &str) -> Option<(&str, u16)> {
+    let default = duskhope_protocol::DEFAULT_PORT;
+    if addr.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some((addr, default));
+    }
+    if let Some((host, rest)) = addr.strip_prefix('[').and_then(|a| a.split_once(']')) {
+        let port = if rest.is_empty() { default } else { rest.strip_prefix(':')?.parse().ok()? };
+        return Some((host, port));
+    }
+    let (host, port) = match addr.split_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (addr, default),
+    };
+    (!host.is_empty()).then_some((host, port))
+}
+
+/// What a server's certificate is remembered under: the address as typed, not what it resolves to,
+/// or whoever controls the DNS could pass off another server as a new one.
+fn pin_name(host: &str, port: u16) -> String {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, port).to_string(),
+        Err(_) => format!("{}:{port}", host.trim_end_matches('.').to_lowercase()),
     }
 }
 
@@ -914,6 +953,25 @@ pub fn config_dir() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_as_people_type_them() {
+        let pin = |a: &str| split_address(a).map(|(h, p)| pin_name(h, p));
+        for (typed, want) in [
+            ("Voice.Example.com", "voice.example.com:7878"),
+            ("voice.example.com.:99", "voice.example.com:99"),
+            ("10.0.0.1", "10.0.0.1:7878"),
+            ("10.0.0.1:99", "10.0.0.1:99"),
+            ("::1", "[::1]:7878"),
+            ("[::1]", "[::1]:7878"),
+            ("[::1]:99", "[::1]:99"),
+        ] {
+            assert_eq!(pin(typed).as_deref(), Some(want), "{typed}");
+        }
+        for bad in ["", ":99", "host:", "host:port", "host:1:2", "[::1]99"] {
+            assert_eq!(pin(bad), None, "{bad}");
+        }
+    }
 
     /// Run the encoder for `run`, returning (voice packets sent, talk spurts ended, keep-alives).
     fn encode(shared: &Arc<Shared>, frames: Receiver<Vec<f32>>, run: Duration) -> (usize, usize, usize) {

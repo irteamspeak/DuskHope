@@ -461,7 +461,13 @@ fn composer(ui: &mut Ui, s: &mut Session) {
     let mut send = false;
     let mut attach = false;
     let frame = Frame::new().fill(BG).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 14 });
+    let max = s.client.max_chat_len();
     egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+        if s.input.len() > max {
+            let over = (s.input.len() * 100).div_ceil(max) - 100;
+            theme::notice(ui, icon::WARNING, &format!("This message is {over}% too long. Shorten it, or send it in parts."), DANGER);
+            ui.add_space(6.0);
+        }
         Frame::new().fill(CARD).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -477,7 +483,7 @@ fn composer(ui: &mut Ui, s: &mut Session) {
                     .frame(Frame::NONE);
                 let r = ui.add(edit);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ready = !s.input.trim().is_empty();
+                let ready = !s.input.trim().is_empty() && s.input.len() <= max;
                 let clicked = theme::icon_button(ui, icon::PAPER_PLANE_RIGHT, "Send", if ready { ACCENT } else { MUTED }).clicked();
                 send = ready && (clicked || enter);
                 if clicked || enter {
