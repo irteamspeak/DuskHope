@@ -44,6 +44,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
             theme::paint_logo(ui, r);
             ui.label(RichText::new("DuskHope").font(theme::semibold(18.0)));
+            ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
         });
         ui.add_space(12.0);
         ui.label(RichText::new("Saved connections").size(12.0).color(MUTED));

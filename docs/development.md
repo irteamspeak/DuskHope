@@ -29,7 +29,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Releasing
 
-A push to `main` refreshes the "Latest build" pre-release. For a version:
+A push to `main` refreshes the "Latest build" pre-release, built with lighter optimization than versions to
+save time. For a version, which the connect screen shows:
 
 1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
 2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
