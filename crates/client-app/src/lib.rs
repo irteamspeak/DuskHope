@@ -74,6 +74,7 @@ impl App {
             session: None,
             panels: session_ui::Panels {
                 dock: None,
+                chat: false,
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
             },
@@ -193,9 +194,33 @@ impl eframe::App for App {
     /// Runs before every frame, and on its own while the window is hidden.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_background();
+        #[cfg(target_os = "android")]
+        android::keep_awake(self.session.is_some());
+    }
+
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        android::input(ctx, raw_input);
+    }
+
+    #[cfg(target_os = "android")]
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        android::output(ctx, output);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Android's back button. The session first closes what is open.
+        #[cfg(target_os = "android")]
+        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !(self.session.is_some() && self.panels.back()) {
+            android::to_background();
+        }
+        // The window reaches under the status bar and the keyboard; the app stays between them.
+        #[cfg(target_os = "android")]
+        let ui = &mut {
+            let color = if self.session.is_some() { theme::PANEL } else { theme::BG };
+            ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, color);
+            ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()))
+        };
         match &mut self.session {
             Some(s) => {
                 if session_ui::show(ui, s, &mut self.panels) {
@@ -229,6 +254,8 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
         opts,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
+            #[cfg(target_os = "android")]
+            android::attach(&cc.egui_ctx);
             Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
     )

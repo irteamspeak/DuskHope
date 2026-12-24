@@ -26,7 +26,7 @@ const GROUP_MS: u64 = 5 * 60 * 1000;
 /// Narrower than this, an open dock takes the place of the chat.
 const DOCK_BESIDE_CHAT: f32 = 700.0;
 /// Below this the window can't hold the channel list and a docked panel.
-const NARROW: f32 = 600.0;
+pub const NARROW: f32 = 600.0;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Dock {
@@ -37,8 +37,18 @@ pub enum Dock {
 /// Panels that outlive a connection.
 pub struct Panels {
     pub dock: Option<Dock>,
+    /// On a narrow screen: show the chat, not the channels.
+    pub chat: bool,
     pub sounds: Sounds,
     pub music: Music,
+}
+
+impl Panels {
+    /// Go back one step on a narrow screen. False when already at the channels.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn back(&mut self) -> bool {
+        self.dock.take().is_some() || std::mem::take(&mut self.chat)
+    }
 }
 
 /// Title row of a docked panel. `buttons` go on the right, starting from the edge.
@@ -92,13 +102,34 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
     }
 
     let mut leave = false;
-    egui::Panel::left("side").exact_size(264.0).resizable(false).frame(Frame::new().fill(PANEL)).show(ui, |ui| {
+    let mut to_chat = false;
+    let narrow = ui.available_width() < NARROW;
+    let side = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         leave = server_header(ui, s);
         let foot = Frame::new().inner_margin(Margin::same(8));
         egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| voice_card(ui, s));
-        channel_tree(ui, s);
-    });
+        if narrow {
+            let foot = Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 });
+            egui::Panel::bottom("to-chat").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
+                let text = theme::with_icon(icon::CHATS_CIRCLE, "Chat and sounds", 14.0, TEXT);
+                to_chat = ui.add_sized([ui.available_width(), 42.0], egui::Button::new(text)).clicked();
+            });
+        }
+        to_chat |= channel_tree(ui, s) && narrow;
+    };
+    let frame = Frame::new().fill(PANEL);
+    // A narrow screen has room for the channels or the chat, not both.
+    if !narrow {
+        egui::Panel::left("side").exact_size(264.0).resizable(false).frame(frame).show(ui, side);
+    } else if !panels.chat {
+        egui::CentralPanel::default().frame(frame).show(ui, side);
+        if to_chat {
+            panels.chat = true;
+            ctx.request_repaint();
+        }
+        return leave;
+    }
 
     let my_ch = s.my_channel();
     if let Some(d) = open {
@@ -109,7 +140,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
         }
         egui::Panel::right("dock").exact_size(340.0).resizable(false).frame(frame).show(ui, |ui| dock(ui, s, panels, d));
     }
-    channel_header(ui, s, my_ch, &mut panels.dock);
+    channel_header(ui, s, my_ch, panels, narrow);
     composer(ui, s);
     if !s.transfers.is_empty() {
         let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
@@ -158,7 +189,8 @@ fn server_header(ui: &mut Ui, s: &Session) -> bool {
     theme::icon_button(&mut child, icon::SIGN_OUT, "Disconnect", MUTED).clicked()
 }
 
-fn channel_tree(ui: &mut Ui, s: &Session) {
+/// Returns true when the channel we are in was clicked.
+fn channel_tree(ui: &mut Ui, s: &Session) -> bool {
     let speaking = s.client.speaking();
     let transmitting = s.client.transmitting();
     let my_ch = s.my_channel();
@@ -169,6 +201,7 @@ fn channel_tree(ui: &mut Ui, s: &Session) {
     let talks = |id: UserId| if id == s.me { transmitting } else { speaking.contains(&id) };
 
     let mut join = None;
+    let mut open = false;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let clip = ui.clip_rect();
         let w = ui.available_width();
@@ -221,7 +254,9 @@ fn channel_tree(ui: &mut Ui, s: &Session) {
                         }
                         let font = if here { theme::semibold(14.0) } else { theme::regular(14.0) };
                         theme::paint_line(ui, Pos2::new(x + 24.0, y), &ch.name, font, if strong { TEXT } else { SUBTLE }, right - x - 32.0);
-                        if !here && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if here {
+                            open |= resp.clicked();
+                        } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             join = Some(ch.id);
                         }
                     }
@@ -245,6 +280,7 @@ fn channel_tree(ui: &mut Ui, s: &Session) {
     if let Some(c) = join {
         s.client.join_channel(c);
     }
+    open
 }
 
 /// Who we are, and the controls for our own voice.
@@ -269,7 +305,7 @@ fn voice_card(ui: &mut Ui, s: &Session) {
         }
         let on = c.transmitting();
         ui.painter().rect_filled(r, CornerRadius::same(9), if on { GREEN.gamma_multiply(0.25) } else if resp.hovered() { CARD_HOVER } else { CARD });
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, "Hold to talk, or hold the ` key", theme::regular(12.5), if on { GREEN } else { SUBTLE });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, if cfg!(target_os = "android") { "Hold to talk" } else { "Hold to talk, or hold the ` key" }, theme::regular(12.5), if on { GREEN } else { SUBTLE });
         ui.add_space(6.0);
     }
     Frame::new().fill(BG).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
@@ -369,7 +405,7 @@ fn level_meter(ui: &mut Ui, s: &Session, threshold: bool) {
 
 // ───────────────────────── chat side ─────────────────────────
 
-fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, dock: &mut Option<Dock>) {
+fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut Panels, narrow: bool) {
     let mut download = None;
     egui::Panel::top("channel").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| {
         let r = ui.max_rect();
@@ -377,8 +413,13 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, dock: &mut Opt
         ui.horizontal_centered(|ui| {
             let name = s.channels.iter().find(|c| c.id == my_ch).map_or("", |c| c.name.as_str());
             let people = s.users.values().filter(|u| u.channel == my_ch).count();
-            ui.label(RichText::new(icon::SPEAKER_SIMPLE_HIGH).font(theme::icons(19.0)).color(MUTED));
-            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - 300.0);
+            if !narrow {
+                ui.label(RichText::new(icon::SPEAKER_SIMPLE_HIGH).font(theme::icons(19.0)).color(MUTED));
+            } else if theme::icon_button(ui, icon::ARROW_LEFT, "Channels", TEXT).clicked() {
+                panels.chat = false;
+            }
+            let dock = &mut panels.dock;
+            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - if narrow { 220.0 } else { 300.0 });
             ui.label(title);
             ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text("People in this channel");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -392,7 +433,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, dock: &mut Opt
                 toggle(ui, icon::CONFETTI, "Soundboard", Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, "Music bot", Dock::Music);
-                    crate::key::button(ui, &s.client, &mut s.key);
+                    crate::key::button(ui, &s.client, &mut s.key, narrow);
                 }
                 let files: Vec<&FileInfo> = s.files.iter().filter(|f| f.channel == my_ch).collect();
                 if files.is_empty() {
