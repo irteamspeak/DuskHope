@@ -90,7 +90,7 @@ switch() {
 
 fetch() {
   git diff --quiet HEAD || die "there are local changes; commit or stash them first"
-  # --force: the "latest" tag moves with every push to main, which git refuses otherwise.
+  # --force: git refuses a tag that was moved otherwise.
   git fetch --quiet --tags --force --prune origin
 }
 

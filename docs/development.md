@@ -44,11 +44,13 @@ sharing files.
 
 ## Releasing
 
-A push to `main` refreshes the "Latest build" pre-release, built with lighter optimization than versions to
-save time. For a version, which the connect screen shows:
+CI runs only for versions, so run the [checks](#checks) before merging. To build every platform without
+publishing, start it by hand: Actions → ci → Run workflow. For a version, which the connect screen shows:
 
 1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
 2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
+   If GitHub has no Mac free, the macOS app is added later: CI tries again for about an hour, and after that
+   "Re-run failed jobs" does it.
 
 For Android updates to install over an older version, add the repository secrets
 `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`) and `ANDROID_KEYSTORE_PASSWORD` before the first
