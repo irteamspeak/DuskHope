@@ -1,6 +1,10 @@
 //! Notifications of the operating system, for when the user is not looking at the app.
 
-use crate::{session::News, store::Settings};
+use crate::{
+    i18n::{tr, trf},
+    session::News,
+    store::Settings,
+};
 
 /// Longer messages are cut: this is a hint, the chat has the rest.
 const MAX_TEXT: usize = 200;
@@ -18,6 +22,12 @@ pub enum Kind {
     Message = 1,
     Join = 2,
     Connection = 3,
+    Poke = 4,
+}
+
+impl Kind {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub const COUNT: i32 = 4;
 }
 
 /// What to show for the news of one moment: at most one note of each kind.
@@ -27,17 +37,22 @@ pub fn notes(news: &[News], server: &str, settings: &Settings) -> Vec<Note> {
     if let Some((from, text)) = messages.last().filter(|_| settings.notify_messages) {
         let title = match messages.len() {
             1 => from.to_string(),
-            n => format!("{from} (+{} more)", n - 1),
+            n => trf("{} (+{} more)", &[from, &(n - 1).to_string()]),
         };
         out.push(Note { kind: Kind::Message, title, text: short(text) });
     }
+    if let Some((from, text)) = news.iter().rev().find_map(|n| if let News::Poked { from, text } = n { Some((from, text)) } else { None }) {
+        if settings.notify_messages {
+            out.push(Note { kind: Kind::Poke, title: trf("{} poked you", &[from]), text: short(text) });
+        }
+    }
     let joined: Vec<&str> = news.iter().filter_map(|n| if let News::Joined { name } = n { Some(name.as_str()) } else { None }).collect();
     if !joined.is_empty() && settings.notify_joins {
-        out.push(Note { kind: Kind::Join, title: server.to_string(), text: short(&format!("{} joined your channel", joined.join(", "))) });
+        out.push(Note { kind: Kind::Join, title: server.to_string(), text: short(&trf("{} joined your channel", &[&joined.join(", ")])) });
     }
     // Not a matter of taste: without it, a lost call looks like a quiet one.
     if news.contains(&News::Disconnected) {
-        out.push(Note { kind: Kind::Connection, title: format!("Disconnected from {server}"), text: "Open DuskHope to connect again.".into() });
+        out.push(Note { kind: Kind::Connection, title: trf("Disconnected from {}", &[server]), text: tr("Open DuskHope to connect again.").into() });
     }
     out
 }
@@ -54,6 +69,8 @@ fn short(text: &str) -> String {
 pub use crate::android::notify as show;
 #[cfg(not(target_os = "android"))]
 pub use desktop::show;
+#[cfg(target_os = "linux")]
+pub use desktop::icon;
 
 #[cfg(not(target_os = "android"))]
 mod desktop {
@@ -85,7 +102,7 @@ mod desktop {
 
     /// The app is a single file, so its icon has to be put somewhere for the system to find.
     #[cfg(not(target_os = "macos"))]
-    fn icon() -> Option<String> {
+    pub fn icon() -> Option<String> {
         let path = duskhope_client_core::config_dir().join("icon.png");
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, include_bytes!("../assets/icon.png")).ok()?;
@@ -188,13 +205,15 @@ mod tests {
         );
         assert_eq!(notes(&[message("Sara", "hi")], "s", &Settings::default())[0].title, "Sara");
         assert!(notes(&[], "s", &Settings::default()).is_empty());
+        let poke = &notes(&[News::Poked { from: "Ali".into(), text: "".into() }], "s", &Settings::default())[0];
+        assert_eq!((poke.kind, poke.title.as_str()), (Kind::Poke, "Ali poked you"));
     }
 
     #[test]
     fn only_what_is_wanted() {
         let news = [message("Sara", "hi"), News::Joined { name: "Ali".into() }, News::Disconnected];
         let kinds = |messages, joins| -> Vec<Kind> {
-            let s = Settings { notify_messages: messages, notify_joins: joins };
+            let s = Settings { notify_messages: messages, notify_joins: joins, ..Default::default() };
             notes(&news, "s", &s).iter().map(|n| n.kind).collect()
         };
         assert_eq!(kinds(false, true), [Kind::Join, Kind::Connection]);

@@ -1,10 +1,23 @@
 mod bidi;
+mod chat_ui;
+#[cfg(not(target_os = "android"))]
+mod desktop;
+mod devices;
+mod emoji;
+mod files;
 mod hotkeys;
+mod i18n;
+#[cfg(not(target_os = "android"))]
+mod instance;
+mod invite;
 mod key;
 mod library;
 mod login;
+mod message;
+mod mirror;
 mod music;
 mod notify;
+mod pictures;
 mod session;
 mod session_ui;
 mod site;
@@ -12,6 +25,9 @@ mod site_sounds;
 mod sounds;
 mod store;
 mod theme;
+#[cfg(not(target_os = "android"))]
+mod tray;
+mod update;
 
 use std::{
     collections::HashMap,
@@ -20,12 +36,18 @@ use std::{
         Arc, Mutex,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use duskhope_client_core::{find_server, Client};
 use eframe::egui;
+use invite::Invite;
 use session::Session;
 use store::{Kind, KeyMsg, Profile};
+
+/// How often to try to get back to the last server when the app opens. The network may need a moment.
+const RETRIES: u32 = 6;
+const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Form {
@@ -34,16 +56,26 @@ struct Form {
     nickname: String,
     password: String,
     save: bool,
+    /// Where the address came from, if from a link.
+    invite: Option<Invite>,
 }
 
 impl Default for Form {
     fn default() -> Self {
         let empty = String::new;
-        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), save: true }
+        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), save: true, invite: None }
     }
 }
 
+/// On the way back to the last server.
+struct Return {
+    id: String,
+    tries: u32,
+    next: Instant,
+}
+
 struct App {
+    ctx: egui::Context,
     profiles: Vec<Profile>,
     passwords: HashMap<String, String>,
     selected: Option<usize>,
@@ -54,21 +86,33 @@ struct App {
     notice: Option<String>,
     /// The connection being made, and the form it was started with: the one on screen can change.
     pending: Option<(Form, Receiver<Result<Client, String>>)>,
+    /// Until the user does something else.
+    returning: Option<Return>,
+    /// A link that was opened, until we can follow it.
+    invite: Option<Invite>,
     keys: store::Keychain,
+    /// The saved passwords are here, as far as we can get them.
+    keys_ready: bool,
     key_rx: Receiver<KeyMsg>,
     session: Option<Session>,
     panels: session_ui::Panels,
     /// The user is looking at the app, so there is nothing to notify them of.
     watched: bool,
+    newer: update::Newer,
 }
 
 impl App {
     fn new(ctx: &egui::Context) -> Self {
+        let settings = store::Settings::load();
+        settings.language.unwrap_or_else(i18n::Lang::of_system).set();
         let profiles = store::load();
         let (key_tx, key_rx) = channel();
         let keys = store::Keychain::new(key_tx, ctx.clone());
         keys.load(profiles.iter().map(Profile::id).chain([music::KEY.to_string()]).collect());
+        pictures::clean();
+        let returning = settings.last.clone().filter(|_| settings.reconnect).map(|id| Return { id, tries: 0, next: Instant::now() });
         let mut app = Self {
+            ctx: ctx.clone(),
             profiles,
             passwords: HashMap::new(),
             selected: None,
@@ -77,7 +121,10 @@ impl App {
             error: None,
             notice: None,
             pending: None,
+            returning,
+            invite: None,
             keys,
+            keys_ready: false,
             key_rx,
             session: None,
             panels: session_ui::Panels {
@@ -85,9 +132,11 @@ impl App {
                 chat: false,
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
-                settings: store::Settings::load(),
+                settings,
+                devices: Default::default(),
             },
             watched: true,
+            newer: update::check(ctx.clone()),
         };
         if !app.profiles.is_empty() {
             app.select(0);
@@ -103,6 +152,7 @@ impl App {
             address: p.address,
             nickname: p.nickname,
             save: true,
+            invite: None,
         };
         self.selected = Some(i);
         self.show_missing = false;
@@ -125,13 +175,89 @@ impl App {
         self.selected = None;
     }
 
-    fn start_connect(&mut self, ctx: &egui::Context) {
+    /// Follow a link. Only to a server the user knows: a web page must not open the microphone to strangers.
+    fn follow(&mut self, invite: Invite) {
+        self.returning = None;
+        if let Some(i) = self.profiles.iter().position(|p| invite.leads_to(&p.address)) {
+            self.select(i);
+            self.form.invite = Some(Invite { address: self.form.address.clone(), ..invite });
+            self.start_connect();
+        } else {
+            self.fill_in(invite);
+        }
+    }
+
+    /// Put an invite into the form, for the user to look at.
+    fn fill_in(&mut self, invite: Invite) {
+        self.new_connection();
+        self.form.address = invite.address.clone();
+        self.form.name = invite.name.clone();
+        self.form.password = invite.password.clone();
+        self.form.invite = Some(invite);
+    }
+
+    /// Take care of a link once nothing is in its way. While we are on another server, `ui` asks.
+    fn check_invite(&mut self) {
+        self.invite = invite::take().or_else(|| self.invite.take());
+        let Some(invite) = &self.invite else { return };
+        if let Some(s) = &mut self.session {
+            if invite.leads_to(&s.address) {
+                if let Some(channel) = invite.channel.filter(|c| *c != s.my_channel()) {
+                    s.join(channel);
+                }
+                self.invite = None;
+            }
+        } else if self.pending.is_none() && self.keys_ready {
+            if let Some(invite) = self.invite.take() {
+                self.follow(invite);
+            }
+        }
+    }
+
+    /// Get back to the last server, if it is time for that.
+    fn check_return(&mut self) {
+        let Some(r) = &mut self.returning else { return };
+        if self.pending.is_some() || !self.keys_ready {
+            return;
+        }
+        let wait = r.next.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            return self.ctx.request_repaint_after(wait);
+        }
+        r.tries += 1;
+        r.next = Instant::now() + RETRY_AFTER;
+        let id = r.id.clone();
+        match self.profiles.iter().position(|p| p.id() == id) {
+            Some(i) => {
+                self.select(i);
+                self.start_connect();
+            }
+            None => self.returning = None,
+        }
+    }
+
+    /// The user leaves, and won't want to be brought back.
+    fn leave(&mut self) {
+        self.session = None;
+        self.panels.sounds.detach();
+        self.remember(None);
+        self.ctx.request_repaint();
+    }
+
+    fn remember(&mut self, last: Option<String>) {
+        if self.panels.settings.last != last {
+            self.panels.settings.last = last;
+            self.panels.settings.save();
+        }
+    }
+
+    fn start_connect(&mut self) {
         let f = self.form.clone();
         let form = f.clone();
         // A saved connection knows what it is, as long as it is the same address.
         let saved = self.selected.map(|i| &self.profiles[i]).filter(|p| p.address.trim() == f.address.trim()).map(|p| p.kind);
         let (tx, rx) = channel();
-        let (c1, c2) = (ctx.clone(), ctx.clone());
+        let (c1, c2) = (self.ctx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let wake = move || wake_app(&c1);
             let (address, nickname) = (f.address.trim(), f.nickname.trim());
@@ -149,8 +275,10 @@ impl App {
     }
 
     fn finish_connect(&mut self, f: Form, client: Client) {
-        self.form = f.clone();
+        self.form = Form { invite: None, ..f.clone() };
         self.selected = None;
+        self.returning = None;
+        let mut last = None;
         if f.save {
             let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
             let id = p.id();
@@ -161,12 +289,22 @@ impl App {
             self.selected = self.profiles.iter().position(|q| q.id() == id);
             store::save(&self.profiles);
             self.keys.set(id.clone(), f.password.clone());
+            last = Some(id.clone());
             self.passwords.insert(id, f.password);
         }
+        self.remember(last);
         self.panels.sounds.attach(&client);
+        files::forget();
         self.panels.music.reset();
         let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };
-        self.session = Some(Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string()));
+        client.set_audio(self.panels.settings.audio.clone());
+        let volumes = self.panels.settings.volumes.get(f.address.trim()).cloned().unwrap_or_default();
+        let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes);
+        // The address may have been changed after the link was opened.
+        if let Some(channel) = f.invite.filter(|i| i.leads_to(&f.address)).and_then(|i| i.channel).filter(|c| *c != session.my_channel()) {
+            session.join(channel);
+        }
+        self.session = Some(session);
     }
 
     fn drain_background(&mut self) {
@@ -184,6 +322,7 @@ impl App {
                     }
                     self.passwords.insert(id, pw);
                 }
+                KeyMsg::Ready => self.keys_ready = true,
                 KeyMsg::Failed(e) => self.notice = Some(e),
             }
         }
@@ -191,9 +330,16 @@ impl App {
             let form = self.pending.take().map(|(form, _)| form).unwrap_or_default();
             match r {
                 Ok(c) => self.finish_connect(form, c),
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    if !login::may_pass(&e) || self.returning.as_ref().is_some_and(|r| r.tries >= RETRIES) {
+                        self.returning = None;
+                    }
+                    self.error = Some(e);
+                }
             }
         }
+        self.check_invite();
+        self.check_return();
         if let Some(s) = &mut self.session {
             s.pump();
             let news = std::mem::take(&mut s.news);
@@ -201,7 +347,7 @@ impl App {
                 notify::notes(&news, &s.title, &self.panels.settings).into_iter().for_each(notify::show);
             }
             if let Some(reason) = s.disconnected.take() {
-                self.error = Some(format!("Disconnected: {reason}"));
+                self.error = Some(i18n::trf("Disconnected: {}", &[&i18n::problem(&reason)]));
                 self.session = None;
                 self.panels.sounds.detach();
             }
@@ -220,28 +366,114 @@ fn wake_app(ctx: &egui::Context) {
 
 /// The app as the window sees it. Shared, because on Android another thread goes on while there is no
 /// window.
-struct Window(Arc<Mutex<App>>);
+struct Window {
+    app: Arc<Mutex<App>>,
+    #[cfg(not(target_os = "android"))]
+    background: Background,
+}
+
+/// Going on without a window.
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct Background {
+    tray: Option<tray::Tray>,
+    hidden: bool,
+    /// The computer started the app: get out of the way after this many more frames.
+    hide_in: Option<u8>,
+    quitting: bool,
+}
+
+#[cfg(not(target_os = "android"))]
+impl Background {
+    /// Wayland can't hide a window, only minimize it.
+    fn can_hide() -> bool {
+        !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty())
+    }
+
+    fn hide(&mut self, ctx: &egui::Context) {
+        if Self::can_hide() && self.tray.as_ref().is_some_and(tray::Tray::there) {
+            self.hidden = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn show(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        for c in [egui::ViewportCommand::Visible(true), egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
+            ctx.send_viewport_cmd(c);
+        }
+    }
+
+    fn check(&mut self, ctx: &egui::Context, app: &mut App) {
+        let muted = app.session.as_ref().map(|s| s.client.muted());
+        if app.panels.settings.tray {
+            let tip = app.session.as_ref().map_or_else(|| "DuskHope".to_string(), |s| format!("DuskHope · {}", s.title));
+            let look = tray::Look::new(tip, muted);
+            self.tray.get_or_insert_with(|| tray::Tray::new(ctx, look.clone())).show(look);
+        } else {
+            self.tray = None;
+        }
+        for click in tray::clicks() {
+            match click {
+                tray::Click::Open => self.show(ctx),
+                tray::Click::Mute => {
+                    if let (Some(s), Some(muted)) = (&app.session, muted) {
+                        s.client.set_muted(!muted);
+                        ctx.request_repaint();
+                    }
+                }
+                tray::Click::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if let Some(frames) = self.hide_in {
+            self.hide_in = frames.checked_sub(1);
+            if self.hide_in.is_none() {
+                self.hide(ctx);
+            }
+            ctx.request_repaint();
+        }
+        // Without its icon the window could not be found again.
+        let lost = self.hidden && !self.tray.as_ref().is_some_and(tray::Tray::there);
+        if instance::wanted() || lost {
+            self.hide_in = None;
+            self.show(ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.tray.as_ref().is_some_and(tray::Tray::there) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide(ctx);
+        }
+    }
+}
 
 impl eframe::App for Window {
     /// Runs before every frame, and on its own while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut app = self.0.lock().unwrap();
-        app.watched = if cfg!(target_os = "android") { true } else { ctx.input(|i| i.focused) };
+        let mut app = self.app.lock().unwrap();
+        app.watched = cfg!(target_os = "android") || ctx.input(|i| i.focused);
         app.drain_background();
+        #[cfg(not(target_os = "android"))]
+        self.background.check(ctx, &mut app);
     }
 
-    #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
         android::input(ctx, raw_input);
+        mirror::before(ctx, raw_input);
     }
 
-    #[cfg(target_os = "android")]
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        mirror::after(ctx, output);
+        #[cfg(target_os = "android")]
         android::output(ctx, output);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.0.lock().unwrap().ui(ui);
+        self.app.lock().unwrap().ui(ui);
     }
 }
 
@@ -249,7 +481,7 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         // Android's back button. The session first closes what is open.
         #[cfg(target_os = "android")]
-        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !(self.session.is_some() && self.panels.back()) {
+        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !self.session.as_mut().is_some_and(|s| self.panels.back(s)) {
             android::to_background();
         }
         // The window reaches under the status bar and the keyboard; the app stays between them.
@@ -261,10 +493,12 @@ impl App {
         };
         match &mut self.session {
             Some(s) => {
-                if session_ui::show(ui, s, &mut self.panels) {
-                    self.session = None;
-                    self.panels.sounds.detach();
-                    ui.ctx().request_repaint();
+                let to = self.invite.as_ref().map(|i| if i.name.is_empty() { i.address.clone() } else { i.name.clone() });
+                let answer = to.and_then(|to| session_ui::ask_to_switch(ui.ctx(), &s.title, &to));
+                if session_ui::show(ui, s, &mut self.panels) || answer == Some(true) {
+                    self.leave();
+                } else if answer == Some(false) {
+                    self.invite = None;
                 }
             }
             None => self.login_ui(ui),
@@ -285,6 +519,16 @@ fn human(b: u64) -> String {
 /// Start the UI. Desktop `main` and Android `android_main` both come through here.
 pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
     tracing_subscriber::fmt::init();
+    #[cfg(not(target_os = "android"))]
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_os = "android"))]
+    {
+        let link = arguments.iter().find(|a| a.contains("://"));
+        if instance::hand_over(link.map_or("", |l| l)) {
+            return Ok(());
+        }
+        link.into_iter().for_each(|l| invite::opened(l));
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     opts.viewport = opts.viewport.with_inner_size([1080.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_icon(icon);
     eframe::run_native(
@@ -302,7 +546,16 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
                     app.drain_background();
                 });
             }
-            Ok(Box::new(Window(app)))
+            #[cfg(not(target_os = "android"))]
+            {
+                desktop::register();
+                instance::listen(cc.egui_ctx.clone());
+            }
+            Ok(Box::new(Window {
+                app,
+                #[cfg(not(target_os = "android"))]
+                background: Background { hide_in: arguments.iter().any(|a| a == desktop::HIDDEN).then_some(2), ..Default::default() },
+            }))
         }),
     )
 }
@@ -313,32 +566,3 @@ pub fn desktop_options() -> eframe::NativeOptions {
 
 #[cfg(target_os = "android")]
 mod android;
-
-/// File pickers do not exist on Android yet (no `rfd` backend there), so the soundboard there has
-/// only the VoiceTeam sounds.
-pub(crate) const CAN_PICK_FILES: bool = cfg!(not(target_os = "android"));
-
-#[cfg(not(target_os = "android"))]
-pub(crate) fn pick_sounds() -> Option<Vec<std::path::PathBuf>> {
-    rfd::FileDialog::new().add_filter("Audio", &duskhope_client_core::SOUND_EXTENSIONS).pick_files()
-}
-#[cfg(target_os = "android")]
-pub(crate) fn pick_sounds() -> Option<Vec<std::path::PathBuf>> {
-    None
-}
-#[cfg(not(target_os = "android"))]
-pub(crate) fn pick_file() -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().pick_file()
-}
-#[cfg(target_os = "android")]
-pub(crate) fn pick_file() -> Option<std::path::PathBuf> {
-    None
-}
-#[cfg(not(target_os = "android"))]
-pub(crate) fn save_file(name: &str) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().set_file_name(name).save_file()
-}
-#[cfg(target_os = "android")]
-pub(crate) fn save_file(_name: &str) -> Option<std::path::PathBuf> {
-    None
-}

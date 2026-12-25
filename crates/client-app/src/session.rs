@@ -2,11 +2,20 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use crossbeam_channel::Receiver;
-use duskhope_client_core::{ChannelId, ChannelNode, Client, Cue, Event, FileInfo, Transfer, UserId, UserInfo};
+use crate::i18n::{problem, tr, trf};
+use crate::{
+    files,
+    invite::Invite,
+    message::{self, Quote},
+    pictures::{is_picture, Pictures, Source},
+    store::Volumes,
+};
+use duskhope_client_core::{ChannelId, ChannelNode, Client, Cue, Event, FileInfo, OldLine, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -17,6 +26,12 @@ pub struct ChatLine {
     pub text: String,
     pub ts_ms: u64,
     pub system: bool,
+    /// What it is a reply to.
+    pub quote: Option<Quote>,
+    /// In the text.
+    pub link: Option<String>,
+    /// The message is this file.
+    pub file: Option<FileInfo>,
     /// Drawn height, known once the line has been on screen.
     pub height: Option<f32>,
 }
@@ -27,7 +42,60 @@ pub enum News {
     Message { from: String, text: String },
     /// Came into our channel.
     Joined { name: String },
+    Poked { from: String, text: String },
     Disconnected,
+}
+
+/// Private messages with one person.
+pub struct Talk {
+    /// `None` once they left: the server may give their id to somebody else.
+    pub user: Option<UserId>,
+    pub name: String,
+    pub lines: Vec<ChatLine>,
+    pub unread: usize,
+    pub input: String,
+}
+
+/// A file on its way.
+pub struct Moving {
+    progress: Receiver<Transfer>,
+    pub now: Transfer,
+    /// What to do once it is over, and whether it went well.
+    after: Option<Box<dyn FnOnce(bool) + Send>>,
+}
+
+/// Something to type before going on.
+pub struct Ask {
+    pub what: Question,
+    pub input: String,
+    /// Put the cursor in the box.
+    pub focus: bool,
+}
+
+pub enum Question {
+    ChannelPassword { channel: ChannelId, wrong: bool },
+    Poke { user: UserId },
+}
+
+impl ChatLine {
+    /// Without an id yet.
+    fn new(from: String, text: &str, ts_ms: u64, system: bool) -> Self {
+        let text = if system { text.to_string() } else { message::plain(text) };
+        let (quote, body) = if system { (None, text.as_str()) } else { message::split(&text) };
+        let link = message::link(body).filter(|_| !system).map(str::to_string);
+        Self { id: 0, from, text: body.to_string(), ts_ms, system, quote, link, file: None, height: None }
+    }
+
+    /// Pictures are messages. Other files are only mentioned; the list above the chat has them.
+    fn of_file(from: String, file: FileInfo, ts_ms: u64) -> Self {
+        let mut line = if is_picture(&file.name) {
+            Self::new(from, "", ts_ms, false)
+        } else {
+            Self::new(String::new(), &trf("{} shared “{}”", &[&from, &file.name]), ts_ms, true)
+        };
+        line.file = Some(file);
+        line
+    }
 }
 
 pub struct Session {
@@ -40,11 +108,33 @@ pub struct Session {
     pub users: HashMap<UserId, UserInfo>,
     pub chat: HashMap<ChannelId, Vec<ChatLine>>,
     pub files: Vec<FileInfo>,
-    pub transfers: Vec<(Receiver<Transfer>, Transfer)>,
+    pub transfers: Vec<Moving>,
     pub rtt_ms: Option<f32>,
     pub input: String,
     pub key: crate::key::KeyForm,
     pub disconnected: Option<String>,
+    pub talks: Vec<Talk>,
+    /// The talk that is open, instead of the channel's chat.
+    pub talk: Option<usize>,
+    /// Put the cursor in the box for messages.
+    pub focus_composer: bool,
+    pub ask: Option<Ask>,
+    /// The next message answers this one.
+    pub reply: Option<Quote>,
+    pub pictures: Pictures,
+    /// Shown large.
+    pub viewing: Option<(Source, Option<FileInfo>)>,
+    /// What to say about being away.
+    pub away_text: String,
+    /// Whether we were muted before going away.
+    muted_before: Option<bool>,
+    /// When the invite link was last copied.
+    pub invited: Option<Instant>,
+    /// The newest message we have of each channel, by the server's clock.
+    seen: HashMap<ChannelId, u64>,
+    pub volumes: Volumes,
+    /// Channel passwords that were typed during this connection.
+    passwords: HashMap<ChannelId, String>,
     /// Since they were last taken.
     pub news: Vec<News>,
     next_line: u64,
@@ -52,13 +142,13 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(client: Client, title: String, address: String, nickname: String) -> Self {
+    pub fn new(client: Client, title: String, address: String, nickname: String, volumes: Volumes) -> Self {
         let w = client.welcome.clone();
         client.cue(Cue::Entered);
         let mut users: HashMap<UserId, UserInfo> = w.users.into_iter().map(|u| (u.id, u)).collect();
         // DuskHope's welcome omits our own entry; TeamSpeak's snapshot already has the real one.
-        users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, channel: 0 });
-        Self {
+        users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, ..Default::default() });
+        let s = Self {
             client,
             me: w.user,
             title,
@@ -72,9 +162,123 @@ impl Session {
             input: String::new(),
             key: Default::default(),
             disconnected: None,
+            talks: Vec::new(),
+            talk: None,
+            focus_composer: false,
+            ask: None,
+            reply: None,
+            pictures: Pictures::default(),
+            viewing: None,
+            away_text: String::new(),
+            muted_before: None,
+            invited: None,
+            seen: HashMap::new(),
+            volumes,
+            passwords: HashMap::new(),
             news: Vec::new(),
             next_line: 0,
             started: Instant::now(),
+        };
+        s.apply_volumes();
+        s
+    }
+
+    fn apply_volumes(&self) {
+        let volume = |u: &UserInfo| self.volumes.get(&u.name).map(|v| (u.id, *v));
+        self.client.set_volumes(self.users.values().filter_map(volume).collect());
+    }
+
+    pub fn volume(&self, name: &str) -> f32 {
+        self.volumes.get(name).copied().unwrap_or(1.0)
+    }
+
+    pub fn set_volume(&mut self, name: &str, volume: f32) {
+        if (volume - 1.0).abs() < 0.005 {
+            self.volumes.remove(name);
+        } else {
+            self.volumes.insert(name.to_string(), volume);
+        }
+        self.apply_volumes();
+    }
+
+    /// Go to a channel, with its password if we know it.
+    pub fn join(&mut self, channel: ChannelId) {
+        (self.talk, self.reply) = (None, None);
+        self.client.join_channel(channel, self.passwords.get(&channel).cloned());
+    }
+
+    pub fn ask(&mut self, what: Question) {
+        self.ask = Some(Ask { what, input: String::new(), focus: true });
+    }
+
+    pub fn answer(&mut self, ask: Ask) {
+        match ask.what {
+            Question::ChannelPassword { channel, .. } => {
+                self.passwords.insert(channel, ask.input);
+                self.join(channel);
+            }
+            Question::Poke { user } => self.client.poke(user, ask.input.trim().to_string()),
+        }
+    }
+
+    /// The talk with somebody, a new one if there is none yet.
+    pub fn talk_with(&mut self, user: UserId, name: &str) -> usize {
+        if let Some(i) = self.talks.iter().position(|t| t.user == Some(user)) {
+            self.talks[i].name = name.to_string();
+            return i;
+        }
+        self.talks.push(Talk { user: Some(user), name: name.to_string(), lines: Vec::new(), unread: 0, input: String::new() });
+        self.talks.len() - 1
+    }
+
+    /// Our own away message, if we are away.
+    pub fn away(&self) -> Option<&str> {
+        self.users.get(&self.me)?.away.as_deref()
+    }
+
+    /// Nobody should hear a room whose owner has left, so this mutes too.
+    pub fn go_away(&mut self) {
+        self.muted_before = Some(self.client.muted());
+        self.client.set_muted(true);
+        self.client.set_away(Some(self.away_text.trim().to_string()));
+    }
+
+    pub fn come_back(&mut self) {
+        self.client.set_away(None);
+        if let Some(muted) = self.muted_before.take() {
+            self.client.set_muted(muted);
+        }
+    }
+
+    /// An invite to the channel we are in.
+    pub fn invite(&self) -> Invite {
+        Invite { address: self.address.clone(), channel: Some(self.my_channel()), name: self.title.clone(), ..Default::default() }
+    }
+
+    pub fn open_talk(&mut self, i: usize) {
+        self.reply = None;
+        self.talks[i].unread = 0;
+        self.talk = Some(i);
+        // On a phone the keyboard would cover what was written.
+        self.focus_composer = !cfg!(target_os = "android");
+    }
+
+    pub fn close_talk(&mut self, i: usize) {
+        self.reply = None;
+        self.talks.remove(i);
+        self.talk = match self.talk {
+            Some(open) if open == i => None,
+            Some(open) if open > i => Some(open - 1),
+            open => open,
+        };
+    }
+
+    fn add_to_talk(&mut self, i: usize, from: String, text: String, ts_ms: u64, system: bool, theirs: bool) {
+        let line = self.numbered(ChatLine::new(from, &text, ts_ms, system));
+        add_line(&mut self.talks[i].lines, line);
+        if theirs {
+            self.client.cue(Cue::Called);
+            self.talks[i].unread += usize::from(self.talk != Some(i));
         }
     }
 
@@ -87,36 +291,59 @@ impl Session {
     }
 
     fn push(&mut self, ch: ChannelId, from: String, text: String, ts_ms: u64, system: bool) {
-        let lines = self.chat.entry(ch).or_default();
-        if lines.len() >= MAX_LINES {
-            lines.drain(..MAX_LINES / 10);
-        }
-        lines.push(ChatLine { id: self.next_line, from, text, ts_ms, system, height: None });
+        self.push_line(ch, ChatLine::new(from, &text, ts_ms, system));
+    }
+
+    fn push_line(&mut self, ch: ChannelId, line: ChatLine) {
+        let line = self.numbered(line);
+        add_line(self.chat.entry(ch).or_default(), line);
+    }
+
+    fn numbered(&mut self, line: ChatLine) -> ChatLine {
         self.next_line += 1;
+        ChatLine { id: self.next_line, ..line }
     }
 
     fn system(&mut self, ch: ChannelId, text: String) {
-        self.push(ch, String::new(), text, 0, true);
+        self.push(ch, String::new(), text, now_ms(), true);
     }
 
     /// Take in everything that happened since the last call.
     pub fn pump(&mut self) {
         let events: Vec<Event> = self.client.poll_events().collect();
-        for ev in events {
-            self.apply(ev);
+        if !events.is_empty() {
+            for ev in events {
+                self.apply(ev);
+            }
+            self.apply_volumes();
         }
-        for (rx, t) in self.transfers.iter_mut() {
-            for upd in rx.try_iter() {
-                if upd.finished {
-                    t.finished = true;
-                    t.error = upd.error;
-                } else {
-                    *t = upd;
+        for m in &mut self.transfers {
+            for upd in m.progress.try_iter() {
+                if !upd.finished {
+                    m.now = upd;
+                    continue;
                 }
+                if let Some(after) = m.after.take() {
+                    after(upd.error.is_none());
+                }
+                (m.now.finished, m.now.error) = (true, upd.error);
             }
         }
         // Finished ones speak for themselves (the file shows up); failures stay until dismissed.
-        self.transfers.retain(|(_, t)| !t.finished || t.error.is_some());
+        self.transfers.retain(|m| !m.now.finished || m.now.error.is_some());
+    }
+
+    pub fn upload(&mut self, path: PathBuf, wake: impl Fn() + Send + Sync + 'static) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let now = Transfer { name, upload: true, done: 0, total: 0, finished: false, error: None };
+        let progress = self.client.upload_file(path.clone(), wake);
+        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |_| files::sent(path))) });
+    }
+
+    pub fn download(&mut self, f: FileInfo, to: files::Place, wake: impl Fn() + Send + Sync + 'static) {
+        let now = Transfer { name: f.name.clone(), upload: false, done: 0, total: f.size, finished: false, error: None };
+        let progress = self.client.download_file(f, to.path.clone(), wake);
+        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |complete| to.done(complete))) });
     }
 
     fn apply(&mut self, ev: Event) {
@@ -128,11 +355,12 @@ impl Session {
             Event::Reconnected => {
                 // The server lists everyone again: not news.
                 self.started = Instant::now();
+                self.talks.iter_mut().for_each(|t| t.user = None);
                 self.client.cue(Cue::Entered);
-                self.system(self.my_channel(), "Connected again".into());
+                self.system(self.my_channel(), tr("Connected again").into());
             }
             Event::UserJoined(u) => {
-                self.system(u.channel, format!("{} connected", u.name));
+                self.system(u.channel, trf("{} connected", &[&u.name]));
                 if u.channel == self.my_channel() {
                     self.client.cue(Cue::Joined);
                     self.news.push(News::Joined { name: u.name.clone() });
@@ -144,7 +372,7 @@ impl Session {
                     if u.channel == self.my_channel() {
                         self.client.cue(Cue::Left);
                     }
-                    self.system(u.channel, format!("{} disconnected", u.name));
+                    self.system(u.channel, trf("{} disconnected", &[&u.name]));
                 }
             }
             Event::UserMoved { user, channel } => {
@@ -158,26 +386,65 @@ impl Session {
                 } else if before == Some(self.my_channel()) {
                     self.client.cue(Cue::Left);
                 }
-                self.system(channel, format!("{name} joined the channel"));
+                self.system(channel, trf("{} joined the channel", &[&name]));
             }
             Event::Chat { from, channel, text, ts_ms } => {
                 let name = self.name(from);
                 if from != self.me {
-                    self.news.push(News::Message { from: name.clone(), text: text.clone() });
+                    self.news.push(News::Message { from: name.clone(), text: message::split(&message::plain(&text)).1.to_string() });
                 }
+                let seen = self.seen.entry(channel).or_default();
+                *seen = ts_ms.max(*seen);
                 self.push(channel, name, text, ts_ms, false);
             }
+            Event::Private { with, name, from, text, ts_ms } => {
+                let i = self.talk_with(with, &name);
+                let theirs = from != self.me;
+                if theirs {
+                    self.news.push(News::Message { from: name.clone(), text: message::split(&message::plain(&text)).1.to_string() });
+                }
+                self.add_to_talk(i, if theirs { name } else { self.name(self.me) }, text, ts_ms, false, theirs);
+            }
+            Event::Poked { from, name, text } => {
+                let i = self.talk_with(from, &name);
+                self.news.push(News::Poked { from: name.clone(), text: text.clone() });
+                let line = if text.is_empty() { trf("{} poked you", &[&name]) } else { trf("{} poked you: {}", &[&name, &text]) };
+                self.add_to_talk(i, String::new(), line, now_ms(), true, true);
+            }
+            Event::PasswordNeeded { channel, wrong } => {
+                self.passwords.remove(&channel);
+                self.ask(Question::ChannelPassword { channel, wrong });
+            }
             Event::FileShared(f) => {
-                self.system(f.channel, format!("{} shared “{}”", self.name(f.from), f.name));
+                let line = ChatLine::of_file(self.name(f.from), f.clone(), now_ms());
+                if f.from != self.me && !line.system && f.channel == self.my_channel() {
+                    self.news.push(News::Message { from: line.from.clone(), text: f.name.clone() });
+                }
+                self.push_line(f.channel, line);
                 self.files.push(f);
             }
+            Event::UserAway { user, away } => {
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.away = away;
+                }
+            }
+            Event::History { channel, lines } => {
+                let seen = self.seen.entry(channel).or_default();
+                let (new, last) = (unknown(self.chat.get(&channel).map_or(&[], |l| l), lines, *seen), seen);
+                *last = new.iter().filter(|l| l.file.is_none()).map(|l| l.ts_ms).fold(*last, u64::max);
+                let new: Vec<ChatLine> = new.into_iter().map(|l| self.numbered(l)).collect();
+                let lines = self.chat.entry(channel).or_default();
+                lines.extend(new);
+                lines.sort_by_key(|l| l.ts_ms);
+                lines.drain(..lines.len().saturating_sub(MAX_LINES));
+            }
             Event::Rtt(d) => self.rtt_ms = Some(d.as_secs_f32() * 1000.0),
-            Event::ServerError(e) => self.system(self.my_channel(), format!("Server: {e}")),
+            Event::ServerError(e) => self.system(self.my_channel(), trf("Server: {}", &[&problem(&e)])),
             Event::Disconnected(r) => {
                 self.news.push(News::Disconnected);
                 self.disconnected = Some(r);
             }
-            Event::PrivilegeKey(r) => self.key.answer(r),
+            Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
             Event::Transfer(_) => {}
         }
     }
@@ -190,8 +457,8 @@ impl Session {
         if self.started.elapsed() > Duration::from_secs(3) {
             for (id, u) in new.iter().filter(|(id, _)| **id != self.me) {
                 match self.users.get(id) {
-                    None => notes.push((u.channel, format!("{} connected", u.name))),
-                    Some(old) if old.channel != u.channel => notes.push((u.channel, format!("{} joined the channel", u.name))),
+                    None => notes.push((u.channel, trf("{} connected", &[&u.name]))),
+                    Some(old) if old.channel != u.channel => notes.push((u.channel, trf("{} joined the channel", &[&u.name]))),
                     _ => {}
                 }
             }
@@ -207,7 +474,13 @@ impl Session {
                 self.news.extend(joined.into_iter().map(|u| News::Joined { name: u.name.clone() }));
             }
             for (_, u) in self.users.iter().filter(|(id, _)| !new.contains_key(id)) {
-                notes.push((u.channel, format!("{} disconnected", u.name)));
+                notes.push((u.channel, trf("{} disconnected", &[&u.name])));
+            }
+        }
+        for t in &mut self.talks {
+            // Some, like the server's bots, never show up in the list.
+            if t.user.is_some_and(|id| self.users.contains_key(&id) && !new.contains_key(&id)) {
+                t.user = None;
             }
         }
         self.users = new;
@@ -219,6 +492,30 @@ impl Session {
             self.client.cue(cue);
         }
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The part of a channel's history that we don't have yet. `seen`: the time of our newest message.
+fn unknown(have: &[ChatLine], history: Vec<OldLine>, seen: u64) -> Vec<ChatLine> {
+    let new = history.into_iter().filter(|l| match &l.file {
+        Some(f) => !have.iter().any(|h| h.file.as_ref().is_some_and(|h| h.id == f.id)),
+        None => l.ts_ms > seen,
+    });
+    new.map(|l| match l.file {
+        Some(f) => ChatLine::of_file(l.from, f, l.ts_ms),
+        None => ChatLine::new(l.from, &l.text, l.ts_ms, false),
+    })
+    .collect()
+}
+
+fn add_line(lines: &mut Vec<ChatLine>, line: ChatLine) {
+    if lines.len() >= MAX_LINES {
+        lines.drain(..MAX_LINES / 10);
+    }
+    lines.push(line);
 }
 
 type Users = HashMap<UserId, UserInfo>;
@@ -280,7 +577,7 @@ mod tests {
     #[test]
     fn notices_who_comes_into_our_channel() {
         let users = |list: &[(UserId, ChannelId)]| -> Users {
-            list.iter().map(|&(id, channel)| (id, UserInfo { id, name: id.to_string(), channel })).collect()
+            list.iter().map(|&(id, channel)| (id, UserInfo { id, name: id.to_string(), channel, away: None })).collect()
         };
         let someone_joined = |old: &Users, new: &Users, me| !who_joined(old, new, me).is_empty();
         let before = users(&[(1, 5), (2, 5), (3, 6)]);
@@ -300,9 +597,26 @@ mod tests {
     }
 
     #[test]
+    fn history_adds_only_what_is_new() {
+        let file = |id, name: &str| FileInfo { id, name: name.into(), size: 1, from: 7, channel: 0 };
+        let old = |text: &str, ts_ms, file| OldLine { from: "ali".into(), text: text.into(), ts_ms, file };
+        let have = vec![ChatLine::new("ali".into(), "one", 10, false), ChatLine::of_file("ali".into(), file(1, "a.png"), 11)];
+        let history = vec![
+            old("one", 10, None),
+            old("", 11, Some(file(1, "a.png"))),
+            old("> sara: hi\ntwo https://a.com", 12, None),
+            old("", 9, Some(file(2, "b.zip"))),
+        ];
+        let new = unknown(&have, history, 10);
+        let got: Vec<_> = new.iter().map(|l| (l.from.as_str(), l.text.as_str(), l.system)).collect();
+        assert_eq!(got, [("ali", "two https://a.com", false), ("", "ali shared “b.zip”", true)]);
+        assert_eq!((new[0].quote.as_ref().unwrap().text.as_str(), new[0].link.as_deref()), ("hi", Some("https://a.com")));
+    }
+
+    #[test]
     fn spacer_channels() {
         let look = |name: &str, depth| {
-            let c = ChannelNode { id: 1, name: name.into(), depth };
+            let c = ChannelNode { id: 1, name: name.into(), depth, locked: false };
             format!("{:?}", channel_look(&c))
         };
         assert_eq!(look("Lobby", 0), "Normal");

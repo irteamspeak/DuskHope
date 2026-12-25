@@ -10,7 +10,7 @@ use std::sync::{
 
 use eframe::egui::{self, epaint::MarginF32, Event, ImeEvent, Key, OutputCommand};
 use jni::{
-    objects::{GlobalRef, JClass, JObject, JString, JValue},
+    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint},
     JNIEnv, JavaVM, NativeMethod,
 };
@@ -44,6 +44,17 @@ fn android_main(app: AndroidApp) {
         request_permissions(env, activity)?;
         let calls = load_class(env, activity, "app.duskhope.client.CallService")?;
         *CALLS.lock().unwrap() = Some(env.new_global_ref(calls)?);
+        let files = load_class(env, activity, "app.duskhope.client.Files")?;
+        let on_chosen = NativeMethod { name: "onChosen".into(), sig: "([Ljava/lang/String;)V".into(), fn_ptr: on_chosen as *mut _ };
+        env.register_native_methods(&files, &[on_chosen])?;
+        env.call_static_method(&files, "clean", "(Landroid/app/Activity;)V", &[activity.into()])?;
+        let links = load_class(env, activity, "app.duskhope.client.LinkActivity")?;
+        let on_link = NativeMethod { name: "onLink".into(), sig: "(Ljava/lang/String;)V".into(), fn_ptr: on_link as *mut _ };
+        env.register_native_methods(&links, &[on_link])?;
+        let link = env.call_static_method(&links, "take", "()Ljava/lang/String;", &[])?.l()?;
+        if let Some(link) = optional(env, link)? {
+            crate::invite::opened(&link);
+        }
         let view = make_text_input(env, activity)?;
         *VIEW.lock().unwrap() = Some(view);
         Ok(())
@@ -76,6 +87,126 @@ fn on_main_thread(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
             tracing::warn!("call into Android failed: {e}");
         }
     }));
+}
+
+/// Run `job` on this thread. Those that take a while must not run on the UI's.
+fn here<T>(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Result<T, String> {
+    let app = APP.lock().unwrap().clone().ok_or("no app")?;
+    let run = || -> jni::errors::Result<T> {
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };
+        let mut env = vm.attach_current_thread()?;
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let r = env.with_local_frame(16, |env| job(env, &activity));
+        if env.exception_check()? {
+            env.exception_describe()?;
+            env.exception_clear()?;
+        }
+        r
+    };
+    run().map_err(|e| e.to_string())
+}
+
+fn optional(env: &mut JNIEnv, text: JObject) -> jni::errors::Result<Option<String>> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(env.get_string(&text.into())?.into()))
+}
+
+pub fn load_password(id: &str) -> Result<Option<String>, String> {
+    here(|env, activity| {
+        let class = load_class(env, activity, "app.duskhope.client.Secrets")?;
+        let id = env.new_string(id)?;
+        let sig = "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;";
+        let password = env.call_static_method(&class, "load", sig, &[activity.into(), (&id).into()])?.l()?;
+        optional(env, password)
+    })
+}
+
+/// An empty password removes it.
+pub fn save_password(id: &str, password: &str) -> Result<(), String> {
+    let problem = here(|env, activity| {
+        let class = load_class(env, activity, "app.duskhope.client.Secrets")?;
+        let (id, password) = (env.new_string(id)?, env.new_string(password)?);
+        let sig = "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+        let problem = env.call_static_method(&class, "save", sig, &[activity.into(), (&id).into(), (&password).into()])?.l()?;
+        optional(env, problem)
+    })?;
+    problem.map_or(Ok(()), Err)
+}
+
+/// Like "fa".
+pub fn system_language() -> String {
+    let language = here(|env, _| {
+        let locale = env.call_static_method("java/util/Locale", "getDefault", "()Ljava/util/Locale;", &[])?.l()?;
+        let language = env.call_method(&locale, "getLanguage", "()Ljava/lang/String;", &[])?.l()?;
+        optional(env, language)
+    });
+    language.ok().flatten().unwrap_or_default()
+}
+
+/// The language of the few texts that Java shows.
+pub fn use_persian(on: bool) {
+    on_main_thread(move |env, activity| {
+        let class = load_class(env, activity, "app.duskhope.client.Texts")?;
+        env.call_static_method(&class, "usePersian", "(Z)V", &[on.into()]).map(drop)
+    });
+}
+
+/// The answer comes to [`crate::files::answered`].
+pub fn open_files(sounds: bool) {
+    on_main_thread(move |env, activity| {
+        let class = load_class(env, activity, "app.duskhope.client.Files")?;
+        env.call_static_method(&class, "open", "(Landroid/app/Activity;Z)V", &[activity.into(), sounds.into()]).map(drop)
+    });
+}
+
+/// The answer comes to [`crate::files::answered`].
+pub fn create_file(name: String) {
+    on_main_thread(move |env, activity| {
+        let class = load_class(env, activity, "app.duskhope.client.Files")?;
+        let name = env.new_string(name)?;
+        env.call_static_method(&class, "create", "(Landroid/app/Activity;Ljava/lang/String;)V", &[activity.into(), (&name).into()]).map(drop)
+    });
+}
+
+/// Move a finished download to where the user wants it.
+pub fn export_file(copy: std::path::PathBuf, to: String) {
+    std::thread::spawn(move || {
+        let moved = here(|env, activity| {
+            let class = load_class(env, activity, "app.duskhope.client.Files")?;
+            let (copy, to) = (env.new_string(copy.to_string_lossy())?, env.new_string(to)?);
+            let sig = "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V";
+            env.call_static_method(&class, "export", sig, &[activity.into(), (&copy).into(), (&to).into()]).map(drop)
+        });
+        if let Err(e) = moved {
+            tracing::warn!("download not saved: {e}");
+        }
+    });
+}
+
+/// Called by LinkActivity.
+extern "system" fn on_link(mut env: JNIEnv, _: JClass, link: JString) {
+    if let Ok(Some(link)) = optional(&mut env, link.into()) {
+        crate::invite::opened(&link);
+    }
+    if let Some(ctx) = &*UI.lock().unwrap() {
+        ctx.request_repaint();
+    }
+}
+
+/// Called by Files.
+extern "system" fn on_chosen(mut env: JNIEnv, _: JClass, what: JObjectArray) {
+    let mut chosen = Vec::new();
+    for i in 0..env.get_array_length(&what).unwrap_or(0) {
+        if let Ok(Some(text)) = env.get_object_array_element(&what, i).and_then(|t| optional(&mut env, t)) {
+            chosen.push(text);
+        }
+    }
+    crate::files::answered(chosen);
+    if let Some(ctx) = &*UI.lock().unwrap() {
+        ctx.request_repaint();
+    }
 }
 
 fn with_view(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<()> + Send + 'static) {
@@ -127,7 +258,7 @@ extern "system" fn on_visible(_: JNIEnv, _: JClass, visible: jboolean) {
     // Starting the service may have failed in the background: the next frame does it again.
     *IN_CALL.lock().unwrap() = None;
     with_calls(|env, calls, activity| {
-        env.call_static_method(calls, "clear", "(Landroid/app/Activity;I)V", &[activity.into(), (Kind::Connection as i32).into()])?;
+        env.call_static_method(calls, "clear", "(Landroid/app/Activity;I)V", &[activity.into(), Kind::COUNT.into()])?;
         Ok(())
     });
 }

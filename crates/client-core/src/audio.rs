@@ -1,9 +1,12 @@
 //! Device I/O via cpal (WASAPI on Windows). Everything inside the audio callbacks is
 //! allocation-light and lock-short; the heavy lifting (Opus, crypto) happens on other threads.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::{bail, Context};
@@ -14,26 +17,99 @@ use parking_lot::Mutex;
 
 use crate::{mixer::Mixer, sound::Resampler};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Side {
+    Input,
+    Output,
+}
+
+/// A microphone or speaker to choose from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceName {
+    /// Stays the same from one start of the app to the next.
+    pub id: String,
+    pub name: String,
+}
+
+/// Where the system's own choice of device is played. On Linux that is ALSA's "default", which leads to
+/// whatever sound server runs.
+fn host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(alsa) = cpal::host_from_id(cpal::HostId::Alsa) {
+        return alsa;
+    }
+    cpal::default_host()
+}
+
+/// All microphones, or all speakers. Slow on some systems: not for the UI thread.
+pub fn devices(side: Side) -> Vec<DeviceName> {
+    // On Linux this is the sound server when there is one: it has better names than ALSA, and lets
+    // other apps use the device too.
+    let Ok(all) = cpal::default_host().devices() else { return Vec::new() };
+    let mut out: Vec<DeviceName> = Vec::new();
+    for d in all {
+        let (Ok(id), Ok(about)) = (d.id(), d.description()) else { continue };
+        let id = id.to_string();
+        // Not devices: what a speaker plays, and ALSA's plugins.
+        if id.ends_with(".monitor") || (id.starts_with("alsa:") && !id.starts_with("alsa:hw:")) {
+            continue;
+        }
+        if if side == Side::Input { d.supports_input() } else { d.supports_output() } {
+            out.push(DeviceName { id, name: about.name().trim().to_string() });
+        }
+    }
+    out
+}
+
 /// An open device. `lost` is set once it stopped working and has to be opened again.
 pub struct Device {
     _stream: cpal::Stream,
+    side: Side,
     id: Option<cpal::DeviceId>,
+    /// The one the user chose, or `None` for the one the system uses.
+    wanted: Option<String>,
     lost: Arc<AtomicBool>,
+    opened: Instant,
 }
 
 impl Device {
-    /// Whether it should be opened again: it failed, or the user has since picked another one.
-    pub fn stale(&self, current: Option<cpal::DeviceId>) -> bool {
-        self.lost.load(Ordering::Relaxed) || (current.is_some() && current != self.id)
+    /// Whether it stopped working after it had worked for a while, so opening it again at once
+    /// should help. One that fails right after opening has to wait for the next check.
+    pub fn broke(&self) -> bool {
+        self.lost.load(Ordering::Relaxed) && self.opened.elapsed() > Duration::from_secs(2)
+    }
+
+    /// Whether it should be opened again: it failed, or it is no longer the right one.
+    pub fn stale(&self, wanted: Option<&str>) -> bool {
+        if self.lost.load(Ordering::Relaxed) || wanted != self.wanted.as_deref() {
+            return true;
+        }
+        if self.stand_in() {
+            return chosen(wanted).is_some(); // plugged in again
+        }
+        let current = default(self.side).and_then(|d| d.id().ok());
+        wanted.is_none() && current.is_some() && current != self.id
+    }
+
+    /// Used because the one the user chose is not there.
+    pub fn stand_in(&self) -> bool {
+        self.wanted.is_some() && self.id.as_ref().map(ToString::to_string) != self.wanted
     }
 }
 
-pub fn current_input() -> Option<cpal::DeviceId> {
-    cpal::default_host().default_input_device()?.id().ok()
+fn default(side: Side) -> Option<cpal::Device> {
+    let host = host();
+    if side == Side::Input { host.default_input_device() } else { host.default_output_device() }
 }
 
-pub fn current_output() -> Option<cpal::DeviceId> {
-    cpal::default_host().default_output_device()?.id().ok()
+fn chosen(wanted: Option<&str>) -> Option<cpal::Device> {
+    let id: cpal::DeviceId = wanted?.parse().ok()?;
+    cpal::host_from_id(id.host()).ok()?.device_by_id(&id)
+}
+
+/// Whether we can use samples as they are. A sound server converts whatever the device has.
+fn takes_floats(dev: &cpal::Device, format: cpal::SampleFormat) -> bool {
+    format == cpal::SampleFormat::F32 || dev.id().is_ok_and(|id| id.to_string().starts_with("pulseaudio:"))
 }
 
 fn on_error(what: &'static str, lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
@@ -44,17 +120,19 @@ fn on_error(what: &'static str, lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Erro
         if matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun) {
             tracing::info!("{what}: {e}");
         } else {
-            tracing::error!("{what} failed: {e}");
-            lost.store(true, Ordering::Relaxed);
+            // It repeats until the device is closed.
+            if !lost.swap(true, Ordering::Relaxed) {
+                tracing::error!("{what} failed, opening again: {e}");
+            }
         }
     }
 }
 
-pub fn start_capture(frames: Sender<Vec<f32>>) -> anyhow::Result<Device> {
+pub fn start_capture(wanted: Option<String>, frames: Sender<Vec<f32>>) -> anyhow::Result<Device> {
     let lost = Arc::new(AtomicBool::new(false));
-    let dev = cpal::default_host().default_input_device().context("no microphone found")?;
+    let dev = chosen(wanted.as_deref()).or_else(|| default(Side::Input)).context("no microphone found")?;
     let cfg = dev.default_input_config().map_err(|e| anyhow::anyhow!("{e}"))?;
-    if cfg.sample_format() != cpal::SampleFormat::F32 {
+    if !takes_floats(&dev, cfg.sample_format()) {
         bail!("unsupported microphone sample format {:?}", cfg.sample_format());
     }
     let ch = cfg.channels() as usize;
@@ -79,17 +157,20 @@ pub fn start_capture(frames: Sender<Vec<f32>>) -> anyhow::Result<Device> {
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     stream.play().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(Device { _stream: stream, id: dev.id().ok(), lost })
+    Ok(Device { _stream: stream, side: Side::Input, id: dev.id().ok(), wanted, lost, opened: Instant::now() })
 }
 
+/// `played` gets everything that comes out of the speakers, in mono.
 pub fn start_playback(
+    wanted: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
+    played: Sender<Vec<f32>>,
     deafened: Arc<AtomicBool>,
 ) -> anyhow::Result<Device> {
     let lost = Arc::new(AtomicBool::new(false));
-    let dev = cpal::default_host().default_output_device().context("no speakers found")?;
+    let dev = chosen(wanted.as_deref()).or_else(|| default(Side::Output)).context("no speakers found")?;
     let cfg = dev.default_output_config().map_err(|e| anyhow::anyhow!("{e}"))?;
-    if cfg.sample_format() != cpal::SampleFormat::F32 {
+    if !takes_floats(&dev, cfg.sample_format()) {
         bail!("unsupported output sample format {:?}", cfg.sample_format());
     }
     let ch = cfg.channels() as usize;
@@ -107,6 +188,10 @@ pub fn start_playback(
                             break s;
                         }
                         mixer.lock().mix_frame(&mut frame);
+                        if deaf {
+                            frame.fill(0.0);
+                        }
+                        let _ = played.try_send(frame.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) * 0.5).collect());
                         rs.push(frame.as_chunks::<2>().0.iter().copied());
                     };
                     let (l, r) = if deaf { (0.0, 0.0) } else { (l, r) };
@@ -125,5 +210,18 @@ pub fn start_playback(
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     stream.play().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(Device { _stream: stream, id: dev.id().ok(), lost })
+    Ok(Device { _stream: stream, side: Side::Output, id: dev.id().ok(), wanted, lost, opened: Instant::now() })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "prints this computer's devices"]
+    fn list() {
+        for side in [super::Side::Input, super::Side::Output] {
+            let start = std::time::Instant::now();
+            let all = super::devices(side);
+            println!("{side:?} {:?} {all:#?}", start.elapsed());
+        }
+    }
 }

@@ -65,8 +65,8 @@ public final class CallService extends Service {
 
     private static void channels(Context context) {
         NotificationManager manager = manager(context);
-        manager.createNotificationChannel(new NotificationChannel(CALL, "Ongoing call", NotificationManager.IMPORTANCE_LOW));
-        manager.createNotificationChannel(new NotificationChannel(NEWS, "Messages and people", NotificationManager.IMPORTANCE_HIGH));
+        manager.createNotificationChannel(new NotificationChannel(CALL, Texts.of("Ongoing call", "تماس در جریان"), NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel(NEWS, Texts.of("Messages and people", "پیام‌ها و افراد"), NotificationManager.IMPORTANCE_HIGH));
     }
 
     private static Notification.Builder base(Context context, String channel, String title, String text) {
@@ -81,7 +81,7 @@ public final class CallService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Notification note = base(this, CALL, "Connected", intent.getStringExtra("server")).setOngoing(true).build();
+        Notification note = base(this, CALL, Texts.of("Connected", "وصل هستی"), intent.getStringExtra("server")).setOngoing(true).build();
         if (Build.VERSION.SDK_INT >= 30) {
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
             // Android refuses this one without the permission; the user can still listen.

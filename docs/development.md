@@ -27,6 +27,20 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+Some tests need more than this repository, so they only run by name with `-- --ignored`: the ones in
+`reconnect_e2e.rs` and `people_e2e.rs` need a TeamSpeak server and say how to use one.
+
+## Texts and languages
+
+Write every text of the client in English inside `tr("…")`, or `trf("… {} …", &[…])` when it has names or
+numbers in it, and add the Persian one to the table in `crates/client-app/src/i18n.rs`. A test fails when
+one is missing. Errors from the engine and the server are matched there too. The few texts that Android
+shows from Java are next to where they are used, in `Texts.of(…)`.
+
+Lay out the screen from left to right as usual: egui knows nothing else. `mirror.rs` puts Persian words
+in the right order and, in Persian, turns the finished picture and the mouse around. Wrap what must not be
+turned around, like a waveform, in `mirror::island`.
+
 ## Android
 
 ```bash
@@ -36,11 +50,14 @@ export ANDROID_KEYSTORE=/path/to/key.jks ANDROID_KEYSTORE_PASSWORD=...
 crates/client-app/android/build.sh    # target/android/DuskHope.apk
 ```
 
-This also needs a JDK, CMake and `zip`. The Java part is small: `TextInput` connects the on-screen keyboard,
-and `CallService` keeps a call going while another app is in front or the screen is off. The APK runs in an
+This also needs a JDK, CMake, `zip` and `unzip`. The Java part is small: `TextInput` connects the on-screen
+keyboard, `CallService` keeps a call going while another app is in front or the screen is off, `Files` opens
+the file picker, and `Secrets` keeps passwords. The APK runs in an
 x86_64 emulator with a Google Play image, which translates ARM code.
 
-Not there yet: saved passwords and sharing files.
+For Google Play, set `BUNDLETOOL` to the `.jar` of [bundletool](https://github.com/google/bundletool/releases),
+and the script also makes `target/android/DuskHope.aab`. CI makes one in every build, as the artifact
+`duskhope-client-Android-bundle`. Nothing uploads it to the store.
 
 ## Releasing
 
@@ -65,5 +82,5 @@ release, and keep the keystore somewhere safe.
 
 ## Third-party assets
 
-The client embeds the [Inter](https://rsms.me/inter/) font (SIL Open Font License, see
-`crates/client-app/assets/LICENSE-Inter.txt`) and [Phosphor](https://phosphoricons.com/) icons (MIT).
+The client embeds the [Inter](https://rsms.me/inter/) and [Vazirmatn](https://github.com/rastikerdar/vazirmatn)
+fonts (SIL Open Font License, see `LICENSE-Inter.txt` and `LICENSE-Vazirmatn.txt` in `crates/client-app/assets`) and [Phosphor](https://phosphoricons.com/) icons (MIT).

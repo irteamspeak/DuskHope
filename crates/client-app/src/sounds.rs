@@ -19,8 +19,9 @@ use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CAN_PICK_FILES,
     hotkeys::{captured, Bound, Hotkeys},
+    i18n::{problem, tr, trf},
+    mirror,
     session_ui::dock_header,
     site_sounds::SiteSounds,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
@@ -179,7 +180,7 @@ impl Sounds {
             search: String::new(),
             edit: None,
             // Adding files needs a picker, so without one there are only the site's sounds.
-            tab: if CAN_PICK_FILES { Tab::Mine } else { Tab::VoiceTeam },
+            tab: Tab::Mine,
             site: SiteSounds::new(ctx.clone()),
             hotkeys: Hotkeys::new(ctx.clone()),
             tx,
@@ -195,7 +196,7 @@ impl Sounds {
             Ok(fs::write(index(), t)?)
         });
         if let Err(e) = res {
-            self.errors.push(format!("soundboard not saved: {e}"));
+            self.errors.push(trf("soundboard not saved: {}", &[&e.to_string()]));
         }
     }
 
@@ -228,7 +229,7 @@ impl Sounds {
             .filter_map(|s| Some((s.entry.hotkey.clone()?, Bound { id: s.id, clip: s.clip()?, gain: s.entry.volume })))
             .collect();
         let failed = self.hotkeys.set(wanted);
-        let text = |k: &String| format!("{k} is used by another app or not available here");
+        let text = |k: &String| trf("{} is used by another app or not available here", &[k]);
         match &mut self.edit {
             Some(e) => {
                 let mine = self.list.iter().find(|s| s.id == e.id).and_then(|s| s.entry.hotkey.as_ref());
@@ -250,7 +251,7 @@ impl Sounds {
                     Ok((entry, clip)) => Msg::Added(entry, clip),
                     Err(e) => {
                         let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        Msg::NotAdded(format!("{name}: {e:#}"))
+                        Msg::NotAdded(format!("{name}: {}", problem(&format!("{e:#}"))))
                     }
                 });
                 ctx.request_repaint();
@@ -309,11 +310,11 @@ impl Sounds {
         }
         let panel = ui.max_rect();
         let mut ask = None;
-        dock_header(ui, "Soundboard", |ui| {
-            if theme::icon_button(ui, icon::X, "Close", MUTED).clicked() {
+        dock_header(ui, tr("Soundboard"), |ui| {
+            if theme::icon_button(ui, icon::X, tr("Close"), MUTED).clicked() {
                 ask = Some(Ask::Close);
             }
-            if CAN_PICK_FILES && theme::icon_button(ui, icon::PLUS, "Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes", SUBTLE).clicked() {
+            if theme::icon_button(ui, icon::PLUS, tr("Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes"), SUBTLE).clicked() {
                 ask = Some(Ask::Pick);
             }
             if self.adding > 0 {
@@ -323,11 +324,9 @@ impl Sounds {
         let foot = egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 10));
         egui::Panel::bottom("sound-foot").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| self.footer(ui, &player));
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
-            if CAN_PICK_FILES {
-                ui.add_space(6.0);
-                theme::segmented(ui, &mut self.tab, &[(Tab::Mine, "My sounds"), (Tab::VoiceTeam, "VoiceTeam")]);
-                ui.add_space(6.0);
-            }
+            ui.add_space(6.0);
+            theme::segmented(ui, &mut self.tab, &[(Tab::Mine, tr("My sounds")), (Tab::VoiceTeam, "VoiceTeam")]);
+            ui.add_space(6.0);
             if self.tab == Tab::VoiceTeam {
                 self.site.ui(ui, &player, self.hear);
                 return;
@@ -336,22 +335,24 @@ impl Sounds {
                 theme::notice(ui, icon::WARNING, e, DANGER);
             }
             if self.list.is_empty() {
-                theme::empty_state(ui, icon::CONFETTI, "No sounds yet", "Drop audio files here, or");
-                ui.vertical_centered(|ui| {
-                    if theme::primary_button(ui, "Choose files", egui::vec2(130.0, 34.0), true).clicked() {
-                        ask = Some(Ask::Pick);
-                    }
-                });
+                let hint = if cfg!(target_os = "android") { tr("Add audio files, up to 2 minutes each") } else { tr("Drop audio files here, or") };
+                theme::empty_state(ui, icon::CONFETTI, tr("No sounds yet"), hint);
+                let below = ui.available_rect_before_wrap().center() + egui::vec2(0.0, 72.0);
+                let size = egui::vec2(130.0, 34.0);
+                let place = egui::UiBuilder::new().max_rect(Rect::from_center_size(below, size));
+                if ui.scope_builder(place, |ui| theme::primary_button(ui, tr("Choose files"), size, true)).inner.clicked() {
+                    ask = Some(Ask::Pick);
+                }
                 return;
             }
-            theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, "Find a sound", false);
+            theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, tr("Find a sound"), false);
             ui.add_space(4.0);
             self.grid(ui, &player);
         });
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             let p = ui.painter();
             p.rect_filled(panel, CornerRadius::ZERO, BG.gamma_multiply(0.9));
-            p.text(panel.center(), Align2::CENTER_CENTER, "Drop to add to your soundboard", theme::semibold(14.0), TEXT);
+            p.text(panel.center(), Align2::CENTER_CENTER, tr("Drop to add to your soundboard"), theme::semibold(14.0), TEXT);
         }
         ask
     }
@@ -362,7 +363,7 @@ impl Sounds {
             ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(17.0)).color(SUBTLE));
             ui.spacing_mut().slider_width = ui.available_width() - 52.0;
             let mut percent = self.volume * 100.0;
-            let r = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false)).on_hover_text("How loud everyone hears your sounds");
+            let r = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false)).on_hover_text(tr("How loud everyone hears your sounds"));
             ui.label(RichText::new(format!("{percent:.0}%")).size(12.5).color(MUTED));
             if r.changed() {
                 self.volume = percent / 100.0;
@@ -373,14 +374,14 @@ impl Sounds {
         });
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
-            let tip = "Off: only the others in the channel hear them";
-            if ui.checkbox(&mut self.hear, RichText::new("I hear them too").size(13.0).color(SUBTLE)).on_hover_text(tip).changed() {
+            let tip = tr("Off: only the others in the channel hear them");
+            if ui.checkbox(&mut self.hear, RichText::new(tr("I hear them too")).size(13.0).color(SUBTLE)).on_hover_text(tip).changed() {
                 changed = true;
                 self.rebind();
             }
             let playing = self.list.iter().any(|s| player.progress(s.id).is_some()) || self.site.playing(player);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if playing && ui.button(theme::with_icon(icon::STOP, "Stop all", 13.5, TEXT)).clicked() {
+                if playing && ui.button(theme::with_icon(icon::STOP, tr("Stop all"), 13.5, TEXT)).clicked() {
                     player.stop_all();
                 }
             });
@@ -395,14 +396,14 @@ impl Sounds {
         let hits: Vec<usize> = (0..self.list.len()).filter(|&i| self.list[i].entry.name.to_lowercase().contains(&find)).collect();
         if hits.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new("Nothing found").color(MUTED));
+            ui.label(RichText::new(tr("Nothing found")).color(MUTED));
             return;
         }
         let (fav, rest): (Vec<usize>, Vec<usize>) = hits.into_iter().partition(|&i| self.list[i].entry.favorite);
         let mut act = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let title = if fav.is_empty() { "Sounds" } else { "Other sounds" };
-            for (title, group) in [("Favorites", fav), (title, rest)] {
+            let title = if fav.is_empty() { tr("Sounds") } else { tr("Other sounds") };
+            for (title, group) in [(tr("Favorites"), fav), (title, rest)] {
                 if group.is_empty() {
                     continue;
                 }
@@ -455,16 +456,16 @@ impl Sounds {
             return None;
         };
         let (mut done, mut remove, mut rebind) = (false, false, false);
-        dock_header(ui, "Edit sound", |ui| {
-            done = theme::icon_button(ui, icon::X, "Back to the soundboard", MUTED).clicked();
+        dock_header(ui, tr("Edit sound"), |ui| {
+            done = theme::icon_button(ui, icon::X, tr("Back to the soundboard"), MUTED).clicked();
         });
         let sound = &mut self.list[i];
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                theme::section(ui, "Name");
-                theme::icon_field(ui, icon::PENCIL_SIMPLE, &mut sound.entry.name, "Name", false);
+                theme::section(ui, tr("Name"));
+                theme::icon_field(ui, icon::PENCIL_SIMPLE, &mut sound.entry.name, tr("Name"), false);
 
-                theme::section(ui, "Emoji");
+                theme::section(ui, tr("Emoji"));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                     for e in EMOJI {
@@ -480,7 +481,7 @@ impl Sounds {
                     }
                 });
 
-                theme::section(ui, "Volume");
+                theme::section(ui, tr("Volume"));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().slider_width = ui.available_width() - 60.0;
                     let mut percent = sound.entry.volume * 100.0;
@@ -493,36 +494,38 @@ impl Sounds {
                 if let Audio::Ready(clip) = &sound.audio {
                     let total = clip.seconds();
                     let end = sound.entry.end.unwrap_or(total).min(total);
-                    theme::section(ui, &format!("Part to play: {:.1} s of {total:.1} s", end - sound.entry.start));
-                    trim(ui, &edit.peaks, total, &mut sound.entry, player.preview_progress(sound.id));
+                    theme::section(ui, &trf("Part to play: {} s of {} s", &[&format!("{:.1}", end - sound.entry.start), &format!("{total:.1}")]));
+                    // Time goes to the right in every language.
+                    let at = player.preview_progress(sound.id);
+                    mirror::island(ui, true, |ui| trim(ui, &edit.peaks, total, &mut sound.entry, at), |r| *r);
                     ui.horizontal(|ui| {
                         let on = player.preview_progress(sound.id).is_some();
-                        let (i, text) = if on { (icon::STOP, "Stop") } else { (icon::PLAY, "Preview") };
-                        if ui.button(theme::with_icon(i, text, 13.5, TEXT)).on_hover_text("Only you hear this").clicked() {
+                        let (i, text) = if on { (icon::STOP, tr("Stop")) } else { (icon::PLAY, tr("Preview")) };
+                        if ui.button(theme::with_icon(i, text, 13.5, TEXT)).on_hover_text(tr("Only you hear this")).clicked() {
                             match sound.clip() {
                                 Some(c) if !on => player.preview(sound.id, &c, sound.entry.volume),
                                 _ => player.stop_preview(sound.id),
                             }
                         }
-                        if (sound.entry.start > 0.0 || sound.entry.end.is_some()) && ui.button("Play all of it").clicked() {
+                        if (sound.entry.start > 0.0 || sound.entry.end.is_some()) && ui.button(tr("Play all of it")).clicked() {
                             (sound.entry.start, sound.entry.end) = (0.0, None);
                         }
                     });
                 }
 
-                theme::section(ui, "Hotkey, also works in games");
+                theme::section(ui, tr("Hotkey, also works in games"));
                 ui.horizontal(|ui| {
                     let text = match (&sound.entry.hotkey, edit.capture) {
-                        (_, true) => "Press the keys…",
+                        (_, true) => tr("Press the keys…"),
                         (Some(k), _) => k.as_str(),
-                        _ => "Set a hotkey",
+                        _ => tr("Set a hotkey"),
                     };
                     let b = ui.button(theme::with_icon(icon::KEYBOARD, text, 13.5, if edit.capture { ACCENT } else { TEXT }));
                     if b.clicked() {
                         edit.capture = !edit.capture;
                         edit.problem = None;
                     }
-                    if sound.entry.hotkey.is_some() && theme::icon_button(ui, icon::X, "Remove the hotkey", MUTED).clicked() {
+                    if sound.entry.hotkey.is_some() && theme::icon_button(ui, icon::X, tr("Remove the hotkey"), MUTED).clicked() {
                         sound.entry.hotkey = None;
                         rebind = true;
                     }
@@ -544,8 +547,8 @@ impl Sounds {
 
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    done |= theme::primary_button(ui, "Done", egui::vec2(110.0, 34.0), true).clicked();
-                    remove = ui.button(theme::with_icon(icon::TRASH, "Delete", 13.5, DANGER)).clicked();
+                    done |= theme::primary_button(ui, tr("Done"), egui::vec2(110.0, 34.0), true).clicked();
+                    remove = ui.button(theme::with_icon(icon::TRASH, tr("Delete"), 13.5, DANGER)).clicked();
                 });
                 ui.add_space(10.0);
             });
@@ -561,7 +564,7 @@ impl Sounds {
                 self.remove(i, player);
             } else {
                 if self.list[i].entry.name.trim().is_empty() {
-                    self.list[i].entry.name = "Sound".into();
+                    self.list[i].entry.name = tr("Sound").into();
                 }
                 self.save();
                 self.rebind(); // the clip or volume may have changed
@@ -589,11 +592,11 @@ const EMOJI: [&str; 32] = [
 ];
 
 fn length(secs: f32) -> String {
-    if secs < 10.0 { format!("{secs:.1} s") } else { format!("{}:{:02}", secs as u32 / 60, secs as u32 % 60) }
+    if secs < 10.0 { trf("{} s", &[&format!("{secs:.1}")]) } else { format!("{}:{:02}", secs as u32 / 60, secs as u32 % 60) }
 }
 
 /// The waveform with a handle at each end of the part that plays.
-fn trim(ui: &mut Ui, peaks: &[f32], total: f32, e: &mut Entry, at: Option<f32>) {
+fn trim(ui: &mut Ui, peaks: &[f32], total: f32, e: &mut Entry, at: Option<f32>) -> Rect {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), Sense::click_and_drag());
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(8), BG);
@@ -633,6 +636,7 @@ fn trim(ui: &mut Ui, peaks: &[f32], total: f32, e: &mut Entry, at: Option<f32>) 
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    r
 }
 
 /// One sound: click to play it to everyone, click again to stop. Hovering shows the rest.
@@ -669,9 +673,9 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
         let previewing = player.preview_progress(s.id).is_some();
         let star = if s.entry.favorite { theme::AMBER } else { SUBTLE };
         let buttons = [
-            (icon::PENCIL_SIMPLE, "Edit: name, emoji, volume, trim, hotkey", SUBTLE),
-            (icon::STAR, if s.entry.favorite { "Remove from favorites" } else { "Add to favorites" }, star),
-            (if previewing { icon::STOP } else { icon::EAR }, "Preview, only you hear it", SUBTLE),
+            (icon::PENCIL_SIMPLE, tr("Edit: name, emoji, volume, trim, hotkey"), SUBTLE),
+            (icon::STAR, if s.entry.favorite { tr("Remove from favorites") } else { tr("Add to favorites") }, star),
+            (if previewing { icon::STOP } else { icon::EAR }, tr("Preview, only you hear it"), SUBTLE),
         ];
         for (n, (i, tip, color)) in buttons.into_iter().enumerate() {
             let b = Rect::from_center_size(Pos2::new(right - 11.0, y), Vec2::splat(22.0));
@@ -693,8 +697,8 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
         }
     }
     let info = match &s.audio {
-        Audio::Loading => "Loading…".to_string(),
-        Audio::Failed(_) => "Can't be played".to_string(),
+        Audio::Loading => tr("Loading…").to_string(),
+        Audio::Failed(_) => tr("Can't be played").to_string(),
         Audio::Ready(_) => s.clip().map_or_else(String::new, |c| length(c.playing_seconds())),
     };
     let hotkey = s.entry.hotkey.as_ref().filter(|_| !hover);
@@ -710,12 +714,12 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
         ui.ctx().request_repaint();
     }
     let resp = match &s.audio {
-        Audio::Failed(e) => resp.on_hover_text(format!("{}: {e}", s.entry.name)),
+        Audio::Failed(e) => resp.on_hover_text(format!("{}: {}", s.entry.name, problem(e))),
         _ if elided => resp.on_hover_text(&s.entry.name),
         _ => resp,
     };
     resp.context_menu(|ui| {
-        for (i, text, a) in [(icon::PENCIL_SIMPLE, "Edit", Act::Edit), (icon::TRASH, "Delete", Act::Remove)] {
+        for (i, text, a) in [(icon::PENCIL_SIMPLE, tr("Edit"), Act::Edit), (icon::TRASH, tr("Delete"), Act::Remove)] {
             if ui.button(theme::with_icon(i, text, 13.5, TEXT)).clicked() {
                 act = Some(a);
                 ui.close();

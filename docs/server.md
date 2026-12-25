@@ -41,6 +41,13 @@ One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storag
 uploads are refused. The newest 1000 files are listed at login. Files stay on disk after a restart and still count, though they are no longer
 listed: delete them from the files directory (`/data/files` in Docker) and restart to free the space.
 
+## Chat history
+
+The server keeps the last 200 messages of each channel and sends them to people who enter it. They are
+stored unencrypted in `chat-history` in the files directory, readable only by the server's user, and are
+there again after a restart. `DUSKHOPE_HISTORY` (or `--history`) sets another number; `0` keeps none and
+deletes what was stored. History belongs to a channel's name, so it is lost to a channel that is renamed.
+
 ## TLS
 
 Control and file connections run over TLS 1.2/1.3 (rustls); the per-session voice key is delivered

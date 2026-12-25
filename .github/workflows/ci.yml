@@ -68,6 +68,10 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+      - name: Get bundletool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum -c
       - name: Build APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -81,12 +85,19 @@ jobs:
             KEYSTORE_PASSWORD=duskhope-ci
             keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass duskhope-ci -keypass duskhope-ci -alias ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=DuskHope CI"
           fi
+          export BUNDLETOOL="$RUNNER_TEMP/bundletool.jar"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
           crates/client-app/android/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: duskhope-client-Android
           path: target/android/DuskHope.apk
+          if-no-files-found: error
+      # For Google Play. Not part of the release: phones can't install it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duskhope-client-Android-bundle
+          path: target/android/DuskHope.aab
           if-no-files-found: error
   release:
     # It runs even when a client build is missing: the Package step decides which ones it needs.

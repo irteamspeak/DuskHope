@@ -31,8 +31,11 @@ pub struct TsParams {
 }
 
 pub enum TsCmd {
-    Join(u32),
+    Join { channel: u32, password: Option<String> },
     Chat(String),
+    Private { to: u32, text: String },
+    Poke { to: u32, text: String },
+    Away(Option<String>),
     Voice(Vec<u8>),
     VoiceEnd,
     /// Redeem a privilege ("admin") key. It is a secret: never log or store it.
@@ -120,6 +123,8 @@ pub(crate) fn start(
 /// The longest message TeamSpeak 3.13 takes, in bytes. Slightly longer ones it refuses, much longer
 /// ones it ignores.
 pub const MAX_CHAT_LEN: usize = 8192;
+/// The longest poke, in characters.
+pub const MAX_POKE_LEN: usize = 100;
 const TS_PORT: u16 = 9987;
 /// How long the server gets to answer a command.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -127,8 +132,10 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// Commands the server has yet to answer.
 enum Pending {
     Key,
-    Join,
+    Join { channel: u32, password: bool },
     Chat { channel: u32, text: String },
+    Private { to: u32, name: String, text: String },
+    Poke { name: String },
 }
 
 impl Pending {
@@ -136,8 +143,9 @@ impl Pending {
     fn failed(self, why: &str) -> Event {
         match self {
             Self::Key => Event::PrivilegeKey(Err(format!("The server refused the key: {why}"))),
-            Self::Join => Event::ServerError(format!("could not switch channel: {why}")),
-            Self::Chat { text, .. } => Event::ServerError(format!("message not sent: {why}: “{text}”")),
+            Self::Join { .. } => Event::ServerError(format!("could not switch channel: {why}")),
+            Self::Poke { name } => Event::ServerError(format!("could not poke {name}: {why}")),
+            Self::Chat { text, .. } | Self::Private { text, .. } => Event::ServerError(format!("message not sent: {why}: “{text}”")),
         }
     }
 }
@@ -194,7 +202,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         }
         sorted.extend(kids); // anything the list walk missed
         for c in sorted {
-            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth });
+            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false) });
             if depth < 8 {
                 walk(st, c.id, depth + 1, out);
             }
@@ -207,7 +215,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32 })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone() })
         .collect();
     (channels, users)
 }
@@ -454,17 +462,49 @@ async fn run(
                 let pkt = OutAudio::new(&AudioData::C2S { id: voice_id, codec: CodecType::OpusVoice, data: &[] });
                 let _ = con.send_audio(pkt);
             }
-            Next::Cmd(Some(TsCmd::Join(ch))) => {
+            Next::Cmd(Some(TsCmd::Join { channel, password })) => {
                 let cmd = con.get_state().ok().and_then(|st| {
-                    let me = st.clients.get(&st.own_client)?;
-                    Some(me.client_move(TsChannelId(ch as u64)).to_packet())
+                    let mut go = st.clients.get(&st.own_client)?.client_move(TsChannelId(channel as u64));
+                    if let Some(p) = &password {
+                        go = go.set_password(p);
+                    }
+                    Some(go.to_packet())
                 });
+                let join = Pending::Join { channel, password: password.is_some() };
                 match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
                     Some(Ok(handle)) => {
-                        pending.insert(handle, (Instant::now(), Pending::Join));
+                        pending.insert(handle, (Instant::now(), join));
                     }
-                    Some(Err(e)) => emit(Pending::Join.failed(&e)),
-                    None => emit(Pending::Join.failed("not connected")),
+                    Some(Err(e)) => emit(join.failed(&e)),
+                    None => emit(join.failed("not connected")),
+                }
+            }
+            Next::Cmd(Some(cmd @ (TsCmd::Private { to, .. } | TsCmd::Poke { to, .. }))) => {
+                let id = tsclientlib::ClientId(to as u16);
+                let name = con.get_state().ok().and_then(|st| Some(st.clients.get(&id)?.name.clone()));
+                let here = name.is_some();
+                let name = name.unwrap_or_else(|| format!("#{to}"));
+                let (target, text, wait) = match cmd {
+                    TsCmd::Private { text, .. } => (MessageTarget::Client(id), text.clone(), Pending::Private { to, name, text }),
+                    TsCmd::Poke { text, .. } => (MessageTarget::Poke(id), text, Pending::Poke { name }),
+                    _ => unreachable!(),
+                };
+                let cmd = con.get_state().ok().filter(|_| here).map(|st| st.send_message(target, &text));
+                match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
+                    Some(Ok(handle)) => {
+                        pending.insert(handle, (Instant::now(), wait));
+                    }
+                    Some(Err(e)) => emit(wait.failed(&e)),
+                    None => emit(wait.failed("they are not connected")),
+                }
+            }
+            // The library keeps it for when it has to connect again, and shows it to us like the others'.
+            Next::Cmd(Some(TsCmd::Away(away))) => {
+                let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientupdate");
+                cmd.write_arg("client_away", &u8::from(away.is_some()));
+                cmd.write_arg("client_away_message", &away.unwrap_or_default());
+                if let Err(e) = cmd.send(&mut con) {
+                    emit(Event::ServerError(format!("could not tell the others that you are away: {e}")));
                 }
             }
             Next::Cmd(Some(TsCmd::Chat(text))) => {
@@ -538,12 +578,13 @@ async fn run(
                                 if invoker.id.0 as u32 == me {
                                     continue;
                                 }
-                                let prefix = match target {
-                                    MessageTarget::Server => "[server] ",
-                                    MessageTarget::Client(_) => "[private] ",
-                                    _ => "",
-                                };
-                                msgs.push((invoker.id.0 as u32, format!("{prefix}{message}")));
+                                let (from, name, text) = (invoker.id.0 as u32, invoker.name.to_string(), message.clone());
+                                msgs.push(match target {
+                                    MessageTarget::Client(_) => Event::Private { with: from, name, from, text, ts_ms: now_ms() },
+                                    MessageTarget::Poke(_) => Event::Poked { from, name, text },
+                                    MessageTarget::Server => Event::Chat { from, channel: 0, text: format!("[server] {text}"), ts_ms: now_ms() },
+                                    MessageTarget::Channel => Event::Chat { from, channel: 0, text, ts_ms: now_ms() },
+                                });
                             }
                             _ => stale = true,
                         }
@@ -558,14 +599,22 @@ async fn run(
                             emit(Event::Snapshot { me, channels, users });
                         }
                         let my_channel = st.clients.get(&st.own_client).map_or(0, |c| c.channel.0 as u32);
-                        for (from, text) in msgs {
-                            let channel = st.clients.get(&tsclientlib::ClientId(from as u16)).map_or(my_channel, |c| c.channel.0 as u32);
-                            emit(Event::Chat { from, channel, text, ts_ms: now_ms() });
+                        for mut msg in msgs {
+                            if let Event::Chat { from, channel, .. } = &mut msg {
+                                *channel = st.clients.get(&tsclientlib::ClientId(*from as u16)).map_or(my_channel, |c| c.channel.0 as u32);
+                            }
+                            emit(msg);
                         }
                     }
                 }
                 StreamItem::MessageResult(handle, result) => match (pending.remove(&handle).map(|(_, p)| p), result.map_err(|e| e.error)) {
-                    (None, _) | (Some(Pending::Join), Ok(())) => {}
+                    (None, _) | (Some(Pending::Join { .. } | Pending::Poke { .. }), Ok(())) => {}
+                    (Some(Pending::Join { channel, password }), Err(TsError::ChannelInvalidPassword)) => {
+                        emit(Event::PasswordNeeded { channel, wrong: password })
+                    }
+                    (Some(Pending::Private { to, name, text }), Ok(())) => {
+                        emit(Event::Private { with: to, name, from: me, text, ts_ms: now_ms() })
+                    }
                     (Some(Pending::Key), Ok(())) => emit(Event::PrivilegeKey(Ok(()))),
                     // The server does not echo our own messages back.
                     (Some(Pending::Chat { channel, text }), Ok(())) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),

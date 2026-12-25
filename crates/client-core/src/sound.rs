@@ -265,6 +265,8 @@ pub enum Cue {
     Joined,
     /// Somebody left ours.
     Left,
+    /// Somebody wants our attention: a poke, or a private message.
+    Called,
 }
 
 impl Cue {
@@ -276,6 +278,7 @@ impl Cue {
             Self::Entered => &[(523.25, 0.0), (659.25, 0.09), (783.99, 0.18)],
             Self::Joined => &[(659.25, 0.0), (880.0, 0.1)],
             Self::Left => &[(659.25, 0.0), (440.0, 0.1)],
+            Self::Called => &[(987.77, 0.0), (987.77, 0.16)],
         };
         let sample = |i: usize| {
             let at = i as f32 / RATE as f32;

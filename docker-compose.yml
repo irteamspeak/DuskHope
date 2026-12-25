@@ -10,6 +10,8 @@ services:
       DUSKHOPE_PASSWORD: ${DUSKHOPE_PASSWORD:-}
       DUSKHOPE_OPEN: ${DUSKHOPE_OPEN:-false}
       DUSKHOPE_CHANNELS: ${DUSKHOPE_CHANNELS:-}
+      # Messages kept per channel, on disk. 0 keeps none.
+      DUSKHOPE_HISTORY: ${DUSKHOPE_HISTORY:-200}
     volumes:
       - duskhope-data:/data
 volumes:

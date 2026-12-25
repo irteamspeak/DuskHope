@@ -5,6 +5,7 @@ use duskhope_client_core::Client;
 use eframe::egui::{self, Frame, RichText, Stroke, Ui};
 use egui_phosphor::regular as icon;
 
+use crate::i18n::{tr, trf};
 use crate::theme::{self, CARD, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT};
 
 #[derive(Default)]
@@ -14,8 +15,8 @@ pub struct KeyForm {
     answer: Option<Result<(), String>>,
     /// Put the cursor in the box, so that pasting works at once.
     focus: bool,
-    /// Looked up when the popup opens.
-    identity: Option<String>,
+    /// The identity that gets the group is not on disk. Looked up when the popup opens.
+    unsaved: bool,
 }
 
 impl KeyForm {
@@ -28,14 +29,14 @@ impl KeyForm {
 /// The header button and its popup. `narrow` leaves only the icon.
 pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
     let b = if narrow {
-        theme::icon_button(ui, icon::KEY, "Admin key", SUBTLE)
+        theme::icon_button(ui, icon::KEY, tr("Admin key"), SUBTLE)
     } else {
-        ui.button(theme::with_icon(icon::KEY, "Admin key", 13.0, TEXT)).on_hover_text("Enter a privilege key for this server")
+        ui.button(theme::with_icon(icon::KEY, tr("Admin key"), 13.0, TEXT)).on_hover_text(tr("Enter a privilege key for this server"))
     };
     let field = egui::Id::unique("privilege-key");
     if b.clicked() {
         form.answer = None;
-        form.identity = duskhope_client_core::saved_identity().map(|p| p.display().to_string());
+        form.unsaved = duskhope_client_core::saved_identity().is_none();
         form.focus = true;
     }
     let open = egui::Popup::menu(&b)
@@ -59,14 +60,10 @@ fn forget(ui: &Ui, form: &mut KeyForm, field: egui::Id) {
 fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
     ui.set_width(292.0);
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(RichText::new("Admin (privilege) key").font(theme::semibold(13.5)));
-    let edit = egui::TextEdit::singleline(&mut form.input)
-        .id(field)
-        .password(true)
-        .hint_text("Paste the key here")
-        .margin(egui::vec2(8.0, 8.0))
-        .desired_width(f32::INFINITY);
-    let r = ui.add(edit);
+    ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
+    let r = theme::text_box(ui, Some(field), &mut form.input, true, |edit| {
+        edit.hint_text(tr("Paste the key here")).margin(egui::vec2(8.0, 8.0)).desired_width(f32::INFINITY)
+    });
     // A popup's first frame only measures it and cannot take focus.
     if form.focus && !ui.is_sizing_pass() {
         r.request_focus();
@@ -77,7 +74,7 @@ fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
     let key = form.input.trim();
     let key = key.strip_prefix("token=").unwrap_or(key);
     let ready = !key.is_empty() && !form.waiting;
-    let clicked = ui.add_enabled(ready, egui::Button::new(if form.waiting { "Waiting for the server…" } else { "Use key" })).clicked();
+    let clicked = ui.add_enabled(ready, egui::Button::new(if form.waiting { tr("Waiting for the server…") } else { tr("Use key") })).clicked();
     if ready && (clicked || enter) {
         client.use_privilege_key(key.to_string());
         forget(ui, form, field);
@@ -85,20 +82,15 @@ fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
         form.waiting = true;
     }
     match &form.answer {
-        Some(Ok(())) => ui.label(RichText::new("Key accepted.").color(GREEN)),
+        Some(Ok(())) => ui.label(RichText::new(tr("Key accepted.")).color(GREEN)),
         Some(Err(e)) => ui.label(RichText::new(e).color(DANGER)),
         None => ui.response(),
     };
     let groups = client.server_groups();
     if !groups.is_empty() {
-        ui.label(RichText::new(format!("Your server groups: {}", groups.join(", "))).size(12.0).color(TEXT));
+        ui.label(RichText::new(trf("Your groups: {}", &[&groups.join(", ")])).size(12.0).color(MUTED));
     }
-    match &form.identity {
-        Some(path) => ui.label(
-            RichText::new(format!("The group belongs to this device's TeamSpeak identity. Keep this file, or you will need a new key:\n{path}"))
-                .size(12.0)
-                .color(MUTED),
-        ),
-        None => ui.label(RichText::new("Your TeamSpeak identity could not be saved: the group will be lost when you close DuskHope.").size(12.0).color(DANGER)),
-    };
+    if form.unsaved {
+        ui.label(RichText::new(tr("Not saved on this device: the group is lost when you close DuskHope.")).size(12.0).color(DANGER));
+    }
 }
