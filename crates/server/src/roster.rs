@@ -1,0 +1,299 @@
+//! What the server's admins decide: accounts and their roles, bans, and the channels. Kept in one
+//! private file, `roster.json`. The key that makes somebody an admin is in `admin-key` beside it.
+
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
+
+use anyhow::Context;
+use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use duskhope_protocol::{Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, Role};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use crate::{limits::network, tls::write_private};
+
+/// Anybody can make an account, so there has to be an end to it.
+const MAX_ACCOUNTS: usize = 5000;
+const MAX_BANS: usize = 5000;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Account {
+    name: String,
+    /// Argon2id, as a PHC string.
+    secret: String,
+    role: Role,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Ban {
+    #[serde(flatten)]
+    info: BanInfo,
+    /// Everybody from there, unless they have an account of a moderator or an admin.
+    network: IpAddr,
+    account: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub id: ChannelId,
+    pub name: String,
+    pub access: Access,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    accounts: Vec<Account>,
+    bans: Vec<Ban>,
+    next_ban: u32,
+    /// Empty until somebody changes a channel: until then they come from the command line.
+    channels: Vec<Room>,
+}
+
+pub struct Roster {
+    path: PathBuf,
+    key_path: PathBuf,
+    inner: Mutex<Saved>,
+}
+
+/// Names that look the same are the same.
+pub fn fold(name: &str) -> String {
+    let invisible = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let name: String = name.chars().filter(|c| !invisible(*c)).collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Slow on purpose: call it where that does no harm.
+pub fn hash(secret: &str) -> anyhow::Result<String> {
+    let hash = Argon2::default().hash_password(secret.as_bytes()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(hash.to_string())
+}
+
+/// As slow as [`hash`].
+pub fn verify(secret: &str, hash: &str) -> bool {
+    PasswordVerifier::<str>::verify_password(&Argon2::default(), secret.as_bytes(), hash).is_ok()
+}
+
+impl Roster {
+    /// An unreadable file is an error: starting without it would lift every ban and free every name.
+    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join("roster.json");
+        let saved = match std::fs::read(&path) {
+            Ok(json) => serde_json::from_slice(&json).with_context(|| format!("reading {}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let roster = Self { path, key_path: dir.join("admin-key"), inner: Mutex::new(saved) };
+        if roster.admin_key().is_none() {
+            roster.new_admin_key()?;
+        }
+        Ok(roster)
+    }
+
+    /// For tests, in memory.
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self { path: PathBuf::new(), key_path: PathBuf::new(), inner: Mutex::default() }
+    }
+
+    fn save(&self, saved: &Saved) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let new = self.path.with_extension("new");
+        let written = serde_json::to_vec_pretty(saved).map_err(Into::into).and_then(|json| write_private(&new, &json)).and_then(|()| std::fs::rename(&new, &self.path));
+        if let Err(e) = written {
+            tracing::error!("cannot save {}: {e}", self.path.display());
+        }
+    }
+
+    pub fn admin_key(&self) -> Option<String> {
+        let key = std::fs::read_to_string(&self.key_path).ok()?;
+        Some(key.trim().to_string()).filter(|k| !k.is_empty())
+    }
+
+    /// Every key works once.
+    pub fn new_admin_key(&self) -> std::io::Result<()> {
+        write_private(&self.key_path, format!("{:032x}\n", rand::random::<u128>()).as_bytes())
+    }
+
+    pub fn has_admin(&self) -> bool {
+        self.inner.lock().accounts.iter().any(|a| a.role == Role::Admin)
+    }
+
+    /// The account with that name, as it is written, and the hash of its password.
+    pub fn account(&self, name: &str) -> Option<(String, String, Role)> {
+        let name = fold(name);
+        let saved = self.inner.lock();
+        saved.accounts.iter().find(|a| fold(&a.name) == name).map(|a| (a.name.clone(), a.secret.clone(), a.role))
+    }
+
+    pub fn add_account(&self, name: &str, secret: String) -> Result<(), &'static str> {
+        let mut saved = self.inner.lock();
+        if saved.accounts.iter().any(|a| fold(&a.name) == fold(name)) {
+            return Err("this name belongs to an account");
+        }
+        if saved.accounts.len() >= MAX_ACCOUNTS {
+            return Err("this server takes no more accounts");
+        }
+        saved.accounts.push(Account { name: name.into(), secret, role: Role::Member });
+        self.save(&saved);
+        Ok(())
+    }
+
+    fn change(&self, name: &str, change: impl FnOnce(&mut Account)) -> bool {
+        let mut saved = self.inner.lock();
+        let Some(account) = saved.accounts.iter_mut().find(|a| a.name == name) else { return false };
+        change(account);
+        self.save(&saved);
+        true
+    }
+
+    pub fn set_secret(&self, name: &str, secret: String) -> bool {
+        self.change(name, |a| a.secret = secret)
+    }
+
+    pub fn set_role(&self, name: &str, role: Role) -> bool {
+        self.change(name, |a| a.role = role)
+    }
+
+    pub fn drop_account(&self, name: &str) -> bool {
+        let mut saved = self.inner.lock();
+        let before = saved.accounts.len();
+        saved.accounts.retain(|a| a.name != name);
+        self.save(&saved);
+        saved.accounts.len() < before
+    }
+
+    pub fn accounts(&self) -> Vec<AccountInfo> {
+        self.inner.lock().accounts.iter().map(|a| AccountInfo { name: a.name.clone(), role: a.role }).collect()
+    }
+
+    pub fn rooms(&self) -> Vec<Room> {
+        self.inner.lock().channels.clone()
+    }
+
+    pub fn set_rooms(&self, rooms: &[Room]) {
+        let mut saved = self.inner.lock();
+        saved.channels = rooms.to_vec();
+        self.save(&saved);
+    }
+
+    pub fn ban(&self, mut info: BanInfo, ip: IpAddr, account: Option<String>, now_ms: u64) {
+        let mut saved = self.inner.lock();
+        saved.bans.retain(|b| b.info.until_ms.is_none_or(|t| t > now_ms));
+        if saved.bans.len() >= MAX_BANS {
+            saved.bans.remove(0);
+        }
+        saved.next_ban += 1;
+        info.id = saved.next_ban;
+        saved.bans.push(Ban { info, network: network(ip), account });
+        self.save(&saved);
+    }
+
+    pub fn unban(&self, id: u32) {
+        let mut saved = self.inner.lock();
+        saved.bans.retain(|b| b.info.id != id);
+        self.save(&saved);
+    }
+
+    pub fn bans(&self, now_ms: u64) -> Vec<BanInfo> {
+        let saved = self.inner.lock();
+        saved.bans.iter().map(|b| b.info.clone()).filter(|b| b.until_ms.is_none_or(|t| t > now_ms)).collect()
+    }
+
+    /// The ban that keeps this person out.
+    pub fn banned(&self, ip: IpAddr, account: Option<&str>, role: Role, now_ms: u64) -> Option<BanInfo> {
+        let ip = network(ip);
+        let saved = self.inner.lock();
+        // Many people can share an address: the staff must not be locked out with a neighbour.
+        let hit = |b: &&Ban| (b.network == ip && role < Role::Moderator) || (account.is_some() && b.account.as_deref() == account);
+        saved.bans.iter().filter(|b| b.info.until_ms.is_none_or(|t| t > now_ms)).find(hit).map(|b| b.info.clone())
+    }
+}
+
+/// Who may enter, given their role and the name of their account.
+pub fn may_enter(access: &Access, role: Role, account: Option<&str>) -> bool {
+    role == Role::Admin
+        || match access {
+            Access::Everyone => true,
+            Access::Members => role >= Role::Member,
+            Access::Moderators => role >= Role::Moderator,
+            Access::Only(names) => account.is_some_and(|a| names.iter().any(|n| n == a)),
+        }
+}
+
+/// The channels from the command line, until somebody changes them in the app.
+pub fn rooms_of(channels: &[ChannelInfo]) -> Vec<Room> {
+    channels.iter().map(|c| Room { id: c.id, name: c.name.clone(), access: Access::Everyone }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_look_the_same_are_the_same() {
+        assert_eq!(fold(" Ali\u{200B}  Reza "), fold("ali reza"));
+        assert_ne!(fold("ali"), fold("ali2"));
+    }
+
+    #[test]
+    fn passwords_are_hashed_and_checked() {
+        let h = hash("سلام 12345").unwrap();
+        assert!(h.starts_with("$argon2id$") && h != hash("سلام 12345").unwrap());
+        assert!(verify("سلام 12345", &h) && !verify("سلام 1234", &h) && !verify("", &h) && !verify("x", "nonsense"));
+    }
+
+    #[test]
+    fn closed_channels_let_in_who_they_are_for() {
+        let only = Access::Only(vec!["ali".into()]);
+        assert!(may_enter(&only, Role::Member, Some("ali")) && !may_enter(&only, Role::Moderator, Some("sara")));
+        assert!(may_enter(&only, Role::Admin, Some("sara")) && !may_enter(&only, Role::Guest, None));
+        assert!(!may_enter(&Access::Members, Role::Guest, None) && may_enter(&Access::Members, Role::Member, Some("x")));
+        assert!(!may_enter(&Access::Moderators, Role::Member, Some("x")));
+    }
+
+    #[test]
+    fn bans_end_and_spare_the_staff() {
+        let r = Roster::empty();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        let other: IpAddr = "192.0.2.2".parse().unwrap();
+        let ban = |until_ms| BanInfo { id: 0, name: "eve".into(), by: "ali".into(), reason: String::new(), until_ms };
+        r.ban(ban(Some(100)), ip, Some("eve".into()), 0);
+        assert!(r.banned(ip, None, Role::Guest, 50).is_some() && r.banned(other, Some("eve"), Role::Member, 50).is_some());
+        assert!(r.banned(other, None, Role::Guest, 50).is_none() && r.banned(ip, Some("ali"), Role::Admin, 50).is_none());
+        assert!(r.banned(ip, None, Role::Guest, 100).is_none() && r.bans(100).is_empty());
+        r.ban(ban(None), ip, None, 100);
+        assert_eq!(r.bans(u64::MAX - 1).len(), 1);
+        r.unban(r.bans(200)[0].id);
+        assert!(r.banned(ip, None, Role::Guest, 200).is_none());
+    }
+
+    #[test]
+    fn survives_a_restart_but_not_a_broken_file() {
+        let dir = std::env::temp_dir().join(format!("duskhope-roster-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = Roster::load(&dir).unwrap();
+        let key = r.admin_key().unwrap();
+        r.add_account("Ali", "hash".into()).unwrap();
+        assert!(r.add_account("ali ", "x".into()).is_err());
+        assert!(r.set_role("Ali", Role::Admin));
+        r.set_rooms(&[Room { id: 7, name: "Staff".into(), access: Access::Only(vec!["Ali".into()]) }]);
+        let r = Roster::load(&dir).unwrap();
+        assert_eq!(r.admin_key().unwrap(), key);
+        assert_eq!(r.account("ALI").unwrap(), ("Ali".into(), "hash".into(), Role::Admin));
+        assert!(r.has_admin() && r.rooms()[0].id == 7);
+        #[cfg(unix)]
+        for file in ["roster.json", "admin-key"] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join(file)).unwrap().permissions().mode() & 0o777, 0o600, "{file}");
+        }
+        std::fs::write(dir.join("roster.json"), "{").unwrap();
+        assert!(Roster::load(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

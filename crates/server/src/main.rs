@@ -6,6 +6,7 @@
 mod files;
 mod history;
 mod limits;
+mod roster;
 mod state;
 mod tls;
 mod voice;
@@ -14,7 +15,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use duskhope_protocol::{
-    decode_body, decode_hello, encode_frame, ClientMsg, Hello, ServerMsg, MAX_CHAT_LEN, MAX_FRAME,
+    decode_body, decode_hello, encode_frame, ClientMsg, Hello, Role, ServerMsg, MAX_CHAT_LEN, MAX_FRAME, MAX_NAME_LEN, MAX_SECRET_LEN,
+    MIN_SECRET_LEN,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -24,7 +26,7 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
 use limits::{Admitted, Login, Waiting};
-use state::{Outbox, Session, State};
+use state::{Newcomer, Out, Outbox, Session, State};
 
 pub type Conn = tokio_rustls::server::TlsStream<TcpStream>;
 
@@ -49,7 +51,7 @@ struct Args {
     /// PEM private key matching --tls-cert.
     #[arg(long, requires = "tls_cert")]
     tls_key: Option<PathBuf>,
-    /// Where the self-signed certificate is stored/generated.
+    /// Where the self-signed certificate, accounts, bans and the admin key are kept.
     #[arg(long, default_value = "tls")]
     tls_dir: PathBuf,
     /// Extra DNS names / IPs for the self-signed certificate.
@@ -62,7 +64,8 @@ struct Args {
     /// Let anyone log in without a password (also DUSKHOPE_OPEN=true).
     #[arg(long, env = "DUSKHOPE_OPEN", action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
     open: bool,
-    /// Channel names, comma separated; everyone starts in the first (also DUSKHOPE_CHANNELS).
+    /// Channel names, comma separated; everyone starts in the first (also DUSKHOPE_CHANNELS). Once an
+    /// admin changes the channels in the app, those count.
     #[arg(long, env = "DUSKHOPE_CHANNELS", value_delimiter = ',')]
     channels: Vec<String>,
     /// Messages kept per channel, for people who come in later; 0 keeps none. They are stored in
@@ -93,7 +96,11 @@ async fn main() -> anyhow::Result<()> {
     let (used, last_file) = limits::scan_files(&args.files_dir)?;
     info!("{} MiB of {} MiB file storage used", used >> 20, args.max_storage_mib);
     let storage = limits::Storage::new(used, args.max_storage_mib << 20);
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history));
+    let roster = roster::Roster::load(&args.tls_dir)?;
+    if let (false, Some(key)) = (roster.has_admin(), roster.admin_key()) {
+        warn!("no admin yet. Make an account in the app, then enter this admin key there: {key}");
+    }
+    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, roster));
     state.write_status(0);
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
@@ -184,7 +191,7 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
     let mut buf = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), read_frame(&mut sock, &mut buf)).await??;
 
-    let (hello, level) = decode_hello(&buf)?;
+    let (hello, level, login) = decode_hello(&buf)?;
     match hello {
         Hello::Control { name, password } => {
             if let Some(want) = &state.password {
@@ -200,8 +207,19 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
                     anyhow::bail!(why);
                 }
             }
+            let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME_LEN).collect();
+            anyhow::ensure!(!name.is_empty(), "empty name");
+            let (account, role) = match who(&state, peer, &name, login.account).await {
+                Ok(who) => who,
+                Err(why) => {
+                    let _ = sock.write_all(&encode_frame(&ServerMsg::Error(why.clone()))?).await;
+                    let _ = sock.shutdown().await;
+                    anyhow::bail!(why);
+                }
+            };
             drop(admitted);
-            control_session(state, sock, peer, name, level, idle).await
+            let new = Newcomer { name, ip: peer.ip(), level, account, role, resume: login.resume };
+            control_session(state, sock, peer, new, idle).await
         }
         Hello::File(req) => {
             drop(admitted);
@@ -210,25 +228,60 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
     }
 }
 
-async fn control_session(
-    state: Arc<State>,
-    sock: Conn,
-    peer: SocketAddr,
-    name: String,
-    level: u8,
-    idle: Duration,
-) -> anyhow::Result<()> {
-    let name: String = name.trim().chars().take(32).collect();
-    anyhow::ensure!(!name.is_empty(), "empty name");
+/// Hashing takes much memory, so not too many at once.
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+async fn slowly<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+    let _turn = HASHING.acquire().await?;
+    Ok(tokio::task::spawn_blocking(work).await?)
+}
+
+/// The account and role of somebody who logs in, or why they can't.
+async fn who(state: &State, peer: SocketAddr, name: &str, secret: Option<String>) -> Result<(Option<String>, Role), String> {
+    let mut found = (None, Role::Guest);
+    if let Some((account, hash, role)) = state.roster.account(name) {
+        let Some(secret) = secret.filter(|s| !s.is_empty() && s.len() <= MAX_SECRET_LEN) else {
+            return Err("this name belongs to an account".into());
+        };
+        if state.logins.attempt(peer.ip(), false, std::time::Instant::now()) == Login::Blocked {
+            return Err("too many wrong passwords, try again in a minute".into());
+        }
+        if !slowly(move || roster::verify(&secret, &hash)).await.map_err(|e| e.to_string())? {
+            return Err("wrong account password".into());
+        }
+        state.logins.forgive(peer.ip());
+        found = (Some(account), role);
+    }
+    match state.roster.banned(peer.ip(), found.0.as_deref(), found.1, state::now_ms()) {
+        Some(ban) if ban.until_ms.is_some() => Err(format!("you are banned from this server for a while: {}", ban.reason)),
+        Some(ban) => Err(format!("you are banned from this server: {}", ban.reason)),
+        None => Ok(found),
+    }
+}
+
+async fn set_secret(state: &State, session: &Session, secret: String) -> Result<(), String> {
+    if secret.chars().count() < MIN_SECRET_LEN || secret.len() > MAX_SECRET_LEN {
+        return Err("the password is too short or too long".into());
+    }
+    let hash = slowly(move || roster::hash(&secret)).await.and_then(|h| h).map_err(|e| e.to_string())?;
+    state.set_secret(session, hash)
+}
+
+async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: Newcomer, idle: Duration) -> anyhow::Result<()> {
+    let name = new.name.clone();
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (outbox, mut rx) = Outbox::new();
     let overflow = outbox.overflow.clone();
-    let session = state.add_session(name.clone(), level, outbox);
+    let session = state.add_session(new, outbox);
     info!("{peer}: {name} logged in as #{}", session.id);
 
-    let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
+    let mut writer = tokio::spawn(async move {
+        while let Some(out) = rx.recv().await {
+            let (msg, last) = match out {
+                Out::Send(msg) => (msg, false),
+                Out::End(Some(msg)) => (msg, true),
+                Out::End(None) => break,
+            };
             let frame = match encode_frame(&msg) {
                 Ok(frame) => frame,
                 Err(e) => {
@@ -236,10 +289,11 @@ async fn control_session(
                     continue;
                 }
             };
-            if wr.write_all(&frame).await.is_err() {
+            if wr.write_all(&frame).await.is_err() || last {
                 break;
             }
         }
+        let _ = tokio::time::timeout(Duration::from_secs(2), wr.shutdown()).await;
     });
 
     let mut buf = Vec::new();
@@ -266,12 +320,31 @@ async fn control_session(
                 ClientMsg::Ping(n) => {
                     session.tx.send(ServerMsg::Pong(n));
                 }
+                ClientMsg::SetSecret(secret) => {
+                    let set = set_secret(&state, &session, secret).await;
+                    session.tx.send(ServerMsg::SecretSet(set));
+                }
+                ClientMsg::UseKey(key) => {
+                    session.tx.send(ServerMsg::KeyUsed(state.use_key(&session, &key)));
+                }
+                ClientMsg::AddChannel { name, access } => state.add_channel(&session, &name, access),
+                ClientMsg::EditChannel { id, name, access } => state.edit_channel(&session, id, &name, access),
+                ClientMsg::DropChannel(id) => state.drop_channel(&session, id),
+                ClientMsg::Move { user, channel } => state.move_other(&session, user, channel),
+                ClientMsg::Kick { user, reason } => state.remove(&session, user, &reason, None),
+                ClientMsg::Ban { user, reason, minutes } => state.remove(&session, user, &reason, Some(minutes)),
+                ClientMsg::Unban(id) => state.unban(&session, id),
+                ClientMsg::SetRole { account, role } => state.set_role(&session, &account, role),
+                ClientMsg::DropAccount(account) => state.drop_account(&session, &account),
+                ClientMsg::People => state.people(&session),
             }
         }
     };
     let result: anyhow::Result<()> = tokio::select! {
         result = reader => result,
         () = overflow.notified() => Err(anyhow::anyhow!("client stopped reading")),
+        // It was told to end: somebody was removed, or came back on another connection.
+        _ = &mut writer => Ok(()),
     };
 
     state.remove_session(&session);

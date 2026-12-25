@@ -93,10 +93,18 @@ impl LoginGuard {
         fails.entry(ip).or_insert((0, now)).0 += 1;
         Login::Wrong
     }
+
+    /// Take back one wrong attempt. For checks that take long: count them as wrong first, so that
+    /// many at once are no way around the limit.
+    pub fn forgive(&self, ip: IpAddr) {
+        if let Some((n, _)) = self.fails.lock().get_mut(&network(ip)) {
+            *n = n.saturating_sub(1);
+        }
+    }
 }
 
 /// One IPv6 subscriber holds a whole /64, so it counts as one address.
-fn network(ip: IpAddr) -> IpAddr {
+pub fn network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 64))),
         v4 => v4,
@@ -222,6 +230,8 @@ mod tests {
         }
         assert_eq!(guard.attempt("2001:db8::2".parse().unwrap(), true, now), Login::Blocked);
         assert_eq!(guard.attempt("192.0.2.1".parse().unwrap(), true, now), Login::Ok);
+        guard.forgive(ip);
+        assert_eq!(guard.attempt(ip, true, now), Login::Ok);
         assert_eq!(guard.attempt(ip, true, now + WINDOW), Login::Ok);
     }
 }

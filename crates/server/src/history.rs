@@ -23,12 +23,12 @@ pub struct History {
     /// Messages per channel; 0 keeps none.
     keep: usize,
     path: PathBuf,
-    names: HashMap<ChannelId, String>,
     inner: Mutex<Inner>,
 }
 
 #[derive(Default)]
 struct Inner {
+    names: HashMap<ChannelId, String>,
     channels: HashMap<ChannelId, VecDeque<OldLine>>,
     file: Option<File>,
     written: u64,
@@ -51,7 +51,8 @@ impl Inner {
 
 impl History {
     pub fn load(path: PathBuf, keep: usize, channels: &[ChannelInfo]) -> Self {
-        let history = Self { keep, path, names: channels.iter().map(|c| (c.id, c.name.clone())).collect(), inner: Mutex::default() };
+        let history = Self { keep, path, inner: Mutex::default() };
+        history.inner.lock().names = channels.iter().map(|c| (c.id, c.name.clone())).collect();
         if keep == 0 {
             // Turned off: neither should the old ones stay around.
             let _ = std::fs::remove_file(&history.path);
@@ -81,7 +82,7 @@ impl History {
         let mut inner = self.inner.lock();
         // Files are forgotten at a restart, so there is no use in keeping track of them.
         if line.file.is_none() {
-            let frame = self.names.get(&channel).and_then(|name| encode_frame(&(name, &line)).ok());
+            let frame = inner.names.get(&channel).and_then(|name| encode_frame(&(name, &line)).ok());
             if let (Some(frame), Some(file)) = (frame, &mut inner.file) {
                 if let Err(e) = file.write_all(&frame) {
                     tracing::warn!("chat history not saved: {e}");
@@ -95,6 +96,17 @@ impl History {
         }
     }
 
+    /// The channels are these now. Those that were renamed keep their history, those that are gone lose it.
+    pub fn follow(&self, channels: &[ChannelInfo]) {
+        if self.keep == 0 {
+            return;
+        }
+        let mut inner = self.inner.lock();
+        inner.names = channels.iter().map(|c| (c.id, c.name.clone())).collect();
+        inner.channels.retain(|id, _| channels.iter().any(|c| c.id == *id));
+        self.rewrite(&mut inner);
+    }
+
     pub fn of(&self, channel: ChannelId) -> Vec<OldLine> {
         self.inner.lock().channels.get(&channel).into_iter().flatten().cloned().collect()
     }
@@ -104,7 +116,7 @@ impl History {
         let write = || -> anyhow::Result<File> {
             let mut frames = Vec::new();
             for (channel, lines) in &inner.channels {
-                let Some(name) = self.names.get(channel) else { continue };
+                let Some(name) = inner.names.get(channel) else { continue };
                 for line in lines.iter().filter(|l| l.file.is_none()) {
                     frames.extend(encode_frame(&(name, line))?);
                 }
@@ -156,6 +168,10 @@ mod tests {
         let h = History::load(path.clone(), 3, &channels(&["Games"]));
         assert_eq!(texts(&h, 0), ["in games", "after"]);
 
+        h.follow(&[ChannelInfo { id: 0, name: "Playground".into() }]);
+        let h = History::load(path.clone(), 3, &channels(&["Lobby", "Playground"]));
+        assert_eq!((texts(&h, 0).len(), texts(&h, 1)), (0, ["in games", "after"].map(String::from).to_vec()), "renamed");
+
         History::load(path.clone(), 0, &channels(&["Games"])).add(0, line("x"));
         assert!(!path.exists(), "turned off, but still kept");
         std::fs::remove_dir_all(dir).unwrap();
@@ -163,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_channels_history_fits_in_one_frame() {
-        let h = History { keep: 1000, path: PathBuf::new(), names: HashMap::new(), inner: Mutex::default() };
+        let h = History { keep: 1000, path: PathBuf::new(), inner: Mutex::default() };
         for _ in 0..1000 {
             h.add(0, line(&"x".repeat(duskhope_protocol::MAX_CHAT_LEN)));
         }

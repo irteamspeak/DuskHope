@@ -55,19 +55,98 @@ pub struct OldLine {
 /// connection, so newer ones are only sent to those who said that they know them.
 ///
 /// * 1: away and history
-pub const LEVEL: u8 = 1;
+/// * 2: accounts, roles, channels that change, moderation, and taking up a lost session again
+pub const LEVEL: u8 = 2;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
-/// The first frame of a control connection. Servers of version 0.1.0 don't look at the level behind it.
-pub fn encode_login(name: &str, password: &str) -> Result<Vec<u8>, ProtoError> {
-    encode_frame(&(Hello::Control { name: name.into(), password: password.into() }, LEVEL))
+pub const MAX_NAME_LEN: usize = 32;
+/// The longest reason for a kick or a ban, in characters.
+pub const MAX_REASON_LEN: usize = 80;
+/// Of an account, in characters and in bytes.
+pub const MIN_SECRET_LEN: usize = 8;
+pub const MAX_SECRET_LEN: usize = 128;
+
+/// What somebody may do on the server. Each one may do what those before it may.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Role {
+    /// Has no account.
+    #[default]
+    Guest,
+    Member,
+    /// Moves, kicks and bans those below.
+    Moderator,
+    /// Also changes channels and roles.
+    Admin,
+}
+
+impl Role {
+    /// Whether this one may move, kick or ban the other.
+    pub fn over(self, other: Role) -> bool {
+        self >= Role::Moderator && self > other
+    }
+}
+
+/// Who may enter a channel, and with that read and hear what is in it. Admins always may.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Access {
+    #[default]
+    Everyone,
+    Members,
+    Moderators,
+    /// These accounts.
+    Only(Vec<String>),
+}
+
+/// Level 2. A channel as one person sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub name: String,
+    /// Not everyone may enter.
+    pub closed: bool,
+    /// We may.
+    pub open_to_us: bool,
+    /// Only admins are told the details.
+    pub access: Option<Access>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub name: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BanInfo {
+    pub id: u32,
+    pub name: String,
+    pub by: String,
+    pub reason: String,
+    /// `None`: until somebody lifts it.
+    pub until_ms: Option<u64>,
+}
+
+/// What follows the level in a login, from level 2 on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Login {
+    /// The password of the account with our name.
+    pub account: Option<String>,
+    /// The file token of a session that lost its connection, to go on with that one.
+    pub resume: Option<[u8; 16]>,
+}
+
+/// The first frame of a control connection. Older servers don't look at what is behind the hello.
+pub fn encode_login(name: &str, password: &str, login: &Login) -> Result<Vec<u8>, ProtoError> {
+    encode_frame(&(Hello::Control { name: name.into(), password: password.into() }, LEVEL, login))
 }
 
 /// The first frame of any connection, and the level of who sent it.
-pub fn decode_hello(body: &[u8]) -> Result<(Hello, u8), ProtoError> {
+pub fn decode_hello(body: &[u8]) -> Result<(Hello, u8, Login), ProtoError> {
     let (hello, rest) = postcard::take_from_bytes(body)?;
-    Ok((hello, rest.first().copied().unwrap_or(0)))
+    let Some((&level, rest)) = rest.split_first() else { return Ok((hello, 0, Login::default())) };
+    let login = if level >= 2 { postcard::take_from_bytes(rest)?.0 } else { Login::default() };
+    Ok((hello, level, login))
 }
 
 /// First frame on every TCP connection: says what the connection is for.
@@ -84,6 +163,23 @@ pub enum ClientMsg {
     Ping(u64),
     /// Level 1. `None` when back.
     Away(Option<String>),
+    // The rest is level 2.
+    /// Make an account out of our name, or give the one we have another password.
+    SetSecret(String),
+    /// Become an admin with the key that the server printed.
+    UseKey(String),
+    AddChannel { name: String, access: Access },
+    EditChannel { id: ChannelId, name: String, access: Access },
+    DropChannel(ChannelId),
+    Move { user: UserId, channel: ChannelId },
+    Kick { user: UserId, reason: String },
+    /// For so many minutes, or until it is lifted.
+    Ban { user: UserId, reason: String, minutes: Option<u32> },
+    Unban(u32),
+    SetRole { account: String, role: Role },
+    DropAccount(String),
+    /// Ask for [`ServerMsg::People`].
+    People,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +207,19 @@ pub enum ServerMsg {
     UserAway { user: UserId, away: Option<String> },
     /// Level 1. Sent before we are moved into the channel.
     History { channel: ChannelId, lines: Vec<OldLine> },
+    // The rest is level 2.
+    /// Sent after the welcome for everyone who is not a guest, and whenever it changes.
+    UserRole { user: UserId, role: Role },
+    /// All of them, whenever something about them changes.
+    Channels(Vec<Channel>),
+    /// To [`ClientMsg::SetSecret`].
+    SecretSet(Result<(), String>),
+    /// To [`ClientMsg::UseKey`].
+    KeyUsed(Result<(), String>),
+    /// The accounts and bans, for an admin. Moderators only get the bans.
+    People { accounts: Vec<AccountInfo>, bans: Vec<BanInfo> },
+    /// We were kicked or banned. The connection ends.
+    Removed { by: String, reason: String, banned: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,11 +278,22 @@ mod tests {
 
     #[test]
     fn old_and_new_versions_understand_each_others_login() {
-        let new = encode_login("ali", "secret").unwrap();
+        let login = Login { account: Some("s".into()), resume: Some([7; 16]) };
+        let new = encode_login("ali", "secret", &login).unwrap();
         assert!(matches!(decode_body::<Hello>(&new[4..]).unwrap(), Hello::Control { name, password } if name == "ali" && password == "secret"));
-        assert!(matches!(decode_hello(&new[4..]).unwrap(), (Hello::Control { .. }, LEVEL)));
-        let old = encode_frame(&Hello::Control { name: "ali".into(), password: "secret".into() }).unwrap();
-        assert!(matches!(decode_hello(&old[4..]).unwrap(), (Hello::Control { .. }, 0)));
+        assert!(matches!(decode_hello(&new[4..]).unwrap(), (Hello::Control { .. }, LEVEL, l) if l == login));
+        let hello = Hello::Control { name: "ali".into(), password: "secret".into() };
+        let old = encode_frame(&hello).unwrap();
+        assert!(matches!(decode_hello(&old[4..]).unwrap(), (Hello::Control { .. }, 0, l) if l == Login::default()));
+        let level_1 = encode_frame(&(hello, 1u8)).unwrap();
+        assert!(matches!(decode_hello(&level_1[4..]).unwrap(), (Hello::Control { .. }, 1, l) if l == Login::default()));
+    }
+
+    #[test]
+    fn roles_rule_over_those_below() {
+        assert!(Role::Admin.over(Role::Moderator) && Role::Moderator.over(Role::Guest));
+        assert!(!Role::Admin.over(Role::Admin) && !Role::Moderator.over(Role::Moderator));
+        assert!(!Role::Member.over(Role::Guest));
     }
 
     #[test]

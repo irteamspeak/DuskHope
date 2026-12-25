@@ -69,10 +69,10 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: FileReq) -> anyhow::
             reply(&mut sock, FileResp::Ok { size }).await
         }
         FileReq::Download { token, id } => {
-            if state.auth_token(&token).is_none() {
+            let Some(user) = state.auth_token(&token) else {
                 return reply(&mut sock, FileResp::Err("unauthorized".into())).await;
-            }
-            let Some(info) = state.file(id) else {
+            };
+            let Some(info) = state.file(&user, id) else {
                 return reply(&mut sock, FileResp::Err("no such file".into())).await;
             };
             let mut f = File::open(state.files_dir.join(format!("{}.bin", info.id))).await?;
