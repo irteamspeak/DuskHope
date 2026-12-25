@@ -15,7 +15,7 @@ use crate::{
     theme::{self, BG, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT},
 };
 
-const WIDTH: f32 = 320.0;
+pub const WIDTH: f32 = 320.0;
 
 pub fn role_name(role: Role) -> &'static str {
     match role {
@@ -182,13 +182,13 @@ pub fn has_channel_menu(s: &Session, c: &ChannelNode, rights: &Rights) -> bool {
 
 // ───────────────────────── dialogs ─────────────────────────
 
-fn title(ui: &mut Ui, text: &str) {
+pub fn title(ui: &mut Ui, text: &str) {
     let line = theme::line(ui, text, theme::semibold(15.0), TEXT, WIDTH);
     ui.label(line);
 }
 
 /// A box to type in. Returns true when Enter was pressed there.
-fn field(ui: &mut Ui, id: &str, text: &mut String, hint: &str, password: bool, focus: &mut bool) -> bool {
+pub fn field(ui: &mut Ui, id: &str, text: &mut String, hint: &str, password: bool, focus: &mut bool) -> bool {
     let r = Frame::new().fill(BG).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
         theme::text_box(ui, Some(egui::Id::unique(("manage", id))), text, password, |edit| {
             edit.hint_text(RichText::new(hint).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
@@ -296,9 +296,12 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 shorten(&mut ask.input, MAX_REASON_LEN);
                 let note = match s.client.kind {
                     ServerKind::Dusk => tr("Also keeps out others on the same internet connection."),
-                    ServerKind::TeamSpeak => tr("A ban on TeamSpeak can't be lifted from this app."),
+                    ServerKind::TeamSpeak if s.client.rights().bans => tr("You can lift it again under “Admin key”."),
+                    ServerKind::TeamSpeak => "",
                 };
-                ui.label(RichText::new(note).size(12.5).color(MUTED));
+                if !note.is_empty() {
+                    ui.label(RichText::new(note).size(12.5).color(MUTED));
+                }
                 (Some(tr("Ban")), DANGER)
             }
             Question::Channel(form) => {
@@ -331,7 +334,10 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 (Some(tr("Delete channel")), DANGER)
             }
             Question::People => {
-                people(ui, s, &mut out);
+                match s.client.kind {
+                    ServerKind::Dusk => people(ui, s, &mut out),
+                    ServerKind::TeamSpeak => crate::bans::show(ui, &mut s.bans, &mut out),
+                }
                 (None, TEXT)
             }
             Question::ChannelPassword { .. } | Question::Poke { .. } => (None, TEXT),
@@ -561,6 +567,9 @@ pub fn start(s: &mut Session, what: Question) {
     let accounts = matches!(what, Question::People | Question::Channel(_)) && s.client.kind == ServerKind::Dusk;
     if accounts {
         s.people = None;
+        s.client.manage(Manage::People);
+    } else if matches!(what, Question::People) {
+        s.bans = Default::default();
         s.client.manage(Manage::People);
     }
     let name = match &what {

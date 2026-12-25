@@ -824,7 +824,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 toggle(ui, icon::CONFETTI, tr("Soundboard"), Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, tr("Music bot"), Dock::Music);
-                    crate::key::button(ui, &s.client, &mut s.key, narrow);
+                    show_people = crate::key::button(ui, &s.client, &mut s.key, narrow);
                 } else if let Some(me) = s.users.get(&s.me).filter(|_| s.client.supports_accounts()) {
                     show_people = manage::account_button(ui, &s.client, me, &mut s.account, &mut s.key, narrow);
                 }

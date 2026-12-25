@@ -150,6 +150,8 @@ pub struct Session {
     pub new_secret: Option<String>,
     /// Accounts and bans, once asked for.
     pub people: Option<(Vec<AccountInfo>, Vec<BanInfo>)>,
+    /// Those of a TeamSpeak server, once asked for.
+    pub bans: crate::bans::Bans,
     /// It is over, and this is why.
     pub disconnected: Option<String>,
     pub talks: Vec<Talk>,
@@ -214,6 +216,7 @@ impl Session {
             account: Default::default(),
             new_secret: None,
             people: None,
+            bans: Default::default(),
             disconnected: None,
             talks: Vec::new(),
             talk: None,
@@ -588,6 +591,8 @@ impl Session {
             }
             Event::SecretSet(r) => self.new_secret = self.account.answer(r.map_err(|e| problem(&e))),
             Event::People { accounts, bans } => self.people = Some((accounts, bans)),
+            Event::Bans(r) => self.bans.listed(r),
+            Event::BanLifted(r) => self.bans.lifted(r),
             Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
             Event::Transfer(_) => {}
         }

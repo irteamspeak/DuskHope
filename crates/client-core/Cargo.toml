@@ -27,7 +27,9 @@ time = { version = "0.3", default-features = false, features = ["large-dates"] }
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1.45"
-tsclientlib = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5", version = "0.2.0", default-features = false, features = ["audio"] }
+tsclientlib = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5", version = "0.2.0", default-features = false, features = ["audio", "unstable"] }
+# Part of tsclientlib, for what that leaves out.
+tsproto = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5" }
 tsproto-packets = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5", version = "0.1.0" }
 tsproto-types = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f45a7137db7793ba5593a321df400d53e5", version = "0.1.0" }
 webpki-roots = "1.0.12"

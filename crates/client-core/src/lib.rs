@@ -8,6 +8,8 @@ mod files_e2e;
 mod mixer;
 mod sound;
 #[cfg(test)]
+mod bans_e2e;
+#[cfg(test)]
 mod key_e2e;
 #[cfg(test)]
 mod manage_e2e;
@@ -25,6 +27,7 @@ mod status;
 mod tls;
 mod transfer;
 mod ts;
+mod ts_bans;
 mod ts_files;
 #[cfg(test)]
 mod ts_files_e2e;
@@ -39,6 +42,7 @@ pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
 pub use ts_link::{clean_name, shared_files};
 pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
+pub use ts_bans::ServerBan;
 
 use std::{
     net::{SocketAddr, ToSocketAddrs},
@@ -132,6 +136,8 @@ pub struct Rights {
     /// Move and kick people.
     pub people: bool,
     pub ban: bool,
+    /// See the bans and lift them.
+    pub bans: bool,
     /// Ask to speak where not everyone may (TeamSpeak).
     pub ask_to_speak: bool,
     /// Let others speak there (TeamSpeak).
@@ -170,12 +176,14 @@ pub enum Manage {
     AskToSpeak(bool),
     /// Let somebody speak in their channel, or no longer (TeamSpeak).
     LetSpeak { user: UserId, speak: bool },
+    /// Lift a ban with all its entries, which [`Event::BanLifted`] answers (TeamSpeak).
+    LiftBan(Vec<u32>),
+    /// Ask for [`Event::People`], or on TeamSpeak for [`Event::Bans`].
+    People,
     // The rest is for DuskHope.
     Unban(u32),
     SetRole { account: String, role: Role },
     DropAccount(String),
-    /// Ask for [`Event::People`].
-    People,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +246,10 @@ pub enum Event {
     SecretSet(Result<(), String>),
     /// The answer to [`Manage::People`].
     People { accounts: Vec<AccountInfo>, bans: Vec<BanInfo> },
+    /// The answer to [`Manage::People`] on TeamSpeak. It also comes after a ban was lifted.
+    Bans(Result<Vec<ServerBan>, String>),
+    /// The answer to [`Manage::LiftBan`].
+    BanLifted(Result<(), String>),
     /// We were kicked or banned, which ends the connection.
     Removed { by: String, reason: String, banned: bool },
     Transfer(Transfer),
@@ -715,7 +727,7 @@ impl Client {
             Net::Dusk(_) => {
                 let role = *self.shared.role.lock();
                 let (admin, staff) = (role == Role::Admin, role >= Role::Moderator);
-                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, roles: admin, ..Default::default() }
+                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, ..Default::default() }
             }
             Net::Ts(_) => self.shared.rights.lock().clone(),
         }
@@ -740,7 +752,7 @@ impl Client {
             Manage::SetRole { account, role } => ClientMsg::SetRole { account, role },
             Manage::DropAccount(account) => ClientMsg::DropAccount(account),
             Manage::People => ClientMsg::People,
-            Manage::Group { .. } | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
+            Manage::Group { .. } | Manage::LiftBan(_) | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
         });
     }
 

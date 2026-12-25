@@ -1676,6 +1676,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tsclientlib",
+ "tsproto",
  "tsproto-packets",
  "tsproto-types",
  "webpki-roots",

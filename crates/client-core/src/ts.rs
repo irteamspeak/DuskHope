@@ -14,6 +14,7 @@ use std::{
 use crossbeam_channel::Sender;
 use futures::StreamExt;
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tsclientlib::{
     data,
@@ -28,6 +29,7 @@ use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio,
 use crate::{
     mixer::Mixer,
     status::Status,
+    ts_bans,
     ts_files::{self, Files},
     ts_link, ts_looks::Looks, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
 };
@@ -89,6 +91,13 @@ fn load_identity(path: &PathBuf) -> Identity {
         write_private(path, t.as_bytes());
     }
     id
+}
+
+/// Servers keep this with a ban and refuse everybody who sends the same. The library has one for all who use it,
+/// so the first ban would keep out everybody with DuskHope. Ours says nothing about the device.
+fn hardware_id(identity: &Identity) -> String {
+    let hash = crate::tls::hex(&Sha256::digest(format!("DuskHope {}", identity.key().to_pub().get_uid())));
+    format!("{},{}", &hash[..32], &hash[32..])
 }
 
 /// Where the identity is stored, or `None` when it could not be saved: server groups belong to
@@ -160,6 +169,9 @@ enum Pending {
     Chat { channel: u32, text: String },
     Private { to: u32, name: String, text: String },
     Poke { name: String },
+    Bans,
+    /// The other entries of the ban, which are next.
+    Lift(Vec<u32>),
     /// What went wrong, if it does.
     Manage(&'static str),
     /// Telling the others about a file.
@@ -172,6 +184,8 @@ impl Pending {
         match self {
             Self::Key => Event::PrivilegeKey(Err(format!("The server refused the key: {why}"))),
             Self::Join { .. } => Event::ServerError(format!("could not switch channel: {why}")),
+            Self::Bans => Event::Bans(Err(why.into())),
+            Self::Lift(_) => Event::BanLifted(Err(why.into())),
             Self::Manage(what) => Event::ServerError(format!("{what}: {why}")),
             Self::Share { .. } => Event::ServerError(format!("the file is there, but the others were not told: {why}")),
             Self::Poke { name } => Event::ServerError(format!("could not poke {name}: {why}")),
@@ -259,6 +273,7 @@ impl Powers {
             // It does not tell this. Whoever looks after channels or people mostly can.
             people: ban || edit_channels || drop_channels || !groups.is_empty(),
             ban,
+            bans: self.may("b_client_ban_list"),
             ask_to_speak: self.may("b_client_request_talker"),
             let_speak: self.may("b_client_set_flag_talker"),
             roles: false,
@@ -340,7 +355,7 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             cmd.write_arg("client_is_talker", &u8::from(speak));
             ("could not change who may speak", cmd)
         }
-        Manage::Unban(_) | Manage::SetRole { .. } | Manage::DropAccount(_) | Manage::People => return None,
+        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::DropAccount(_) | Manage::People => return None,
     })
 }
 
@@ -587,7 +602,8 @@ async fn run(
         Some(a) => a.into(),
         None => p.address.clone().into(),
     };
-    let mut opts = Connection::build(address).name(p.nickname.clone()).identity(identity).version(SYSTEM.1);
+    let hardware = hardware_id(&identity);
+    let mut opts = Connection::build(address).name(p.nickname.clone()).identity(identity).version(SYSTEM.1).hardware_id(hardware);
     if !p.password.is_empty() {
         opts = opts.password(p.password.clone());
     }
@@ -622,7 +638,9 @@ async fn run(
             }
         }
     }
+    let bans = ts_bans::Inbox::default();
     introduce(&mut con);
+    bans.listen(&mut con);
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
@@ -790,6 +808,21 @@ async fn run(
                     Err(e) => emit(Event::PrivilegeKey(Err(format!("The key was not sent: {e}")))),
                 }
             }
+            Next::Cmd(Some(TsCmd::Manage(Manage::People))) => match bans.ask(&mut con) {
+                Ok(handle) => {
+                    pending.insert(handle, (Instant::now(), Pending::Bans));
+                }
+                Err(e) => emit(Pending::Bans.failed(&e)),
+            },
+            Next::Cmd(Some(TsCmd::Manage(Manage::LiftBan(mut ids)))) => {
+                let Some(id) = ids.pop() else { continue };
+                match ts_bans::lift(&mut con, id) {
+                    Ok(handle) => {
+                        pending.insert(handle, (Instant::now(), Pending::Lift(ids)));
+                    }
+                    Err(e) => emit(Pending::Lift(ids).failed(&e)),
+                }
+            }
             Next::Cmd(Some(TsCmd::Manage(what))) => {
                 match con.get_state().ok().and_then(|st| management(st, &powers, what)) {
                     Some((failed, cmd)) => match cmd.send_with_result(&mut con) {
@@ -838,6 +871,7 @@ async fn run(
                         lost = false;
                         powers = Powers::default();
                         introduce(&mut con);
+                        bans.listen(&mut con);
                         if let Ok(st) = con.get_state() {
                             me = st.own_client.0 as u32;
                             emit(Event::Reconnected);
@@ -902,6 +936,30 @@ async fn run(
                     }
                     (Some(Pending::Private { to, name, text }), Ok(())) => {
                         emit(Event::Private { with: to, name, from: me, text, ts_ms: now_ms() })
+                    }
+                    // The error is for an empty list.
+                    (Some(Pending::Bans), Ok(()) | Err(TsError::DatabaseEmptyResult)) => {
+                        let me = con.get_state().ok().and_then(|st| Some(st.clients.get(&st.own_client)?.database_id.0));
+                        let ours = |by| powers.may("b_client_ban_delete") || (powers.may("b_client_ban_delete_own") && Some(by) == me);
+                        emit(Event::Bans(Ok(bans.take(ours))));
+                    }
+                    // One that is gone already is fine too.
+                    (Some(Pending::Lift(mut rest)), Ok(()) | Err(TsError::BanInvalidId)) => {
+                        let next = rest.pop();
+                        let sent = match next {
+                            Some(id) => ts_bans::lift(&mut con, id),
+                            None => {
+                                emit(Event::BanLifted(Ok(())));
+                                bans.ask(&mut con)
+                            }
+                        };
+                        let wait = if next.is_some() { Pending::Lift(rest) } else { Pending::Bans };
+                        match sent {
+                            Ok(handle) => {
+                                pending.insert(handle, (Instant::now(), wait));
+                            }
+                            Err(e) => emit(wait.failed(&e)),
+                        }
                     }
                     (Some(Pending::Key), Ok(())) => emit(Event::PrivilegeKey(Ok(()))),
                     // The server does not echo our own messages back.
@@ -972,6 +1030,15 @@ mod tests {
         let text = "VoiceTeam music bot\nserver:s1\nnonce:n1";
         let hex = |b: Vec<u8>| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
         println!("VECTOR {} {} {}", hex(id.key().to_pub().to_short()), hex(id.key().clone().sign(text.as_bytes())), id.key().to_pub().get_uid());
+    }
+
+    #[test]
+    fn everybody_has_their_own_hardware_id() {
+        use super::{hardware_id, Identity};
+        let (a, b) = (Identity::create(), Identity::create());
+        assert_eq!(hardware_id(&a), hardware_id(&a));
+        assert_ne!(hardware_id(&a), hardware_id(&b));
+        assert_eq!(hardware_id(&a).split(',').map(str::len).collect::<Vec<_>>(), [32, 32]);
     }
 
     #[test]

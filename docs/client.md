@@ -116,8 +116,10 @@ break it.
   view and kept in the cache folder (50 MB at most). Your own picture has to be set in TeamSpeak's client.
 
 - **Managing**: the same menus add, change and delete channels, move, kick and ban people, and give groups.
-  You see what your permissions allow, as far as the server tells; for the rest it answers with a refusal. A
-  ban can't be lifted from the app.
+  You see what your permissions allow, as far as the server tells; for the rest it answers with a refusal.
+- **Bans**: under *Admin key* above the chat, if you may see them. TeamSpeak has up to three entries for one
+  ban (address, identity, myTeamSpeak account); the app shows them as one and lifts them together. After several
+  quick attempts to come back the server refuses an address for a few minutes, with or without a ban.
 
 If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
 server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity,

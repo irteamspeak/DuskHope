@@ -44,8 +44,8 @@ fn field() -> egui::Id {
     egui::Id::unique("privilege-key")
 }
 
-/// The header button and its popup. `narrow` leaves only the icon.
-pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
+/// The header button and its popup. `narrow` leaves only the icon. Returns true to show the bans.
+pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) -> bool {
     let b = if narrow {
         theme::icon_button(ui, icon::KEY, tr("Admin key"), SUBTLE)
     } else {
@@ -65,6 +65,7 @@ pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
     if open.is_none() {
         form.forget(ui);
     }
+    open.is_some_and(|r| r.inner)
 }
 
 /// The box for the key, its button and what the server said.
@@ -96,7 +97,7 @@ pub fn entry(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
     };
 }
 
-fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
+fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) -> bool {
     ui.set_width(292.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
@@ -108,4 +109,9 @@ fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
     if form.unsaved {
         ui.label(RichText::new(tr("Not saved on this device: the group is lost when you close DuskHope.")).size(12.0).color(DANGER));
     }
+    let bans = client.rights().bans && ui.add_sized([292.0, 34.0], egui::Button::new(theme::with_icon(icon::PROHIBIT, tr("Bans"), 13.5, TEXT))).clicked();
+    if bans {
+        ui.close();
+    }
+    bans
 }

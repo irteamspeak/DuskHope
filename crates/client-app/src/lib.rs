@@ -1,4 +1,5 @@
 mod archive;
+mod bans;
 mod bidi;
 mod chat_ui;
 #[cfg(not(target_os = "android"))]
