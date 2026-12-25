@@ -15,7 +15,7 @@ use crate::{
     faces::Faces,
     human,
     i18n::{problem, tr, trf},
-    manage,
+    manage, search_ui,
     music::{is_bot, Here, Music},
     files::{self, Chosen},
     pictures::Source,
@@ -70,6 +70,10 @@ impl Panels {
         if self.page.take().is_some() || s.viewing.take().is_some() || s.reply.take().is_some() || s.ask.take().is_some() || self.dock.take().is_some() {
             return true;
         }
+        if s.search.open {
+            s.search.close();
+            return true;
+        }
         // Both: a private chat is open and in front.
         let talk = s.talk.take().is_some();
         std::mem::take(&mut self.chat) || talk
@@ -114,6 +118,11 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
 pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
     s.faces.poll(&ctx, &s.client, s.users.get(&s.me).map_or(&[], |u| &u.groups));
+    if panels.page.is_none() && search_ui::keys(&ctx, s) {
+        // Where there is no room for both, the chat comes to the front.
+        panels.chat = true;
+        panels.dock = panels.dock.filter(|_| ui.available_width() >= DOCK_BESIDE_CHAT + 264.0);
+    }
     question(&ctx, s);
     chat_ui::viewer(&ctx, s);
     for c in files::take() {
@@ -198,6 +207,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         Some(i) => talk_header(ui, s, i, panels, narrow),
         None => channel_header(ui, s, my_ch, panels, narrow),
     }
+    search_ui::bar(ui, s);
     chat_ui::composer(ui, s);
     // The voice controls are out of sight.
     if narrow && signs::silent(s) {
@@ -208,7 +218,11 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
         egui::Panel::bottom("transfers").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| transfers(ui, s));
     }
-    egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| chat_ui::chat(ui, s));
+    egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| {
+        if !search_ui::results(ui, s) {
+            chat_ui::chat(ui, s);
+        }
+    });
     leave
 }
 
@@ -775,6 +789,7 @@ fn talk_header(ui: &mut Ui, s: &mut Session, i: usize, panels: &mut Panels, narr
             let title = theme::line(ui, &s.talks[i].name, theme::semibold(16.0), TEXT, ui.available_width() - 130.0);
             ui.label(title);
             ui.label(RichText::new(tr("Private")).size(12.0).color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| search_ui::button(ui, s));
         });
     });
 }
@@ -794,7 +809,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 panels.chat = false;
             }
             let dock = &mut panels.dock;
-            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - if narrow { 220.0 } else { 300.0 });
+            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - if narrow { 220.0 } else { 300.0 } - if s.files.iter().any(|f| f.channel == my_ch) { 40.0 } else { 0.0 });
             ui.label(title);
             ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text(tr("People in this channel"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -805,6 +820,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                     }
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
+                search_ui::button(ui, s);
                 toggle(ui, icon::CONFETTI, tr("Soundboard"), Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, tr("Music bot"), Dock::Music);

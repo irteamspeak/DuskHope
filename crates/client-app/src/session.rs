@@ -100,7 +100,7 @@ pub enum Question {
 
 impl ChatLine {
     /// Without an id yet.
-    fn new(from: String, text: &str, ts_ms: u64, system: bool) -> Self {
+    pub fn new(from: String, text: &str, ts_ms: u64, system: bool) -> Self {
         let (quote, Text { text, spans }, files) = if system {
             (None, Text::plain(text), Vec::new())
         } else {
@@ -160,6 +160,7 @@ pub struct Session {
     pub ask: Option<Ask>,
     /// The next message answers this one.
     pub reply: Option<Quote>,
+    pub search: crate::search::Search,
     pub pictures: Pictures,
     pub faces: Faces,
     /// Shown large.
@@ -219,6 +220,7 @@ impl Session {
             focus_composer: false,
             ask: None,
             reply: None,
+            search: Default::default(),
             pictures: Pictures::default(),
             viewing: None,
             away_text: String::new(),

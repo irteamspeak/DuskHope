@@ -537,6 +537,9 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("The site it is on will see your internet address.", "سایتِ عکس، نشانی اینترنتی (IP) تو را می‌بیند."),
     ("Show the picture", "نمایش عکس"),
     ("The picture could not be loaded", "عکس بارگیری نشد"),
+    // Searching
+    ("Search in this chat", "جستجو در این گفتگو"),
+    ("Only the open chat is searched.", "فقط همین گفتگوی باز جستجو می‌شود."),
     // Accounts and managing the server
     ("Account password", "رمز حساب"),
     ("This name has an account there", "این نام آنجا حساب دارد"),

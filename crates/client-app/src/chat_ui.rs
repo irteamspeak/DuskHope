@@ -159,7 +159,14 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
     let mut act = None;
     // Every chat has its own place to scroll to.
     let place = (s.talk, my_channel);
-    egui::ScrollArea::vertical().id_salt(place).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+    let jump = &mut s.search.jump;
+    let mut area = egui::ScrollArea::vertical().id_salt(place).stick_to_bottom(true).auto_shrink([false, false]);
+    if let Some(to) = jump.as_ref().and_then(|j| j.offset()) {
+        area = area.vertical_scroll_offset(to).stick_to_bottom(false);
+    }
+    let mut found = None;
+    let area = area.show(ui, |ui| {
+        let start = ui.cursor().top();
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
         ui.style_mut().interaction.selectable_labels = true;
         let clip = ui.clip_rect().expand(100.0);
@@ -172,10 +179,15 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
             let l = &mut lines[i];
             let h = l.height.unwrap_or(if first && !l.system { 52.0 } else { 24.0 });
             let top = ui.cursor().top();
+            let light = jump.as_ref().filter(|j| j.line == l.id).and_then(|j| j.light());
+            if light.is_some() {
+                found = Some(top - start);
+            }
             if top + h < clip.top() || top > clip.bottom() {
                 ui.allocate_space(egui::vec2(1.0, h));
                 continue;
             }
+            let behind = ui.painter().add(egui::Shape::Noop);
             let r = ui.push_id(l.id, |ui| {
                 // Around the text too, or it is hard to hit with a finger. Below what the message has in it.
                 if !l.system {
@@ -186,6 +198,10 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
             });
             let r = r.response.rect;
             l.height = Some(r.height());
+            if let Some(light) = light {
+                let lit = Rect::from_x_y_ranges(ui.clip_rect().x_range().shrink(6.0), r.top() + 1.0..=r.bottom() + 3.0);
+                ui.painter().set(behind, egui::Shape::rect_filled(lit, CornerRadius::same(8), ACCENT.gamma_multiply(0.3 * light)));
+            }
             if !l.system && ui.rect_contains_pointer(r) {
                 let button = Rect::from_min_size(Pos2::new(ui.clip_rect().right() - 46.0, r.bottom() - 28.0), Vec2::splat(28.0));
                 let resp = ui.interact(button, ui.scope_id().with(("reply", l.id)), Sense::click());
@@ -199,6 +215,13 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         }
         ui.add_space(6.0);
     });
+    if let Some(j) = jump {
+        match found {
+            Some(top) => j.drawn(top, area.inner_rect.height()),
+            None => *jump = None,
+        }
+        ui.ctx().request_repaint();
+    }
     match act {
         Some(Act::Reply(q)) => {
             s.reply = Some(q);
@@ -473,7 +496,7 @@ pub fn viewer(ctx: &egui::Context, s: &mut Session) {
 }
 
 /// Local time of day, with the date if that is not today.
-fn clock(ts_ms: u64) -> String {
+pub fn clock(ts_ms: u64) -> String {
     use chrono::{Local, TimeZone};
     let Some(t) = Local.timestamp_millis_opt(ts_ms as i64).single() else { return String::new() };
     let format = if t.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%Y-%m-%d %H:%M" };

@@ -24,6 +24,8 @@ mod notify;
 #[cfg(not(target_os = "android"))]
 mod overlay;
 mod pictures;
+mod search;
+mod search_ui;
 mod session;
 mod session_ui;
 mod settings;

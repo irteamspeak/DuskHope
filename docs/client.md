@@ -142,6 +142,10 @@ upgraded.
   servers keep none, so the app saves what it sees there on your device: up to 1,000 messages of every
   channel and person, not encrypted. What was written while you were away is not in it. Under *Settings →
   App* you can turn this off and delete everything saved.
+- **Search** with the magnifier above the chat, or Ctrl+F. It looks in the open chat only, in everything the
+  app has of it: messages, names of people and of files. Every word has to be there, in any order. Persian is
+  found however it was typed: ي or ی, with or without half-space and diacritics, and with any digits. Click a
+  result to see it in the chat; Enter goes to the next older one, and Esc closes the search.
 - **Away**: click your own name to tell the others that you are away, and why. It also mutes you until you
   are back.
 
