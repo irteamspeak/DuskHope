@@ -48,6 +48,13 @@ fn android_main(app: AndroidApp) {
         let on_chosen = NativeMethod { name: "onChosen".into(), sig: "([Ljava/lang/String;)V".into(), fn_ptr: on_chosen as *mut _ };
         env.register_native_methods(&files, &[on_chosen])?;
         env.call_static_method(&files, "clean", "(Landroid/app/Activity;)V", &[activity.into()])?;
+        let links = load_class(env, activity, "app.duskhope.client.LinkActivity")?;
+        let on_link = NativeMethod { name: "onLink".into(), sig: "(Ljava/lang/String;)V".into(), fn_ptr: on_link as *mut _ };
+        env.register_native_methods(&links, &[on_link])?;
+        let link = env.call_static_method(&links, "take", "()Ljava/lang/String;", &[])?.l()?;
+        if let Some(link) = optional(env, link)? {
+            crate::invite::opened(&link);
+        }
         let view = make_text_input(env, activity)?;
         *VIEW.lock().unwrap() = Some(view);
         Ok(())
@@ -176,6 +183,16 @@ pub fn export_file(copy: std::path::PathBuf, to: String) {
             tracing::warn!("download not saved: {e}");
         }
     });
+}
+
+/// Called by LinkActivity.
+extern "system" fn on_link(mut env: JNIEnv, _: JClass, link: JString) {
+    if let Ok(Some(link)) = optional(&mut env, link.into()) {
+        crate::invite::opened(&link);
+    }
+    if let Some(ctx) = &*UI.lock().unwrap() {
+        ctx.request_repaint();
+    }
 }
 
 /// Called by Files.

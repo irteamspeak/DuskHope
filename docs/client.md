@@ -71,6 +71,39 @@ A TeamSpeak identity is created on first use and stored next to the saved connec
 (`ts_identity.json` in the config dir); servers that require a high identity security level may need it
 upgraded.
 
+## Chat
+
+- **Reply** with the arrow next to a message, or from its menu (right click, or hold it on a phone). The
+  reply starts with a quote (`> Ali: …`), so people with TeamSpeak's own client can read it too.
+- **Pictures** shared on a DuskHope server show up in the chat. For a link to a picture there is a button,
+  because the site it is on sees your internet address once the picture is loaded.
+- **History**: a DuskHope server gives you the last messages of a channel when you enter it. TeamSpeak
+  servers keep none.
+- **Away**: click your own name to tell the others that you are away, and why. It also mutes you until you
+  are back.
+
+## Invite links
+
+The button next to the server's name copies a link like `duskhope://join?address=example.com&channel=5`. It
+never contains a password. Opening it brings people to that channel if they have saved the server, and
+otherwise fills in the connect screen, where they press Connect themselves. TeamSpeak's `ts3server://` links
+work too when pasted as the address.
+
+Many chat apps only make `https://` links clickable, so people may have to copy the link and paste it where
+the address goes. On macOS it always has to be pasted.
+
+## Staying around
+
+Behind the gear, also on the connect screen:
+
+- **Reconnect to the last server** when the app opens, unless you had left that server yourself. It tries for
+  about a minute.
+- **Start with the computer**, in the background.
+- **Closing the window keeps it running** in the system tray. Where there is no tray, closing still quits.
+
+Opening the app a second time shows the window that is already there. For two at once, give the second its own
+`DUSKHOPE_CONFIG_DIR`.
+
 ## Passwords and files
 
 Saved passwords are in the system's own store: Keychain, Credential Manager, Secret Service, or on Android

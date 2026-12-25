@@ -77,6 +77,15 @@ pub struct Settings {
     pub language: Option<Lang>,
     pub notify_messages: bool,
     pub notify_joins: bool,
+    /// Closing the window leaves the app in the system tray.
+    pub tray: bool,
+    /// When the app opens, go back to the server that we were on when it was closed.
+    pub reconnect: bool,
+    /// [`Profile::id`] of that server.
+    pub last: Option<String>,
+    /// Start with the computer. The system keeps this one.
+    #[serde(skip)]
+    pub autostart: bool,
     pub audio: AudioSettings,
     /// By the server's address.
     pub volumes: BTreeMap<String, Volumes>,
@@ -84,7 +93,17 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: None, notify_messages: true, notify_joins: true, audio: Default::default(), volumes: Default::default() }
+        Self {
+            language: None,
+            notify_messages: true,
+            notify_joins: true,
+            tray: false,
+            reconnect: false,
+            last: None,
+            autostart: false,
+            audio: Default::default(),
+            volumes: Default::default(),
+        }
     }
 }
 
@@ -94,7 +113,16 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let mut settings: Self = fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        {
+            settings.autostart = crate::desktop::starts_with_system();
+        }
+        #[cfg(target_os = "android")]
+        {
+            settings.autostart = false;
+        }
+        settings
     }
 
     pub fn save(&self) {
@@ -107,6 +135,8 @@ impl Settings {
 
 pub enum KeyMsg {
     Loaded(String, String),
+    /// All that were asked for have come.
+    Ready,
     Failed(String),
 }
 
@@ -175,9 +205,13 @@ impl Keychain {
                 match load_password(&id) {
                     Ok(Some(pw)) => send(KeyMsg::Loaded(id, pw)),
                     Ok(None) => {}
-                    Err(e) => return send(KeyMsg::Failed(trf("Saved passwords are unavailable: {}", &[&e]))),
+                    Err(e) => {
+                        send(KeyMsg::Failed(trf("Saved passwords are unavailable: {}", &[&e])));
+                        break;
+                    }
                 }
             }
+            send(KeyMsg::Ready);
         });
     }
 

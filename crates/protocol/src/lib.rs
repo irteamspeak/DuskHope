@@ -32,13 +32,42 @@ pub struct UserInfo {
     pub channel: ChannelId,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileInfo {
     pub id: FileId,
     pub name: String,
     pub size: u64,
     pub from: UserId,
     pub channel: ChannelId,
+}
+
+/// A message from before the reader came into the channel, or a file that was shared then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OldLine {
+    /// By name: they may be gone.
+    pub from: String,
+    pub text: String,
+    pub ts_ms: u64,
+    pub file: Option<FileInfo>,
+}
+
+/// What we understand beyond version 0.1.0, which does not know this number. Unknown messages end a
+/// connection, so newer ones are only sent to those who said that they know them.
+///
+/// * 1: away and history
+pub const LEVEL: u8 = 1;
+/// The longest away message, in characters. The same as TeamSpeak's.
+pub const MAX_AWAY_LEN: usize = 80;
+
+/// The first frame of a control connection. Servers of version 0.1.0 don't look at the level behind it.
+pub fn encode_login(name: &str, password: &str) -> Result<Vec<u8>, ProtoError> {
+    encode_frame(&(Hello::Control { name: name.into(), password: password.into() }, LEVEL))
+}
+
+/// The first frame of any connection, and the level of who sent it.
+pub fn decode_hello(body: &[u8]) -> Result<(Hello, u8), ProtoError> {
+    let (hello, rest) = postcard::take_from_bytes(body)?;
+    Ok((hello, rest.first().copied().unwrap_or(0)))
 }
 
 /// First frame on every TCP connection: says what the connection is for.
@@ -53,6 +82,8 @@ pub enum ClientMsg {
     Join { channel: ChannelId },
     Chat { text: String },
     Ping(u64),
+    /// Level 1. `None` when back.
+    Away(Option<String>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +105,12 @@ pub enum ServerMsg {
     FileShared(FileInfo),
     Pong(u64),
     Error(String),
+    /// Follows the welcome when the client is of level 1 or higher: what the server understands.
+    Level(u8),
+    /// Level 1. Also sent after the welcome for everyone who is away.
+    UserAway { user: UserId, away: Option<String> },
+    /// Level 1. Sent before we are moved into the channel.
+    History { channel: ChannelId, lines: Vec<OldLine> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +165,15 @@ mod tests {
             let f = encode_frame(&Hello::File(req)).unwrap();
             assert!(matches!(decode_body::<Hello>(&f[4..]).unwrap(), Hello::File(_)));
         }
+    }
+
+    #[test]
+    fn old_and_new_versions_understand_each_others_login() {
+        let new = encode_login("ali", "secret").unwrap();
+        assert!(matches!(decode_body::<Hello>(&new[4..]).unwrap(), Hello::Control { name, password } if name == "ali" && password == "secret"));
+        assert!(matches!(decode_hello(&new[4..]).unwrap(), (Hello::Control { .. }, LEVEL)));
+        let old = encode_frame(&Hello::Control { name: "ali".into(), password: "secret".into() }).unwrap();
+        assert!(matches!(decode_hello(&old[4..]).unwrap(), (Hello::Control { .. }, 0)));
     }
 
     #[test]

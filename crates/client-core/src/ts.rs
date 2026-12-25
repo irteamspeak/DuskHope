@@ -35,6 +35,7 @@ pub enum TsCmd {
     Chat(String),
     Private { to: u32, text: String },
     Poke { to: u32, text: String },
+    Away(Option<String>),
     Voice(Vec<u8>),
     VoiceEnd,
     /// Redeem a privilege ("admin") key. It is a secret: never log or store it.
@@ -214,7 +215,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32 })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone() })
         .collect();
     (channels, users)
 }
@@ -495,6 +496,15 @@ async fn run(
                     }
                     Some(Err(e)) => emit(wait.failed(&e)),
                     None => emit(wait.failed("they are not connected")),
+                }
+            }
+            // The library keeps it for when it has to connect again, and shows it to us like the others'.
+            Next::Cmd(Some(TsCmd::Away(away))) => {
+                let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientupdate");
+                cmd.write_arg("client_away", &u8::from(away.is_some()));
+                cmd.write_arg("client_away_message", &away.unwrap_or_default());
+                if let Err(e) = cmd.send(&mut con) {
+                    emit(Event::ServerError(format!("could not tell the others that you are away: {e}")));
                 }
             }
             Next::Cmd(Some(TsCmd::Chat(text))) => {

@@ -4,6 +4,7 @@
 //! then re-encrypted and forwarded to the other members of the sender's channel.
 
 mod files;
+mod history;
 mod limits;
 mod state;
 mod tls;
@@ -13,7 +14,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use duskhope_protocol::{
-    decode_body, encode_frame, ClientMsg, Hello, ServerMsg, MAX_CHAT_LEN, MAX_FRAME,
+    decode_body, decode_hello, encode_frame, ClientMsg, Hello, ServerMsg, MAX_CHAT_LEN, MAX_FRAME,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -64,6 +65,10 @@ struct Args {
     /// Channel names, comma separated; everyone starts in the first (also DUSKHOPE_CHANNELS).
     #[arg(long, env = "DUSKHOPE_CHANNELS", value_delimiter = ',')]
     channels: Vec<String>,
+    /// Messages kept per channel, for people who come in later; 0 keeps none. They are stored in
+    /// --files-dir (also DUSKHOPE_HISTORY).
+    #[arg(long, env = "DUSKHOPE_HISTORY", default_value_t = 200)]
+    history: usize,
     /// Keep the number of connected users in this file, so an update can wait for an empty server.
     #[arg(long)]
     status_file: Option<PathBuf>,
@@ -88,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
     let (used, last_file) = limits::scan_files(&args.files_dir)?;
     info!("{} MiB of {} MiB file storage used", used >> 20, args.max_storage_mib);
     let storage = limits::Storage::new(used, args.max_storage_mib << 20);
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone()));
+    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history));
     state.write_status(0);
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
@@ -179,7 +184,8 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
     let mut buf = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), read_frame(&mut sock, &mut buf)).await??;
 
-    match decode_body::<Hello>(&buf)? {
+    let (hello, level) = decode_hello(&buf)?;
+    match hello {
         Hello::Control { name, password } => {
             if let Some(want) = &state.password {
                 let correct = ct_eq(want.as_bytes(), password.as_bytes());
@@ -195,7 +201,7 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
                 }
             }
             drop(admitted);
-            control_session(state, sock, peer, name, idle).await
+            control_session(state, sock, peer, name, level, idle).await
         }
         Hello::File(req) => {
             drop(admitted);
@@ -209,6 +215,7 @@ async fn control_session(
     sock: Conn,
     peer: SocketAddr,
     name: String,
+    level: u8,
     idle: Duration,
 ) -> anyhow::Result<()> {
     let name: String = name.trim().chars().take(32).collect();
@@ -217,7 +224,7 @@ async fn control_session(
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (outbox, mut rx) = Outbox::new();
     let overflow = outbox.overflow.clone();
-    let session = state.add_session(name.clone(), outbox);
+    let session = state.add_session(name.clone(), level, outbox);
     info!("{peer}: {name} logged in as #{}", session.id);
 
     let writer = tokio::spawn(async move {
@@ -255,6 +262,7 @@ async fn control_session(
                         state.chat(&session, text);
                     }
                 }
+                ClientMsg::Away(away) => state.set_away(&session, away),
                 ClientMsg::Ping(n) => {
                     session.tx.send(ServerMsg::Pong(n));
                 }

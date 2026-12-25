@@ -18,8 +18,8 @@ From the [Releases page](https://github.com/irteamspeak/DuskHope/releases):
 | macOS, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack and run; unsigned, so allow it under Privacy & Security |
 | Android arm64 | `DuskHope-android-arm64.apk` | sideload |
 
-To try it on one machine: start a server, connect to `localhost:7878`, then open a second client under
-another name. Use headphones. More in [docs/client.md](docs/client.md).
+To try it on one machine: start a server, connect to `localhost:7878`, then open a second client
+(with `DUSKHOPE_CONFIG_DIR=/tmp/second`, or it shows the first one) under another name. Use headphones. More in [docs/client.md](docs/client.md).
 
 ## Run a server
 

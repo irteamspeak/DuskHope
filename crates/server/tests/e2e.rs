@@ -16,6 +16,8 @@ struct Guard(Child);
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.0.kill();
+        // Until it is gone, it may still take a connection meant for the next one.
+        let _ = self.0.wait();
     }
 }
 
@@ -366,4 +368,67 @@ fn survives_running_out_of_file_descriptors() {
     drop(held);
     assert!(matches!(login_as(port, "").1, ServerMsg::Welcome { .. }), "new logins work again");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn newer_clients_get_history_and_see_who_is_away() {
+    let port = 47_889;
+    let dir = std::env::temp_dir().join("duskhope-e2e-history");
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = || {
+        let server = Guard(
+            Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
+                .args(["--open", "--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.join("files").to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+                .spawn()
+                .unwrap(),
+        );
+        wait_for(port);
+        server
+    };
+    let new_login = |name: &str| {
+        let mut tcp = tls_connect(port);
+        tcp.write_all(&duskhope_protocol::encode_login(name, "").unwrap()).unwrap();
+        let ServerMsg::Welcome { user, .. } = read_msg(&mut tcp) else { panic!("no welcome") };
+        assert!(matches!(read_msg(&mut tcp), ServerMsg::Level(1)));
+        (tcp, user)
+    };
+    let send = |s: &mut Tls, m: ClientMsg| s.write_all(&encode_frame(&m).unwrap()).unwrap();
+    let history = |s: &mut Tls| {
+        let (channel, lines) = next(s, |m| if let ServerMsg::History { channel, lines } = m { Some((channel, lines)) } else { None });
+        (channel, lines.into_iter().map(|l| (l.from, l.text)).collect::<Vec<_>>())
+    };
+    let said = |from: &str, text: &str| (from.to_string(), text.to_string());
+
+    let server = start();
+    let (mut old, _) = login_as(port, "");
+    let (mut ali, ali_id) = new_login("ali");
+    send(&mut ali, ClientMsg::Away(Some(format!("  {}", "ن".repeat(100)))));
+    next(&mut ali, |m| matches!(m, ServerMsg::UserAway { .. }).then_some(()));
+    send(&mut ali, ClientMsg::Chat { text: "in the lobby".into() });
+    // A client of version 0.1.0 would end the connection at anything it does not know.
+    loop {
+        match read_msg(&mut old) {
+            ServerMsg::UserJoined(_) => {}
+            ServerMsg::Chat { text, .. } => break assert_eq!(text, "in the lobby"),
+            m => panic!("an old client was sent {m:?}"),
+        }
+    }
+    send(&mut ali, ClientMsg::Join { channel: 1 });
+    next(&mut ali, |m| matches!(m, ServerMsg::UserMoved { .. }).then_some(()));
+    send(&mut ali, ClientMsg::Chat { text: "in general".into() });
+
+    let (mut sara, _) = new_login("sara");
+    let away = next(&mut sara, |m| if let ServerMsg::UserAway { user, away } = m { Some((user, away)) } else { None });
+    assert_eq!(away, (ali_id, Some("ن".repeat(80))));
+    assert_eq!(history(&mut sara), (0, vec![said("ali", "in the lobby")]));
+    send(&mut sara, ClientMsg::Join { channel: 1 });
+    assert_eq!(history(&mut sara), (1, vec![said("ali", "in general")]));
+    send(&mut ali, ClientMsg::Away(None));
+    let back = next(&mut sara, |m| if let ServerMsg::UserAway { away, .. } = m { Some(away) } else { None });
+    assert_eq!(back, None);
+
+    drop(server);
+    let _server = start();
+    let (mut later, _) = new_login("later");
+    assert_eq!(history(&mut later), (0, vec![said("ali", "in the lobby")]));
 }

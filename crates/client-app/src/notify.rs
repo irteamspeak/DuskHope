@@ -69,6 +69,8 @@ fn short(text: &str) -> String {
 pub use crate::android::notify as show;
 #[cfg(not(target_os = "android"))]
 pub use desktop::show;
+#[cfg(target_os = "linux")]
+pub use desktop::icon;
 
 #[cfg(not(target_os = "android"))]
 mod desktop {
@@ -100,7 +102,7 @@ mod desktop {
 
     /// The app is a single file, so its icon has to be put somewhere for the system to find.
     #[cfg(not(target_os = "macos"))]
-    fn icon() -> Option<String> {
+    pub fn icon() -> Option<String> {
         let path = duskhope_client_core::config_dir().join("icon.png");
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, include_bytes!("../assets/icon.png")).ok()?;

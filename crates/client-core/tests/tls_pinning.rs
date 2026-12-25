@@ -7,6 +7,7 @@ struct Guard(Child);
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.0.kill();
+        let _ = self.0.wait(); // or the next connection may still reach it
     }
 }
 
@@ -18,7 +19,11 @@ fn server(port: u16, tls_dir: &Path) -> Guard {
             .spawn()
             .expect("server binary (run `cargo build -p duskhope-server` first)"),
     );
-    std::thread::sleep(Duration::from_millis(600));
+    let started = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(20), "server did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     g
 }
 

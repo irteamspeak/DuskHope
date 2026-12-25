@@ -63,6 +63,18 @@ fn private_things() {
     ali.poke(s, "x".repeat(MAX_POKE_LEN + 1));
     println!("too long: {}", error(&ali));
 
+    let away = |c: &Client, want: Option<&str>| {
+        let is = |users: &[UserInfo]| users.iter().any(|u| u.id == s && u.away.as_deref() == want);
+        wait_for("away", c, |e| matches!(e, Event::Snapshot { users, .. } if is(&users)).then_some(()));
+    };
+    for text in ["ناهار | lunch", ""] {
+        sara.set_away(Some(text.into()));
+        away(&ali, Some(text));
+        away(&sara, Some(text));
+        sara.set_away(None);
+        away(&ali, None);
+    }
+
     drop(sara);
     wait_for("sara leaving", &ali, |e| matches!(e, Event::Snapshot { users, .. } if users.iter().all(|u| u.id != s)).then_some(()));
     ali.send_private(s, "still there?".into());

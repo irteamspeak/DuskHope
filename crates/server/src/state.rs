@@ -10,12 +10,15 @@ use std::{
 };
 
 use duskhope_protocol::{
-    voice::VoiceCipher, ChannelId, ChannelInfo, FileId, FileInfo, ServerMsg, UserId, UserInfo,
+    voice::VoiceCipher, ChannelId, ChannelInfo, FileId, FileInfo, OldLine, ServerMsg, UserId, UserInfo, LEVEL, MAX_AWAY_LEN,
 };
 use parking_lot::RwLock;
 use tokio::sync::{mpsc, Notify};
 
-use crate::limits::{LoginGuard, Storage};
+use crate::{
+    history::History,
+    limits::{LoginGuard, Storage},
+};
 
 /// Messages waiting for one client. A client that stops reading is disconnected instead of
 /// being buffered without end.
@@ -46,6 +49,9 @@ pub struct Session {
     pub cipher: VoiceCipher,
     pub file_token: [u8; 16],
     pub tx: Outbox,
+    /// What the client understands, see [`LEVEL`].
+    level: u8,
+    away: RwLock<Option<String>>,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
     /// Highest client packet seq seen (replay protection).
@@ -88,11 +94,14 @@ pub struct State {
     pub storage: Storage,
     pub logins: LoginGuard,
     status_file: Option<PathBuf>,
+    history: History,
 }
 
 impl State {
-    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>, history: usize) -> Self {
         Self {
+            history: History::load(files_dir.join("chat-history"), history, &channels),
             tables: RwLock::default(),
             channels,
             files: RwLock::default(),
@@ -116,7 +125,7 @@ impl State {
         }
     }
 
-    pub fn add_session(&self, name: String, tx: Outbox) -> Arc<Session> {
+    pub fn add_session(&self, name: String, level: u8, tx: Outbox) -> Arc<Session> {
         let id = self.next_user.fetch_add(1, Ordering::Relaxed);
         let voice_key: [u8; 32] = rand::random();
         let file_token: [u8; 16] = rand::random();
@@ -127,6 +136,8 @@ impl State {
             cipher: VoiceCipher::new(&voice_key),
             file_token,
             tx,
+            level,
+            away: RwLock::default(),
             udp_addr: RwLock::new(None),
             last_seq: AtomicU64::new(0),
             out_seq: AtomicU64::new(0),
@@ -152,7 +163,35 @@ impl State {
             users,
             files,
         });
+        if level >= 1 {
+            s.tx.send(ServerMsg::Level(LEVEL));
+            for u in t.sessions.values() {
+                let away = u.away.read().clone();
+                if away.is_some() {
+                    s.tx.send(ServerMsg::UserAway { user: u.id, away });
+                }
+            }
+            self.send_history(&s, 0);
+        }
         s
+    }
+
+    /// Called under the tables lock, so nothing said meanwhile is missing or comes twice.
+    fn send_history(&self, to: &Session, channel: ChannelId) {
+        let lines = self.history.of(channel);
+        if to.level >= 1 && !lines.is_empty() {
+            to.tx.send(ServerMsg::History { channel, lines });
+        }
+    }
+
+    pub fn set_away(&self, s: &Session, away: Option<String>) {
+        let away = away.map(|text| text.trim().chars().take(MAX_AWAY_LEN).collect::<String>());
+        // The tables lock: somebody logging in now is told once, by one of us.
+        let t = self.tables.write();
+        s.away.write().clone_from(&away);
+        for u in t.sessions.values().filter(|u| u.level >= 1) {
+            u.tx.send(ServerMsg::UserAway { user: s.id, away: away.clone() });
+        }
     }
 
     pub fn remove_session(&self, s: &Arc<Session>) {
@@ -181,6 +220,7 @@ impl State {
             m.retain(|u| u.id != s.id);
         }
         t.members.entry(to).or_default().push(s.clone());
+        self.send_history(s, to);
         for u in t.sessions.values() {
             u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
         }
@@ -188,8 +228,9 @@ impl State {
 
     pub fn chat(&self, s: &Arc<Session>, text: String) {
         let channel = s.channel.load(Ordering::Relaxed);
-        let ts_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let ts_ms = now_ms();
         let t = self.tables.read();
+        self.history.add(channel, OldLine { from: s.name.clone(), text: text.clone(), ts_ms, file: None });
         for u in t.members.get(&channel).into_iter().flatten() {
             u.tx.send(ServerMsg::Chat { from: s.id, channel, text: text.clone(), ts_ms });
         }
@@ -219,10 +260,11 @@ impl State {
     }
 
     /// Tell everyone, like the list at login does: people can move to the file's channel later.
-    pub fn publish_file(&self, info: FileInfo) {
+    pub fn publish_file(&self, from: &str, info: FileInfo) {
         // Taken first, so somebody logging in right now gets the file once, not twice.
         let t = self.tables.read();
         self.files.write().insert(info.id, info.clone());
+        self.history.add(info.channel, OldLine { from: from.into(), text: String::new(), ts_ms: now_ms(), file: Some(info.clone()) });
         for u in t.sessions.values() {
             u.tx.send(ServerMsg::FileShared(info.clone()));
         }
@@ -231,6 +273,10 @@ impl State {
     pub fn file(&self, id: FileId) -> Option<FileInfo> {
         self.files.read().get(&id).cloned()
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 fn user_info(s: &Session) -> UserInfo {
@@ -250,15 +296,15 @@ mod tests {
 
     #[test]
     fn login_works_however_many_files_are_shared() {
-        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None);
+        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0);
         let (up, _rx) = Outbox::new();
-        let up = state.add_session("up".into(), up);
+        let up = state.add_session("up".into(), LEVEL, up);
         let shared = MAX_LISTED as u64 * 3;
         for _ in 0..shared {
-            state.publish_file(state.register_file(&up, "\u{1F600}".repeat(128), u64::MAX));
+            state.publish_file("up", state.register_file(&up, "\u{1F600}".repeat(128), u64::MAX));
         }
         let (late, mut rx) = Outbox::new();
-        state.add_session("late".into(), late);
+        state.add_session("late".into(), LEVEL, late);
         let welcome = rx.try_recv().unwrap();
         duskhope_protocol::encode_frame(&welcome).expect("the welcome must fit in a frame");
         let ServerMsg::Welcome { files, .. } = welcome else { panic!("no welcome") };

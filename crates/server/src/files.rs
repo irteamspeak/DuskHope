@@ -65,7 +65,7 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: FileReq) -> anyhow::
             receive(&mut sock, &path, size).await?;
             room.keep();
             info!("{} shared {} ({} bytes)", user.name, info.name, size);
-            state.publish_file(info);
+            state.publish_file(&user.name, info);
             reply(&mut sock, FileResp::Ok { size }).await
         }
         FileReq::Download { token, id } => {

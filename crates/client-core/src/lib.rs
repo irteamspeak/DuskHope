@@ -34,7 +34,7 @@ use std::{
 use anyhow::{bail, Context};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use duskhope_protocol::{
-    decode_body, encode_frame,
+    decode_body, encode_frame, encode_login,
     voice::{VoiceCipher, MAX_PACKET},
     ClientMsg, FileReq, FileResp, Hello, ServerMsg, DEFAULT_PORT, FRAME_SAMPLES, MAX_FRAME,
 };
@@ -45,7 +45,22 @@ use tokio::{
     sync::mpsc::{unbounded_channel, UnboundedSender},
 };
 
-pub use duskhope_protocol::{ChannelId, ChannelInfo, FileId, FileInfo, UserId, UserInfo};
+pub use duskhope_protocol::{ChannelId, ChannelInfo, FileId, FileInfo, OldLine, UserId, MAX_AWAY_LEN};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserInfo {
+    pub id: UserId,
+    pub name: String,
+    pub channel: ChannelId,
+    /// Not at the computer; the text may be empty.
+    pub away: Option<String>,
+}
+
+impl From<duskhope_protocol::UserInfo> for UserInfo {
+    fn from(u: duskhope_protocol::UserInfo) -> Self {
+        Self { id: u.id, name: u.name, channel: u.channel, away: None }
+    }
+}
 
 use mixer::Mixer;
 
@@ -100,6 +115,10 @@ pub enum Event {
     Poked { from: UserId, name: String, text: String },
     /// This channel needs a password, or another one than we gave.
     PasswordNeeded { channel: ChannelId, wrong: bool },
+    /// On TeamSpeak it is part of the [`Event::Snapshot`].
+    UserAway { user: UserId, away: Option<String> },
+    /// What was said in a channel we are about to be in, oldest first. Some of it we may know already.
+    History { channel: ChannelId, lines: Vec<OldLine> },
     FileShared(FileInfo),
     Transfer(Transfer),
     /// Control-channel round trip time.
@@ -170,6 +189,8 @@ struct DuskNet {
     connector: tokio_rustls::TlsConnector,
     server_name: rustls::pki_types::ServerName<'static>,
     file_token: [u8; 16],
+    /// What the server understands, see [`duskhope_protocol::LEVEL`].
+    level: Arc<AtomicU8>,
 }
 
 enum Net {
@@ -396,7 +417,7 @@ impl Client {
                 .context("TLS handshake timed out")?
                 .map_err(|e| anyhow::anyhow!("TLS: {e}"))?;
             let (mut rd, mut wr) = tokio::io::split(sock);
-            wr.write_all(&encode_frame(&Hello::Control { name: name.to_string(), password: password.to_string() })?).await?;
+            wr.write_all(&encode_login(name, password)?).await?;
             let msg = tokio::time::timeout(Duration::from_secs(5), read_msg::<ServerMsg>(&mut rd))
                 .await
                 .context("login timed out")??;
@@ -405,7 +426,7 @@ impl Client {
                     Welcome {
                         user,
                         channels: channels.into_iter().map(|c| ChannelNode { id: c.id, name: c.name, depth: 0, locked: false }).collect(),
-                        users,
+                        users: users.into_iter().map(Into::into).collect(),
                         files,
                     },
                     voice_key,
@@ -419,7 +440,9 @@ impl Client {
         })?;
 
         // Control plane tasks.
+        let level = Arc::new(AtomicU8::new(0));
         {
+            let level = level.clone();
             let ev = ev_tx.clone();
             let wake2 = wake.clone();
             rt.spawn(async move {
@@ -427,7 +450,7 @@ impl Client {
                     match read_msg::<ServerMsg>(&mut rd).await {
                         Ok(m) => {
                             let e = match m {
-                                ServerMsg::UserJoined(u) => Event::UserJoined(u),
+                                ServerMsg::UserJoined(u) => Event::UserJoined(u.into()),
                                 ServerMsg::UserLeft(u) => Event::UserLeft(u),
                                 ServerMsg::UserMoved { user, channel } => Event::UserMoved { user, channel },
                                 ServerMsg::Chat { from, channel, text, ts_ms } => {
@@ -438,6 +461,12 @@ impl Client {
                                     Event::Rtt(Duration::from_micros(now_us().saturating_sub(sent)))
                                 }
                                 ServerMsg::Error(e) => Event::ServerError(e),
+                                ServerMsg::UserAway { user, away } => Event::UserAway { user, away },
+                                ServerMsg::History { channel, lines } => Event::History { channel, lines },
+                                ServerMsg::Level(l) => {
+                                    level.store(l, Ordering::Relaxed);
+                                    continue;
+                                }
                                 ServerMsg::Welcome { .. } => continue,
                             };
                             let _ = ev.send(e);
@@ -513,7 +542,7 @@ impl Client {
 
         let tls_trust = trust.lock().clone();
         Ok(Self {
-            net: Net::Dusk(DuskNet { rt, ctrl: ctrl_tx, server, connector, server_name, file_token }),
+            net: Net::Dusk(DuskNet { rt, ctrl: ctrl_tx, server, connector, server_name, file_token, level }),
             kind: ServerKind::Dusk,
             shared,
             mixer,
@@ -603,6 +632,27 @@ impl Client {
     pub fn poke(&self, user: UserId, text: String) {
         if let Net::Ts(tx) = &self.net {
             let _ = tx.send(ts::TsCmd::Poke { to: user, text });
+        }
+    }
+
+    /// Whether others can see here that we are away.
+    pub fn supports_away(&self) -> bool {
+        match &self.net {
+            Net::Dusk(n) => n.level.load(Ordering::Relaxed) >= 1,
+            Net::Ts(_) => true,
+        }
+    }
+
+    /// Tell everyone that we are away, with at most [`MAX_AWAY_LEN`] characters on why, or back.
+    pub fn set_away(&self, away: Option<String>) {
+        match &self.net {
+            Net::Dusk(n) if self.supports_away() => {
+                let _ = n.ctrl.send(ClientMsg::Away(away));
+            }
+            Net::Dusk(_) => {}
+            Net::Ts(tx) => {
+                let _ = tx.send(ts::TsCmd::Away(away));
+            }
         }
     }
 
