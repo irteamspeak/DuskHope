@@ -222,7 +222,7 @@ impl State {
 
     /// The text with its words in order, if that takes any change.
     fn arranged(&mut self, galley: &Arc<Galley>, mirrored: bool) -> Option<Arc<Galley>> {
-        let words = galley.job.text.chars().any(|c| bidi::is_digit(c)) || bidi::has_rtl(&galley.job.text) || (mirrored && galley.job.text.chars().next().is_some_and(is_icon));
+        let words = galley.job.text.chars().any(bidi::is_digit) || bidi::has_rtl(&galley.job.text) || (mirrored && galley.job.text.chars().next().is_some_and(is_icon));
         if !words && !(mirrored && galley.rows.len() > 1) {
             return None;
         }
