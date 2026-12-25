@@ -18,10 +18,20 @@ Under the same gear:
 - **Devices**: which microphone and speakers to use. While the chosen one is not plugged in, the system's
   own choice stands in for it. Not on Android, which picks a connected headset by itself.
 
+- **Hear people from different sides** gives everyone in your channel their own place from left to right.
+  It needs headphones and is off at first.
+
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
 
 You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves
 it. Deafen turns them off too.
+
+## Over games
+
+**Show who is talking over other windows**, under the gear, lists who is talking in the corner of the screen
+while you are in another window. It can't be clicked and never takes the keyboard. After turning it on, open
+the app again. A game that takes the whole screen for itself ("exclusive fullscreen") covers it: use its
+"borderless window" mode. Not on Android, nor on Wayland, where no window may choose its place.
 
 ## Notifications
 
@@ -32,6 +42,21 @@ that is not connected.
 
 On Android the call, voice included, goes on while another app is in front or the screen is off, and a
 notification shows that you are connected. Swiping the app away ends the call.
+
+## Accounts, roles and channels on DuskHope servers
+
+- **Account**: press *Account* above the chat and choose a password. From then on nobody else can use your
+  name on that server. The app saves the password like the others.
+- **Roles**: guest (no account), member, moderator and admin. Moderators can move, kick and ban; admins can
+  also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
+  their own role or above. The first admin is made with the server's admin key, see
+  [server.md](server.md#accounts-and-roles).
+- **Channels**: right click one, or press its three dots. A channel is open to everyone, to members, to
+  moderators, or only to the people you choose. The first one is always open, because everyone starts there.
+- **Move, kick and ban**: click a person. *Members and bans*, under *Account*, is where bans are lifted.
+
+When the connection breaks, or you go from Wi-Fi to mobile data, the app connects again by itself and you
+stay in your channel. It gives up after a while and says so.
 
 ## Soundboard
 
@@ -63,6 +88,10 @@ break it.
 - **Channels with a password** have a lock. The app asks for the password and remembers it until you
   disconnect.
 
+- **Managing**: the same menus add, change and delete channels, move, kick and ban people, and give groups.
+  You see what your permissions allow, as far as the server tells; for the rest it answers with a refusal. A
+  ban can't be lifted from the app.
+
 If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
 server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity,
 so keep its file.
@@ -84,13 +113,14 @@ upgraded.
 
 ## Invite links
 
-The button next to the server's name copies a link like `duskhope://join?address=example.com&channel=5`. It
-never contains a password. Opening it brings people to that channel if they have saved the server, and
-otherwise fills in the connect screen, where they press Connect themselves. TeamSpeak's `ts3server://` links
-work too when pasted as the address.
+The button next to the server's name copies a link like
+`https://voiceteam.ir/open#address=example.com&channel=5`. It never contains a password. On Android it opens
+the app straight away; elsewhere the page has a button for that, and offers the app to those who don't have
+it. The part after the `#` stays in the browser, so the website does not learn where people are invited to.
 
-Many chat apps only make `https://` links clickable, so people may have to copy the link and paste it where
-the address goes. On macOS it always has to be pasted.
+Opening it brings people to that channel if they have saved the server, and
+otherwise fills in the connect screen, where they press Connect themselves. An invite can also be pasted as
+the address, as can `duskhope://` and TeamSpeak's `ts3server://` links. On macOS it always has to be pasted.
 
 ## Staying around
 

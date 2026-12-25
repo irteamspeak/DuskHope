@@ -75,10 +75,9 @@ release, and keep the keystore somewhere safe.
 
 ## Roadmap
 
-1. Accounts and channel permissions.
-2. Video (hardware H.264/AV1, simulcast through the same relay).
-3. 3D audio (HRTF).
-4. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
+1. Video (hardware H.264/AV1, simulcast through the same relay).
+2. An iPhone app.
+3. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
 
 ## Third-party assets
 

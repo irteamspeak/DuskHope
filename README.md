@@ -3,8 +3,8 @@
 [![Release](https://img.shields.io/github/v/release/irteamspeak/DuskHope?include_prereleases)](https://github.com/irteamspeak/DuskHope/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Voice chat written in Rust. It has its own server, and a desktop and Android client with channels, chat,
-file sharing and a soundboard. The client also joins
+Voice chat written in Rust. It has its own server with accounts, roles and private channels, and a desktop and
+Android client with chat, file sharing and a soundboard. The client also joins
 [TeamSpeak 3 servers](docs/client.md#teamspeak-servers), where you can redeem an admin (privilege) key.
 
 ## Download
