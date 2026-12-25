@@ -249,6 +249,10 @@ fn friendly(error: &str) -> String {
     if error.contains("wrong account password") {
         return tr("Wrong account password.").into();
     }
+    if let Some(why) = error.strip_prefix("server refused login: ").filter(|why| why.starts_with("you are banned")) {
+        let why = problem(why);
+        return why.chars().take(1).flat_map(char::to_uppercase).chain(why.chars().skip(1)).collect();
+    }
     let e = error.to_lowercase();
     if e.contains("not acked") || e.contains("timed out") || e.contains("timeout") {
         tr("The server did not answer. Check the address, or try again in a moment.").into()
@@ -339,5 +343,6 @@ mod tests {
         assert!(friendly(r#"[Connect(TsProto(Timeout("Packet was not acked")))]"#).contains("did not answer"));
         assert!(friendly("Server refused connection: ServerInvalidPassword").contains("Wrong server password"));
         assert_eq!(friendly("server refused login: wrong password"), "server refused login: wrong password");
+        assert_eq!(friendly("server refused login: you are banned from this server for a while: spam"), "You are banned from this server for a while: spam");
     }
 }

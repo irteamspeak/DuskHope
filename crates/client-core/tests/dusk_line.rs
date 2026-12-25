@@ -174,7 +174,10 @@ fn calls_survive_a_broken_connection() {
         until("bob hears ali again", || bob.speaking().contains(&me));
         ali.send_chat("still here".into());
         next("chat", &bob, |e| match e {
-            Event::Chat { from, .. } => Some(assert_eq!(from, me)),
+            Event::Chat { from, .. } => {
+                assert_eq!(from, me);
+                Some(())
+            }
             Event::UserLeft(u) | Event::UserMoved { user: u, .. } if u == me => panic!("bob saw ali leave"),
             _ => None,
         });

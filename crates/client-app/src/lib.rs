@@ -35,7 +35,6 @@ mod update;
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver},
         Arc, Mutex,
     },
@@ -549,11 +548,11 @@ fn human(b: u64) -> String {
 
 /// Whether windows may be transparent, which is decided when the app starts.
 #[cfg(not(target_os = "android"))]
-static SEE_THROUGH: AtomicBool = AtomicBool::new(false);
+static SEE_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(not(target_os = "android"))]
 fn see_through() -> bool {
-    SEE_THROUGH.load(Ordering::Relaxed)
+    SEE_THROUGH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Start the UI. Desktop `main` and Android `android_main` both come through here.
@@ -573,7 +572,7 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
     if store::Settings::load().overlay && overlay::possible() {
         // Asked for only when needed: not every graphics driver does it well.
         opts.viewport = opts.viewport.with_transparent(true);
-        SEE_THROUGH.store(true, Ordering::Relaxed);
+        SEE_THROUGH.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     opts.viewport = opts.viewport.with_inner_size([1080.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_icon(icon);
