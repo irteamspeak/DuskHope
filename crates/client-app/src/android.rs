@@ -1,18 +1,22 @@
 //! Android entry point (NativeActivity), and what the UI needs from the system there: the on-screen
-//! keyboard, the clipboard, the free part of the screen and the back button.
+//! keyboard, the clipboard, the free part of the screen, the back button, and going on with a call (and
+//! notifying of news) while another app is in front.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
+    mpsc::{sync_channel, SyncSender},
     Mutex,
 };
 
 use eframe::egui::{self, epaint::MarginF32, Event, ImeEvent, Key, OutputCommand};
 use jni::{
-    objects::{GlobalRef, JByteBuffer, JClass, JObject, JString, JValue},
-    sys::jint,
+    objects::{GlobalRef, JClass, JObject, JString, JValue},
+    sys::{jboolean, jint},
     JNIEnv, JavaVM, NativeMethod,
 };
 use winit::platform::android::activity::AndroidApp;
+
+use crate::notify::{Kind, Note};
 
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 static UI: Mutex<Option<egui::Context>> = Mutex::new(None);
@@ -22,7 +26,13 @@ static VIEW: Mutex<Option<GlobalRef>> = Mutex::new(None);
 static TYPED: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 /// The text field the keyboard is open for.
 static FIELD: Mutex<Option<egui::Id>> = Mutex::new(None);
-static AWAKE: AtomicBool = AtomicBool::new(false);
+/// The CallService class (android/java).
+static CALLS: Mutex<Option<GlobalRef>> = Mutex::new(None);
+/// The server CallService was last started for.
+static IN_CALL: Mutex<Option<String>> = Mutex::new(None);
+static VISIBLE: AtomicBool = AtomicBool::new(true);
+/// Wakes the thread that stands in for the UI while that is stopped.
+static BACKGROUND: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
 
 #[no_mangle]
 fn android_main(app: AndroidApp) {
@@ -31,8 +41,10 @@ fn android_main(app: AndroidApp) {
     }
     *APP.lock().unwrap() = Some(app.clone());
     on_main_thread(|env, activity| {
-        request_mic(env, activity)?;
-        let view = load_text_input(env, activity)?;
+        request_permissions(env, activity)?;
+        let calls = load_class(env, activity, "app.duskhope.client.CallService")?;
+        *CALLS.lock().unwrap() = Some(env.new_global_ref(calls)?);
+        let view = make_text_input(env, activity)?;
         *VIEW.lock().unwrap() = Some(view);
         Ok(())
     });
@@ -73,31 +85,51 @@ fn with_view(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<()> 
     });
 }
 
-fn request_mic(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
-    let permission = env.new_string("android.permission.RECORD_AUDIO")?;
-    let list = env.new_object_array(1, "java/lang/String", &permission)?;
+fn with_calls(job: impl FnOnce(&mut JNIEnv, &JClass, &JObject) -> jni::errors::Result<()> + Send + 'static) {
+    on_main_thread(|env, activity| {
+        let Some(class) = CALLS.lock().unwrap().clone() else { return Ok(()) };
+        job(env, <&JClass>::from(class.as_obj()), activity)
+    });
+}
+
+fn request_permissions(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
+    let mic = env.new_string("android.permission.RECORD_AUDIO")?;
+    let notify = env.new_string("android.permission.POST_NOTIFICATIONS")?;
+    let list = env.new_object_array(2, "java/lang/String", &mic)?;
+    env.set_object_array_element(&list, 1, &notify)?;
     env.call_method(activity, "requestPermissions", "([Ljava/lang/String;I)V", &[(&list).into(), 1.into()])?;
     Ok(())
 }
 
-/// The APK has no Java code of its own, so the class comes from memory.
-fn load_text_input(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<GlobalRef> {
-    static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/classes.dex"));
-    // Java only reads from the buffer.
-    let dex: JByteBuffer = unsafe { env.new_direct_byte_buffer(DEX.as_ptr().cast_mut(), DEX.len())? };
-    let parent = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-    let loader = env.new_object(
-        "dalvik/system/InMemoryDexClassLoader",
-        "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
-        &[(&dex).into(), (&parent).into()],
-    )?;
-    let name = env.new_string("app.duskhope.client.TextInput")?;
-    let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?.l()?;
-    let class = JClass::from(class);
+/// `JNIEnv::find_class` only knows Android's own classes here.
+fn load_class<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> jni::errors::Result<JClass<'a>> {
+    let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string(name)?;
+    Ok(env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?.l()?.into())
+}
+
+fn make_text_input(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<GlobalRef> {
+    let class = load_class(env, activity, "app.duskhope.client.TextInput")?;
     let on_input = NativeMethod { name: "onInput".into(), sig: "(ILjava/lang/String;II)V".into(), fn_ptr: on_input as *mut _ };
-    env.register_native_methods(&class, &[on_input])?;
+    let on_visible = NativeMethod { name: "onVisible".into(), sig: "(Z)V".into(), fn_ptr: on_visible as *mut _ };
+    env.register_native_methods(&class, &[on_input, on_visible])?;
     let view = env.new_object(&class, "(Landroid/app/Activity;)V", &[activity.into()])?;
     env.new_global_ref(view)
+}
+
+/// Called by TextInput on the main thread.
+extern "system" fn on_visible(_: JNIEnv, _: JClass, visible: jboolean) {
+    VISIBLE.store(visible != 0, Ordering::Relaxed);
+    if visible == 0 {
+        // For what came in since the last frame.
+        return wake();
+    }
+    // Starting the service may have failed in the background: the next frame does it again.
+    *IN_CALL.lock().unwrap() = None;
+    with_calls(|env, calls, activity| {
+        env.call_static_method(calls, "clear", "(Landroid/app/Activity;I)V", &[activity.into(), (Kind::Connection as i32).into()])?;
+        Ok(())
+    });
 }
 
 /// Called by TextInput on the main thread.
@@ -119,8 +151,30 @@ extern "system" fn on_input(mut env: JNIEnv, _: JClass, kind: jint, text: JStrin
     }
 }
 
-pub fn attach(ctx: &egui::Context) {
+/// `background` does the work of a frame while there are none: Android stops the UI when another app is
+/// in front.
+pub fn attach(ctx: &egui::Context, background: impl Fn() + Send + 'static) {
     *UI.lock().unwrap() = Some(ctx.clone());
+    let (tx, rx) = sync_channel(1);
+    *BACKGROUND.lock().unwrap() = Some(tx);
+    std::thread::spawn(move || {
+        for () in rx {
+            if !visible() {
+                background();
+            }
+        }
+    });
+}
+
+pub fn visible() -> bool {
+    VISIBLE.load(Ordering::Relaxed)
+}
+
+/// Something happened. Only matters while there are no frames.
+pub fn wake() {
+    if let Some(tx) = BACKGROUND.lock().unwrap().as_ref().filter(|_| !visible()) {
+        let _ = tx.try_send(()); // full: it is about to run anyway
+    }
 }
 
 /// Before a frame: add what was typed, and keep clear of the system bars and the keyboard.
@@ -185,12 +239,29 @@ pub fn output(ctx: &egui::Context, out: &mut egui::FullOutput) {
     }
 }
 
-/// Keep the screen on during a call: Android cuts off the microphone of apps that are not in use.
-pub fn keep_awake(on: bool) {
-    if AWAKE.swap(on, Ordering::Relaxed) != on {
-        // Not AndroidApp::set_window_flags: it waits for a lock that is held while a frame runs.
-        with_view(move |env, view| env.call_method(view, "setKeepScreenOn", "(Z)V", &[on.into()]).map(drop));
+/// Tell Android which server we are on a call with, if any, so that it lets the call go on in the
+/// background.
+pub fn in_call(server: Option<&str>) {
+    let mut last = IN_CALL.lock().unwrap();
+    if last.as_deref() == server {
+        return;
     }
+    *last = server.map(str::to_string);
+    let server = last.clone();
+    with_calls(move |env, calls, activity| {
+        let server = server.map_or(Ok(JString::default()), |s| env.new_string(s))?;
+        env.call_static_method(calls, "update", "(Landroid/app/Activity;Ljava/lang/String;)V", &[activity.into(), (&server).into()])?;
+        Ok(())
+    });
+}
+
+pub fn notify(note: Note) {
+    with_calls(move |env, calls, activity| {
+        let (title, text) = (env.new_string(note.title)?, env.new_string(note.text)?);
+        let args = [activity.into(), (note.kind as i32).into(), (&title).into(), (&text).into()];
+        env.call_static_method(calls, "notify", "(Landroid/app/Activity;ILjava/lang/String;Ljava/lang/String;)V", &args)?;
+        Ok(())
+    });
 }
 
 /// Back on the first screen: leave the app running, like the home button.

@@ -12,7 +12,7 @@ audiopus_sys = { version = "0.2.2", features = ["static"] }
 cpal = "0.18.2"
 crossbeam-channel = "0.5.17"
 dirs = "7.0.0"
-duskhope-protocol = { version = "0.1.0", path = "../protocol" }
+duskhope-protocol = { path = "../protocol" }
 futures = "0.3.34"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 parking_lot = "0.13.0"

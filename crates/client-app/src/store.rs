@@ -69,6 +69,37 @@ pub fn save(profiles: &[Profile]) {
     }
 }
 
+/// Settings of the app itself, not of a connection.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub notify_messages: bool,
+    pub notify_joins: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { notify_messages: true, notify_joins: true }
+    }
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        duskhope_client_core::config_dir().join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(t) = serde_json::to_string_pretty(self) {
+            let _ = fs::create_dir_all(duskhope_client_core::config_dir());
+            let _ = fs::write(Self::path(), t);
+        }
+    }
+}
+
 pub enum KeyMsg {
     Loaded(String, String),
     Failed(String),

@@ -30,17 +30,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## Android
 
 ```bash
-rustup target add aarch64-linux-android && cargo install cargo-apk --locked
-export ANDROID_HOME=~/Android/Sdk ANDROID_NDK_HOME=/path/to/ndk ANDROID_NDK_ROOT=/path/to/ndk
-export CARGO_APK_RELEASE_KEYSTORE=/path/to/key.jks CARGO_APK_RELEASE_KEYSTORE_PASSWORD=...
-cargo apk build --release -p duskhope-client-app --lib    # target/release/apk/
+rustup target add aarch64-linux-android
+export ANDROID_HOME=~/Android/Sdk ANDROID_NDK_ROOT=/path/to/ndk
+export ANDROID_KEYSTORE=/path/to/key.jks ANDROID_KEYSTORE_PASSWORD=...
+crates/client-app/android/build.sh    # target/android/DuskHope.apk
 ```
 
-This also needs a JDK and CMake: `build.rs` compiles `android/java/TextInput.java`, which connects the on-screen
-keyboard. The APK runs in an x86_64 emulator with a Google Play image, which translates ARM code.
+This also needs a JDK, CMake and `zip`. The Java part is small: `TextInput` connects the on-screen keyboard,
+and `CallService` keeps a call going while another app is in front or the screen is off. The APK runs in an
+x86_64 emulator with a Google Play image, which translates ARM code.
 
-Not there yet: voice while the app is in the background (needs a foreground service), saved passwords and
-sharing files.
+Not there yet: saved passwords and sharing files.
 
 ## Releasing
 

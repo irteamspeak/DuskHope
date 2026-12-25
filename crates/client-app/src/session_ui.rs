@@ -13,6 +13,7 @@ use crate::{
     pick_file, pick_sounds, save_file,
     session::{channel_look, Align, ChannelLook, ChatLine, Session},
     sounds::{Ask, Sounds},
+    store::Settings,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
     CAN_PICK_FILES,
 };
@@ -41,6 +42,7 @@ pub struct Panels {
     pub chat: bool,
     pub sounds: Sounds,
     pub music: Music,
+    pub settings: Settings,
 }
 
 impl Panels {
@@ -108,7 +110,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         leave = server_header(ui, s);
         let foot = Frame::new().inner_margin(Margin::same(8));
-        egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| voice_card(ui, s));
+        egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| voice_card(ui, s, &mut panels.settings));
         if narrow {
             let foot = Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 });
             egui::Panel::bottom("to-chat").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
@@ -284,7 +286,7 @@ fn channel_tree(ui: &mut Ui, s: &Session) -> bool {
 }
 
 /// Who we are, and the controls for our own voice.
-fn voice_card(ui: &mut Ui, s: &Session) {
+fn voice_card(ui: &mut Ui, s: &Session, settings: &mut Settings) {
     let c = &s.client;
     let errors = c.audio_errors();
     if !errors.is_empty() {
@@ -341,7 +343,10 @@ fn voice_card(ui: &mut Ui, s: &Session) {
                 .width(272.0)
                 .layout(egui::Layout::top_down(egui::Align::Min))
                 .frame(Frame::new().fill(CARD).stroke(Stroke::new(1.0, CARD_HOVER)).corner_radius(CornerRadius::same(12)).inner_margin(14.0))
-                .show(|ui| voice_settings(ui, s));
+                .show(|ui| {
+                    voice_settings(ui, s);
+                    notification_settings(ui, settings);
+                });
         });
     });
 }
@@ -374,6 +379,18 @@ fn voice_settings(ui: &mut Ui, s: &Session) {
     level_meter(ui, s, mode == MicMode::Vad);
     ui.label(RichText::new(hint).size(12.0).color(MUTED));
     ui.ctx().request_repaint_after(Duration::from_millis(33)); // the meter is live
+}
+
+fn notification_settings(ui: &mut Ui, settings: &mut Settings) {
+    let before = settings.clone();
+    ui.add_space(4.0);
+    ui.label(RichText::new("Notifications").font(theme::semibold(13.5)));
+    ui.checkbox(&mut settings.notify_messages, "New messages");
+    ui.checkbox(&mut settings.notify_joins, "Somebody joins my channel");
+    ui.label(RichText::new("Only while you are in another app.").size(12.0).color(MUTED));
+    if *settings != before {
+        settings.save();
+    }
 }
 
 /// Microphone level, and the voice activation threshold as a marker on the same scale.

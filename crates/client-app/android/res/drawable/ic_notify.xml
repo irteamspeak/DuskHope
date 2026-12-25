@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The logo's bars. Android colors them itself. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="32" android:viewportHeight="32">
+    <path android:pathData="M6 9V14M11 12V19M16 16V24M21 11V19M26 7V14"
+        android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:strokeLineCap="round" />
+</vector>

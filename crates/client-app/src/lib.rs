@@ -4,6 +4,7 @@ mod key;
 mod library;
 mod login;
 mod music;
+mod notify;
 mod session;
 mod session_ui;
 mod site;
@@ -14,7 +15,10 @@ mod theme;
 
 use std::{
     collections::HashMap,
-    sync::mpsc::{channel, Receiver},
+    sync::{
+        mpsc::{channel, Receiver},
+        Arc, Mutex,
+    },
     thread,
 };
 
@@ -54,6 +58,8 @@ struct App {
     key_rx: Receiver<KeyMsg>,
     session: Option<Session>,
     panels: session_ui::Panels,
+    /// The user is looking at the app, so there is nothing to notify them of.
+    watched: bool,
 }
 
 impl App {
@@ -79,7 +85,9 @@ impl App {
                 chat: false,
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
+                settings: store::Settings::load(),
             },
+            watched: true,
         };
         if !app.profiles.is_empty() {
             app.select(0);
@@ -125,7 +133,7 @@ impl App {
         let (tx, rx) = channel();
         let (c1, c2) = (ctx.clone(), ctx.clone());
         thread::spawn(move || {
-            let wake = move || c1.request_repaint();
+            let wake = move || wake_app(&c1);
             let (address, nickname) = (f.address.trim(), f.nickname.trim());
             // When neither answers, TeamSpeak's own search for the address gets a try.
             let r = match saved.unwrap_or_else(|| find_server(address).map_or(Kind::TeamSpeak, Kind::from)) {
@@ -134,7 +142,7 @@ impl App {
             }
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
-            c2.request_repaint();
+            wake_app(&c2);
         });
         self.pending = Some((form, rx));
         self.error = None;
@@ -188,21 +196,38 @@ impl App {
         }
         if let Some(s) = &mut self.session {
             s.pump();
+            let news = std::mem::take(&mut s.news);
+            if !self.watched {
+                notify::notes(&news, &s.title, &self.panels.settings).into_iter().for_each(notify::show);
+            }
             if let Some(reason) = s.disconnected.take() {
                 self.error = Some(format!("Disconnected: {reason}"));
                 self.session = None;
                 self.panels.sounds.detach();
             }
         }
+        #[cfg(target_os = "android")]
+        android::in_call(self.session.as_ref().map(|s| s.title.as_str()));
     }
 }
 
-impl eframe::App for App {
+/// Have the news from a connection taken in soon.
+fn wake_app(ctx: &egui::Context) {
+    ctx.request_repaint();
+    #[cfg(target_os = "android")]
+    android::wake();
+}
+
+/// The app as the window sees it. Shared, because on Android another thread goes on while there is no
+/// window.
+struct Window(Arc<Mutex<App>>);
+
+impl eframe::App for Window {
     /// Runs before every frame, and on its own while the window is hidden.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_background();
-        #[cfg(target_os = "android")]
-        android::keep_awake(self.session.is_some());
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut app = self.0.lock().unwrap();
+        app.watched = if cfg!(target_os = "android") { true } else { ctx.input(|i| i.focused) };
+        app.drain_background();
     }
 
     #[cfg(target_os = "android")]
@@ -216,6 +241,12 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.0.lock().unwrap().ui(ui);
+    }
+}
+
+impl App {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         // Android's back button. The session first closes what is open.
         #[cfg(target_os = "android")]
         if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !(self.session.is_some() && self.panels.back()) {
@@ -261,9 +292,17 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
         opts,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
+            let app = Arc::new(Mutex::new(App::new(&cc.egui_ctx)));
             #[cfg(target_os = "android")]
-            android::attach(&cc.egui_ctx);
-            Ok(Box::new(App::new(&cc.egui_ctx)))
+            {
+                let app = app.clone();
+                android::attach(&cc.egui_ctx, move || {
+                    let mut app = app.lock().unwrap();
+                    app.watched = false;
+                    app.drain_background();
+                });
+            }
+            Ok(Box::new(Window(app)))
         }),
     )
 }
