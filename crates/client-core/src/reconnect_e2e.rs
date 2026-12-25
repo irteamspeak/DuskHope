@@ -42,7 +42,7 @@ fn reconnects_as_ourselves() {
     let old = c.welcome.user;
     assert_eq!(chat(&c, "before"), old);
 
-    c.join_channel(4_000_000);
+    c.join_channel(4_000_000, None);
     let e = wait_for("refused channel", &c, |e| if let Event::ServerError(e) = e { Some(e) } else { None });
     assert!(e.contains("could not switch channel"), "{e}");
     // One it refuses, and one it does not even answer.

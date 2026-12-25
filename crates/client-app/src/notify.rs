@@ -18,6 +18,12 @@ pub enum Kind {
     Message = 1,
     Join = 2,
     Connection = 3,
+    Poke = 4,
+}
+
+impl Kind {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub const COUNT: i32 = 4;
 }
 
 /// What to show for the news of one moment: at most one note of each kind.
@@ -30,6 +36,11 @@ pub fn notes(news: &[News], server: &str, settings: &Settings) -> Vec<Note> {
             n => format!("{from} (+{} more)", n - 1),
         };
         out.push(Note { kind: Kind::Message, title, text: short(text) });
+    }
+    if let Some((from, text)) = news.iter().rev().find_map(|n| if let News::Poked { from, text } = n { Some((from, text)) } else { None }) {
+        if settings.notify_messages {
+            out.push(Note { kind: Kind::Poke, title: format!("{from} poked you"), text: short(text) });
+        }
     }
     let joined: Vec<&str> = news.iter().filter_map(|n| if let News::Joined { name } = n { Some(name.as_str()) } else { None }).collect();
     if !joined.is_empty() && settings.notify_joins {
@@ -188,13 +199,15 @@ mod tests {
         );
         assert_eq!(notes(&[message("Sara", "hi")], "s", &Settings::default())[0].title, "Sara");
         assert!(notes(&[], "s", &Settings::default()).is_empty());
+        let poke = &notes(&[News::Poked { from: "Ali".into(), text: "".into() }], "s", &Settings::default())[0];
+        assert_eq!((poke.kind, poke.title.as_str()), (Kind::Poke, "Ali poked you"));
     }
 
     #[test]
     fn only_what_is_wanted() {
         let news = [message("Sara", "hi"), News::Joined { name: "Ali".into() }, News::Disconnected];
         let kinds = |messages, joins| -> Vec<Kind> {
-            let s = Settings { notify_messages: messages, notify_joins: joins };
+            let s = Settings { notify_messages: messages, notify_joins: joins, ..Default::default() };
             notes(&news, "s", &s).iter().map(|n| n.kind).collect()
         };
         assert_eq!(kinds(false, true), [Kind::Join, Kind::Connection]);

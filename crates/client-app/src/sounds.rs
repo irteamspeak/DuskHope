@@ -19,7 +19,6 @@ use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CAN_PICK_FILES,
     hotkeys::{captured, Bound, Hotkeys},
     session_ui::dock_header,
     site_sounds::SiteSounds,
@@ -179,7 +178,7 @@ impl Sounds {
             search: String::new(),
             edit: None,
             // Adding files needs a picker, so without one there are only the site's sounds.
-            tab: if CAN_PICK_FILES { Tab::Mine } else { Tab::VoiceTeam },
+            tab: Tab::Mine,
             site: SiteSounds::new(ctx.clone()),
             hotkeys: Hotkeys::new(ctx.clone()),
             tx,
@@ -313,7 +312,7 @@ impl Sounds {
             if theme::icon_button(ui, icon::X, "Close", MUTED).clicked() {
                 ask = Some(Ask::Close);
             }
-            if CAN_PICK_FILES && theme::icon_button(ui, icon::PLUS, "Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes", SUBTLE).clicked() {
+            if theme::icon_button(ui, icon::PLUS, "Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes", SUBTLE).clicked() {
                 ask = Some(Ask::Pick);
             }
             if self.adding > 0 {
@@ -323,11 +322,9 @@ impl Sounds {
         let foot = egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 10));
         egui::Panel::bottom("sound-foot").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| self.footer(ui, &player));
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
-            if CAN_PICK_FILES {
-                ui.add_space(6.0);
-                theme::segmented(ui, &mut self.tab, &[(Tab::Mine, "My sounds"), (Tab::VoiceTeam, "VoiceTeam")]);
-                ui.add_space(6.0);
-            }
+            ui.add_space(6.0);
+            theme::segmented(ui, &mut self.tab, &[(Tab::Mine, "My sounds"), (Tab::VoiceTeam, "VoiceTeam")]);
+            ui.add_space(6.0);
             if self.tab == Tab::VoiceTeam {
                 self.site.ui(ui, &player, self.hear);
                 return;
@@ -336,12 +333,14 @@ impl Sounds {
                 theme::notice(ui, icon::WARNING, e, DANGER);
             }
             if self.list.is_empty() {
-                theme::empty_state(ui, icon::CONFETTI, "No sounds yet", "Drop audio files here, or");
-                ui.vertical_centered(|ui| {
-                    if theme::primary_button(ui, "Choose files", egui::vec2(130.0, 34.0), true).clicked() {
-                        ask = Some(Ask::Pick);
-                    }
-                });
+                let hint = if cfg!(target_os = "android") { "Add audio files, up to 2 minutes each" } else { "Drop audio files here, or" };
+                theme::empty_state(ui, icon::CONFETTI, "No sounds yet", hint);
+                let below = ui.available_rect_before_wrap().center() + egui::vec2(0.0, 72.0);
+                let size = egui::vec2(130.0, 34.0);
+                let place = egui::UiBuilder::new().max_rect(Rect::from_center_size(below, size));
+                if ui.scope_builder(place, |ui| theme::primary_button(ui, "Choose files", size, true)).inner.clicked() {
+                    ask = Some(Ask::Pick);
+                }
                 return;
             }
             theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, "Find a sound", false);

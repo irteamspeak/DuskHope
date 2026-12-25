@@ -2,11 +2,19 @@
 //! words left to right, so sentences come out backwards. Until it does this itself, we hand it
 //! text whose words are already in the order they should appear on screen.
 //!
-//! Only for drawing: the result must not be copied, searched or sent.
+//! [`visual`] is only for drawing: the result must not be copied, searched or sent. In a text box the
+//! text has to stay as it is, so [`edit`] places the words itself.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
-use eframe::egui::{Color32, FontId, Ui};
+use eframe::{
+    egui::{
+        self,
+        text::{CCursor, CCursorRange, LayoutJob},
+        Align2, Color32, FontId, Galley, Key, Response, TextBuffer, TextEdit, Ui,
+    },
+    epaint::text::Glyph,
+};
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo};
 
 pub fn has_rtl(text: &str) -> bool {
@@ -39,28 +47,23 @@ fn mirrored(c: char) -> char {
     }
 }
 
-/// One line of text in visual order.
-pub fn visual(line: &str) -> Cow<'_, str> {
-    if !has_rtl(line) {
-        return Cow::Borrowed(line);
-    }
+/// A piece of a line that egui draws correctly by itself.
+struct Part {
+    /// Bytes of the line.
+    range: Range<usize>,
+    rtl: bool,
+}
+
+/// The pieces of a line, from left to right.
+fn parts(line: &str) -> Vec<Part> {
     let info = BidiInfo::new(line, None);
-    let mut out = String::with_capacity(line.len() + 8);
-    let mut push = |part: &str| {
-        // Digits touching a word would be shaped as part of it, and flip. Keep them apart.
-        if let (Some(a), Some(b)) = (out.chars().last(), part.chars().next()) {
-            if (is_digit(a) && joins_word(b)) || (joins_word(a) && is_digit(b)) {
-                out.push('\u{200A}');
-            }
-        }
-        out.push_str(part);
-    };
+    let mut out = Vec::new();
     for para in &info.paragraphs {
         let (levels, runs) = info.visual_runs(para, para.range.clone());
         for run in runs {
             let text = &line[run.clone()];
             if !levels[run.start].is_rtl() {
-                push(text);
+                out.push(Part { range: run, rtl: false });
                 continue;
             }
             // Whole words stay as they are (egui flips those), their order is reversed.
@@ -76,17 +79,207 @@ pub fn visual(line: &str) -> Cow<'_, str> {
                         break;
                     }
                 }
-                let part = &text[start..end];
-                let mut chars = part.chars();
-                match (chars.next(), chars.next()) {
-                    (Some(c), None) => push(mirrored(c).encode_utf8(&mut [0; 4])),
-                    _ => push(part),
-                }
+                out.push(Part { range: run.start + start..run.start + end, rtl: true });
                 end = start;
             }
         }
     }
+    out
+}
+
+/// The text of a part as it is drawn.
+fn drawn(line: &str, part: &Part) -> String {
+    let text = &line[part.range.clone()];
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if part.rtl => mirrored(c).to_string(),
+        _ => text.to_string(),
+    }
+}
+
+/// One line of text in visual order.
+pub fn visual(line: &str) -> Cow<'_, str> {
+    if !has_rtl(line) {
+        return Cow::Borrowed(line);
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    for part in parts(line) {
+        let part = drawn(line, &part);
+        // Digits touching a word would be shaped as part of it, and flip. Keep them apart.
+        if let (Some(a), Some(b)) = (out.chars().last(), part.chars().next()) {
+            if (is_digit(a) && joins_word(b)) || (joins_word(a) && is_digit(b)) {
+                out.push('\u{200A}');
+            }
+        }
+        out.push_str(&part);
+    }
     Cow::Owned(out)
+}
+
+/// Whether the line as a whole runs from right to left.
+fn starts_right(line: &str) -> bool {
+    BidiInfo::new(line, None).paragraphs.first().is_some_and(|p| p.level.is_rtl())
+}
+
+/// Lay out one line for a text box: every word in its place, and for every letter of `line` the place
+/// of the cursor in front of it, which egui then finds as usual.
+fn galley(ui: &Ui, line: &str, font: &FontId, color: Color32) -> Arc<Galley> {
+    let layout = |text: String| {
+        let mut job = LayoutJob::simple_singleline(text, font.clone(), color);
+        job.keep_trailing_whitespace = true;
+        ui.painter().layout_job(job)
+    };
+    let whole = layout(line.to_owned());
+    if !has_rtl(line) {
+        return whole;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let mut width = 0.0;
+    // Where each part starts on screen.
+    let mut placed: Vec<(Part, Arc<Galley>, f32)> = Vec::new();
+    for part in parts(line) {
+        let g = layout(drawn(line, &part));
+        let x = width;
+        width = ((x + g.size().x) * ppp).round() / ppp;
+        placed.push((part, g, x));
+    }
+    placed.sort_by_key(|(part, ..)| part.range.start);
+
+    let mut out = Galley::clone(&whole);
+    out.rows.truncate(1);
+    let row = Arc::make_mut(&mut out.rows[0].row);
+    row.glyphs.clear();
+    row.visuals.mesh.clear();
+    let mut end = 0.0;
+    for (part, g, x) in &placed {
+        let Some(from) = g.rows.first() else { continue };
+        let first_vertex = row.visuals.mesh.vertices.len() as u32;
+        let mut mesh = from.visuals.mesh.clone();
+        mesh.translate(egui::vec2(*x, 0.0));
+        row.visuals.mesh.append(mesh);
+        let Some(like) = from.glyphs.first() else { continue };
+        let text = &line[part.range.clone()];
+        let edges = if part.rtl {
+            word_edges(text, &from.glyphs, g.size().x)
+        } else {
+            from.glyphs.iter().map(|g| (g.pos.x, g.max_x())).collect()
+        };
+        for (i, (chr, (start, stop))) in text.chars().zip(edges).enumerate() {
+            let mut glyph = *from.glyphs.get(i).unwrap_or(like);
+            glyph.chr = chr;
+            glyph.pos.x = x + start;
+            glyph.advance_width = stop - start;
+            glyph.first_vertex = first_vertex + if part.rtl { 0 } else { glyph.first_vertex };
+            end = x + stop;
+            row.glyphs.push(glyph);
+        }
+    }
+    // egui puts the cursor at the end of the text there.
+    row.size.x = end;
+    row.visuals.glyph_index_start = 0;
+    row.visuals.glyph_vertex_range = 0..row.visuals.mesh.vertices.len();
+    row.visuals.mesh_bounds = row.visuals.mesh.calc_bounds();
+    (out.mesh_bounds, out.num_vertices, out.num_indices) =
+        (row.visuals.mesh_bounds, row.visuals.mesh.vertices.len(), row.visuals.mesh.indices.len());
+    out.rect.max.x = out.rect.min.x + width;
+    out.elided = false;
+    Arc::new(out)
+}
+
+/// Where the letters of a right-to-left word start (on the right) and stop.
+fn word_edges(word: &str, glyphs: &[Glyph], width: f32) -> Vec<(f32, f32)> {
+    let wide = |c: char| bidi_class(c) != BidiClass::NSM && !matches!(c, '\u{200C}' | '\u{200D}');
+    let letters = word.chars().filter(|c| wide(*c)).count();
+    // egui has them from left to right, followed by empty ones.
+    let mut drawn: Vec<(f32, f32)> = glyphs.iter().filter(|g| g.advance_width > 0.0).map(|g| (g.max_x(), g.pos.x)).collect();
+    drawn.reverse();
+    if drawn.len() != letters {
+        // Some share a shape, like لا.
+        let step = width / letters.max(1) as f32;
+        drawn = (0..letters).map(|i| (width - step * i as f32, width - step * (i + 1) as f32)).collect();
+    }
+    let mut drawn = drawn.into_iter();
+    let mut last = width;
+    word.chars()
+        .map(|c| {
+            let edges = if wide(c) { drawn.next() } else { None }.unwrap_or((last, last));
+            last = edges.1;
+            edges
+        })
+        .collect()
+}
+
+/// The place in the text nearest to `x`.
+fn cursor_at(galley: &Galley, x: f32) -> usize {
+    let Some(row) = galley.rows.first() else { return 0 };
+    let places = row.glyphs.iter().map(|g| g.pos.x).chain([row.size.x]);
+    let near = places.enumerate().min_by(|(_, a), (_, b)| (a - x).abs().total_cmp(&(b - x).abs()));
+    near.map_or(0, |(i, _)| i)
+}
+
+/// The word around a place in the text.
+fn word_at(text: &str, at: usize) -> Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let inside = |c: &char| c.is_alphanumeric() || joins_word(*c);
+    let start = chars[..at].iter().rposition(|c| !inside(c)).map_or(0, |i| i + 1);
+    let end = chars[at..].iter().position(|c| !inside(c)).map_or(chars.len(), |i| at + i);
+    start..end
+}
+
+/// A text box of one line that can also hold right-to-left text. `build` sets it up.
+pub fn edit(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, build: impl FnOnce(TextEdit<'_>) -> TextEdit<'_>) -> Response {
+    let id = id.unwrap_or_else(|| ui.make_persistent_id(ui.next_auto_id()));
+    if !has_rtl(text) {
+        return ui.add(build(TextEdit::singleline(text)).id(id));
+    }
+    let right = starts_right(text);
+    if right && ui.memory(|m| m.has_focus(id)) {
+        // The next letter is on the left.
+        ui.input_mut(|i| {
+            for e in &mut i.events {
+                if let egui::Event::Key { key, .. } = e {
+                    *key = match *key {
+                        Key::ArrowLeft => Key::ArrowRight,
+                        Key::ArrowRight => Key::ArrowLeft,
+                        k => k,
+                    };
+                }
+            }
+        });
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().override_text_color.unwrap_or_else(|| ui.visuals().widgets.inactive.text_color());
+    let mut layouter = |ui: &Ui, text: &dyn TextBuffer, _: f32| galley(ui, text.as_str(), &font, color);
+    let mut edit = build(TextEdit::singleline(text)).id(id).layouter(&mut layouter);
+    if right {
+        edit = edit.align(Align2::RIGHT_CENTER);
+    }
+    let mut out = edit.show(ui);
+
+    // egui looks for the letter under the pointer from left to right.
+    let r = &out.response.response;
+    if let Some(pos) = r.interact_pointer_pos() {
+        let at = cursor_at(&out.galley, pos.x - out.galley_pos.x);
+        let anchor = id.with("anchor");
+        let range = if r.double_clicked() {
+            let word = word_at(text, at.min(text.chars().count()));
+            Some(CCursorRange::two(CCursor::new(word.start), CCursor::new(word.end)))
+        } else if ui.input(|i| i.pointer.primary_pressed()) {
+            ui.data_mut(|d| d.insert_temp(anchor, at));
+            Some(CCursorRange::one(CCursor::new(at)))
+        } else if r.dragged() {
+            let from = ui.data(|d| d.get_temp(anchor)).unwrap_or(at);
+            Some(CCursorRange::two(CCursor::new(from), CCursor::new(at)))
+        } else {
+            None
+        };
+        if range.is_some() {
+            out.state.cursor.set_char_range(range);
+            out.state.store(ui.ctx(), id);
+            ui.ctx().request_repaint();
+        }
+    }
+    out.response.response
 }
 
 /// Text of any length, broken into lines of at most `width` and each line in visual order.
@@ -110,7 +303,108 @@ pub fn visual_wrapped<'a>(ui: &Ui, text: &'a str, font: FontId, width: f32) -> C
 
 #[cfg(test)]
 mod tests {
-    use super::visual;
+    use super::*;
+
+    /// Where the cursor goes in front of each letter, and at the end.
+    fn places(line: &str) -> (Vec<f32>, f32) {
+        let ctx = egui::Context::default();
+        let mut got = None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let g = galley(ui, line, &FontId::proportional(14.0), Color32::WHITE);
+            let row = &g.rows[0];
+            assert_eq!(row.glyphs.iter().map(|g| g.chr).collect::<String>(), line);
+            assert!(row.glyphs.iter().all(|g| g.first_vertex as usize <= row.visuals.mesh.vertices.len()));
+            let places: Vec<f32> = row.glyphs.iter().map(|g| g.pos.x).chain([row.size.x]).collect();
+            for x in &places {
+                assert_eq!(places[cursor_at(&g, *x)], *x);
+            }
+            got = Some((places, g.size().x));
+        });
+        out.textures_delta.clear();
+        got.unwrap()
+    }
+
+    #[test]
+    fn the_cursor_follows_the_text() {
+        let falls = |p: &[f32]| p.windows(2).all(|w| w[1] < w[0]);
+        let rises = |p: &[f32]| p.windows(2).all(|w| w[1] > w[0]);
+
+        let (p, width) = places("سلام خوبی");
+        assert_eq!((p[0], p[9]), (width, 0.0));
+        assert!(falls(&p), "{p:?}");
+        // A new letter, or a space, goes to the left.
+        let (p, width) = places("سلام ");
+        assert_eq!((p[0], p[5]), (width, 0.0));
+
+        let (p, _) = places("hello");
+        assert!(rises(&p), "{p:?}");
+
+        // English in a Persian line: the line starts on the right, the word on its left.
+        let (p, width) = places("سلام ok خوبی");
+        assert_eq!((p[0], p[12]), (width, 0.0));
+        assert!(falls(&p[..5]) && rises(&p[5..7]) && falls(&p[7..]), "{p:?}");
+        assert!(p[5] < p[4]);
+
+        // Letters without a width of their own.
+        let (p, _) = places("بچه\u{200C}ها");
+        assert_eq!(p[3], p[4]);
+    }
+
+    #[test]
+    fn finds_words() {
+        assert_eq!(word_at("سلام خوبی", 2), 0..4);
+        assert_eq!(word_at("سلام خوبی", 9), 5..9);
+        assert_eq!(word_at("a  b", 2), 2..2);
+    }
+
+    /// Types and clicks like a user.
+    #[test]
+    fn typing_and_clicking() {
+        use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut rect = Rect::NOTHING;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, text: &mut String| {
+            time += 1.0;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))), events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = edit(ui, None, text, |e| e.desired_width(300.0));
+                if time < 2.0 {
+                    r.request_focus();
+                }
+                rect = r.rect;
+            });
+            out.textures_delta.clear();
+            rect
+        };
+        let typed = |s: &str| vec![Event::Text(s.into())];
+        let press = |key| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        frame(vec![], &mut text);
+        for s in ["س", "ل", "ا", "م", " ", "ع", "ل", "ی"] {
+            frame(typed(s), &mut text);
+        }
+        assert_eq!(text, "سلام علی");
+        frame(press(Key::Backspace), &mut text);
+        assert_eq!(text, "سلام عل");
+        // Left goes on, so it does nothing at the end; right goes back.
+        frame(press(Key::ArrowLeft), &mut text);
+        frame(press(Key::ArrowRight), &mut text);
+        frame(typed("X"), &mut text);
+        assert_eq!(text, "سلام عXل");
+        frame(press(Key::Backspace), &mut text);
+        // The line starts at the right end of the box.
+        let r = frame(vec![], &mut text);
+        for (x, want) in [(r.right() - 1.0, "1سلام عل"), (r.left() + 5.0, "سلام عل1")] {
+            let button = |pressed| Event::PointerButton { pos: pos2(x, r.center().y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(vec![Event::PointerMoved(pos2(x, r.center().y))], &mut text);
+            frame(vec![button(true)], &mut text);
+            frame(vec![button(false)], &mut text);
+            frame(typed("1"), &mut text);
+            assert_eq!(text, want);
+            frame(press(Key::Backspace), &mut text);
+        }
+    }
 
     #[test]
     fn orders_words_for_drawing() {

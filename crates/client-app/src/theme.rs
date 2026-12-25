@@ -288,20 +288,42 @@ pub fn icon_field(ui: &mut Ui, icon: &str, text: &mut String, hint: &str, passwo
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(icon).font(icons(16.0)).color(MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .hint_text(egui::RichText::new(hint).color(MUTED))
+                text_box(ui, None, text, password, |edit| {
+                    edit.hint_text(egui::RichText::new(hint).color(MUTED))
                         .password(password)
                         .desired_width(f32::INFINITY)
                         .margin(egui::vec2(2.0, 0.0))
                         .min_size(egui::vec2(0.0, 30.0))
                         .align(Align2::LEFT_CENTER)
-                        .frame(egui::Frame::NONE),
-                )
+                        .frame(egui::Frame::NONE)
+                })
             })
             .inner
         })
         .inner
+}
+
+/// A text box of one line. A `password` shows dots, which have no direction.
+pub fn text_box(
+    ui: &mut Ui,
+    id: Option<egui::Id>,
+    text: &mut String,
+    password: bool,
+    build: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+) -> Response {
+    if !password {
+        return crate::bidi::edit(ui, id, text, build);
+    }
+    let edit = build(egui::TextEdit::singleline(text)).password(true);
+    ui.add(match id {
+        Some(id) => edit.id(id),
+        None => edit,
+    })
+}
+
+/// Around menus and dialogs.
+pub fn menu_frame() -> egui::Frame {
+    egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, CARD_HOVER)).corner_radius(CornerRadius::same(12)).inner_margin(14.0)
 }
 
 /// Small heading above a group of things.

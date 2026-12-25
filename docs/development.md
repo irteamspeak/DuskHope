@@ -27,6 +27,9 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+Some tests need more than this repository, so they only run by name with `-- --ignored`: the ones in
+`reconnect_e2e.rs` and `people_e2e.rs` need a TeamSpeak server and say how to use one.
+
 ## Android
 
 ```bash
@@ -36,11 +39,14 @@ export ANDROID_KEYSTORE=/path/to/key.jks ANDROID_KEYSTORE_PASSWORD=...
 crates/client-app/android/build.sh    # target/android/DuskHope.apk
 ```
 
-This also needs a JDK, CMake and `zip`. The Java part is small: `TextInput` connects the on-screen keyboard,
-and `CallService` keeps a call going while another app is in front or the screen is off. The APK runs in an
+This also needs a JDK, CMake, `zip` and `unzip`. The Java part is small: `TextInput` connects the on-screen
+keyboard, `CallService` keeps a call going while another app is in front or the screen is off, `Files` opens
+the file picker, and `Secrets` keeps passwords. The APK runs in an
 x86_64 emulator with a Google Play image, which translates ARM code.
 
-Not there yet: saved passwords and sharing files.
+For Google Play, set `BUNDLETOOL` to the `.jar` of [bundletool](https://github.com/google/bundletool/releases),
+and the script also makes `target/android/DuskHope.aab`. CI makes one in every build, as the artifact
+`duskhope-client-Android-bundle`. Nothing uploads it to the store.
 
 ## Releasing
 

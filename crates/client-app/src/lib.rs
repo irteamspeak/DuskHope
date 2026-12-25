@@ -1,4 +1,6 @@
 mod bidi;
+mod devices;
+mod files;
 mod hotkeys;
 mod key;
 mod library;
@@ -12,6 +14,7 @@ mod site_sounds;
 mod sounds;
 mod store;
 mod theme;
+mod update;
 
 use std::{
     collections::HashMap,
@@ -60,6 +63,7 @@ struct App {
     panels: session_ui::Panels,
     /// The user is looking at the app, so there is nothing to notify them of.
     watched: bool,
+    newer: update::Newer,
 }
 
 impl App {
@@ -86,8 +90,10 @@ impl App {
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
                 settings: store::Settings::load(),
+                devices: Default::default(),
             },
             watched: true,
+            newer: update::check(ctx.clone()),
         };
         if !app.profiles.is_empty() {
             app.select(0);
@@ -164,9 +170,12 @@ impl App {
             self.passwords.insert(id, f.password);
         }
         self.panels.sounds.attach(&client);
+        files::forget();
         self.panels.music.reset();
         let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };
-        self.session = Some(Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string()));
+        client.set_audio(self.panels.settings.audio.clone());
+        let volumes = self.panels.settings.volumes.get(f.address.trim()).cloned().unwrap_or_default();
+        self.session = Some(Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes));
     }
 
     fn drain_background(&mut self) {
@@ -249,7 +258,7 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         // Android's back button. The session first closes what is open.
         #[cfg(target_os = "android")]
-        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !(self.session.is_some() && self.panels.back()) {
+        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !self.session.as_mut().is_some_and(|s| self.panels.back(s)) {
             android::to_background();
         }
         // The window reaches under the status bar and the keyboard; the app stays between them.
@@ -313,32 +322,3 @@ pub fn desktop_options() -> eframe::NativeOptions {
 
 #[cfg(target_os = "android")]
 mod android;
-
-/// File pickers do not exist on Android yet (no `rfd` backend there), so the soundboard there has
-/// only the VoiceTeam sounds.
-pub(crate) const CAN_PICK_FILES: bool = cfg!(not(target_os = "android"));
-
-#[cfg(not(target_os = "android"))]
-pub(crate) fn pick_sounds() -> Option<Vec<std::path::PathBuf>> {
-    rfd::FileDialog::new().add_filter("Audio", &duskhope_client_core::SOUND_EXTENSIONS).pick_files()
-}
-#[cfg(target_os = "android")]
-pub(crate) fn pick_sounds() -> Option<Vec<std::path::PathBuf>> {
-    None
-}
-#[cfg(not(target_os = "android"))]
-pub(crate) fn pick_file() -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().pick_file()
-}
-#[cfg(target_os = "android")]
-pub(crate) fn pick_file() -> Option<std::path::PathBuf> {
-    None
-}
-#[cfg(not(target_os = "android"))]
-pub(crate) fn save_file(name: &str) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().set_file_name(name).save_file()
-}
-#[cfg(target_os = "android")]
-pub(crate) fn save_file(_name: &str) -> Option<std::path::PathBuf> {
-    None
-}

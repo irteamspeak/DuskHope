@@ -1,10 +1,13 @@
 //! DuskHope client engine: no UI code, so the same core can back every native front-end.
 
 mod audio;
+mod clean;
 mod mixer;
 mod sound;
 #[cfg(test)]
 mod key_e2e;
+#[cfg(test)]
+mod people_e2e;
 #[cfg(test)]
 mod reconnect_e2e;
 #[cfg(test)]
@@ -12,8 +15,9 @@ mod soundboard_e2e;
 mod tls;
 mod ts;
 
+pub use audio::{devices, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
-pub use ts::{prove_identity, saved_identity, Proof};
+pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
 pub use tls::TlsTrust;
 
 use std::{
@@ -51,6 +55,8 @@ pub struct ChannelNode {
     pub id: ChannelId,
     pub name: String,
     pub depth: u8,
+    /// It has a password.
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +94,12 @@ pub enum Event {
     UserLeft(UserId),
     UserMoved { user: UserId, channel: ChannelId },
     Chat { from: UserId, channel: ChannelId, text: String, ts_ms: u64 },
+    /// A private message to us, or one of ours (`from` tells). `with` is the other person.
+    Private { with: UserId, name: String, from: UserId, text: String, ts_ms: u64 },
+    /// Somebody wants our attention. The text may be empty.
+    Poked { from: UserId, name: String, text: String },
+    /// This channel needs a password, or another one than we gave.
+    PasswordNeeded { channel: ChannelId, wrong: bool },
     FileShared(FileInfo),
     Transfer(Transfer),
     /// Control-channel round trip time.
@@ -96,6 +108,25 @@ pub enum Event {
     /// The server's answer to [`Client::use_privilege_key`].
     PrivilegeKey(Result<(), String>),
     Disconnected(String),
+}
+
+/// How the user wants to be heard, and through what.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    /// Take steady background noise out of the microphone.
+    pub noise: bool,
+    /// Take what our own speakers play out of the microphone.
+    pub echo: bool,
+    /// Ids from [`devices`]; `None` is whatever the system uses.
+    pub microphone: Option<String>,
+    pub speakers: Option<String>,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { noise: true, echo: true, microphone: None, speakers: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +158,9 @@ struct Shared {
     stop: AtomicBool,
     /// Soundboard clips going out with our voice.
     sounds: Mutex<sound::Player>,
+    audio: Mutex<AudioSettings>,
+    /// Look at the devices now, not in a while.
+    check_devices: AtomicBool,
 }
 
 struct DuskNet {
@@ -180,6 +214,8 @@ fn new_shared() -> Arc<Shared> {
         groups: Mutex::default(),
         stop: AtomicBool::new(false),
         sounds: Mutex::default(),
+        audio: Mutex::default(),
+        check_devices: AtomicBool::new(false),
     })
 }
 
@@ -201,9 +237,10 @@ fn start_voice(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> anyhow::Result<Arc<Mutex<Vec<String>>>> {
     let (frame_tx, frame_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = crossbeam_channel::bounded(16);
+    let (played_tx, played_rx) = crossbeam_channel::bounded(16);
     {
         let shared = shared.clone();
-        thread::Builder::new().name("voice-tx".into()).spawn(move || encode_loop(frame_rx, sink, shared))?;
+        thread::Builder::new().name("voice-tx".into()).spawn(move || encode_loop(frame_rx, played_rx, sink, shared))?;
     }
     let audio_errors = Arc::new(Mutex::new(Vec::new()));
     // Unit tests drive the mixer themselves; real devices would compete with them for frames.
@@ -216,18 +253,21 @@ fn start_voice(
             let mut checked = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {
                 thread::park_timeout(Duration::from_millis(100));
-                if checked.elapsed() < wait {
+                if !shared.check_devices.swap(false, Ordering::Relaxed) && checked.elapsed() < wait {
                     continue;
                 }
-                if mic.as_ref().is_none_or(|d| d.stale(audio::current_input())) {
+                let AudioSettings { microphone, speakers: speaker, .. } = shared.audio.lock().clone();
+                if mic.as_ref().is_none_or(|d| d.stale(microphone.as_deref())) {
                     drop(mic.take());
-                    mic = opened("microphone", audio::start_capture(frame_tx.clone()), &errs);
+                    mic = opened("microphone", audio::start_capture(microphone, frame_tx.clone()), &errs);
                 }
-                if speakers.as_ref().is_none_or(|d| d.stale(audio::current_output())) {
+                if speakers.as_ref().is_none_or(|d| d.stale(speaker.as_deref())) {
                     drop(speakers.take());
-                    speakers = opened("speakers", audio::start_playback(mixer.clone(), shared.deafened.clone()), &errs);
+                    let opening = audio::start_playback(speaker, mixer.clone(), played_tx.clone(), shared.deafened.clone());
+                    speakers = opened("speakers", opening, &errs);
                 }
-                let secs = if mic.is_some() && speakers.is_some() { 1 } else { 5 };
+                let fine = |d: &Option<audio::Device>| d.as_ref().is_some_and(|d| !d.stand_in());
+                let secs = if fine(&mic) && fine(&speakers) { 1 } else { 5 };
                 (wait, checked) = (Duration::from_secs(secs), Instant::now());
             }
         })?;
@@ -363,7 +403,7 @@ impl Client {
                 ServerMsg::Welcome { user, voice_key, file_token, channels, users, files } => Ok((
                     Welcome {
                         user,
-                        channels: channels.into_iter().map(|c| ChannelNode { id: c.id, name: c.name, depth: 0 }).collect(),
+                        channels: channels.into_iter().map(|c| ChannelNode { id: c.id, name: c.name, depth: 0, locked: false }).collect(),
                         users,
                         files,
                     },
@@ -533,14 +573,35 @@ impl Client {
         self.events.try_iter()
     }
 
-    pub fn join_channel(&self, channel: ChannelId) {
+    /// Only TeamSpeak channels have passwords. Without the right one, [`Event::PasswordNeeded`]
+    /// follows.
+    pub fn join_channel(&self, channel: ChannelId, password: Option<String>) {
         match &self.net {
             Net::Dusk(n) => {
                 let _ = n.ctrl.send(ClientMsg::Join { channel });
             }
             Net::Ts(tx) => {
-                let _ = tx.send(ts::TsCmd::Join(channel));
+                let _ = tx.send(ts::TsCmd::Join { channel, password });
             }
+        }
+    }
+
+    /// Whether people can write to each other here, and poke each other.
+    pub fn supports_private(&self) -> bool {
+        self.kind == ServerKind::TeamSpeak
+    }
+
+    /// Write to one person. Comes back as [`Event::Private`] once the server has taken it.
+    pub fn send_private(&self, to: UserId, text: String) {
+        if let Net::Ts(tx) = &self.net {
+            let _ = tx.send(ts::TsCmd::Private { to, text });
+        }
+    }
+
+    /// Get somebody's attention, with at most [`MAX_POKE_LEN`] characters.
+    pub fn poke(&self, user: UserId, text: String) {
+        if let Net::Ts(tx) = &self.net {
+            let _ = tx.send(ts::TsCmd::Poke { to: user, text });
         }
     }
 
@@ -625,6 +686,14 @@ impl Client {
     }
     pub fn speaking(&self) -> Vec<UserId> {
         self.mixer.lock().speaking()
+    }
+    /// How loud we hear people (0..4). Those who are not in it are at 1.
+    pub fn set_volumes(&self, volumes: std::collections::HashMap<UserId, f32>) {
+        self.mixer.lock().volumes = volumes.into_iter().map(|(u, v)| (u, v.clamp(0.0, 4.0))).collect();
+    }
+    pub fn set_audio(&self, settings: AudioSettings) {
+        *self.shared.audio.lock() = settings;
+        self.shared.check_devices.store(true, Ordering::Relaxed);
     }
     /// Position a remote speaker: `pan` in -1..1, `gain` 0..4 (3D-audio hook).
     pub fn set_spatial(&self, user: UserId, pan: f32, gain: f32) {
@@ -828,10 +897,11 @@ fn encoder(sound: bool) -> audiopus::coder::Encoder {
     enc
 }
 
-fn encode_loop(frames: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>) {
+fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>) {
     let mut voice_enc = encoder(false);
     // The speech encoder filters and distorts music and effects, so sounds get their own.
     let mut sound_enc = encoder(true);
+    let mut cleaner = clean::Cleaner::new(played);
 
     let mut seq: u64 = 0;
     let mut opus_buf = [0u8; 480] /* TeamSpeak packets hold 487 */;
@@ -843,7 +913,14 @@ fn encode_loop(frames: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>)
 
     while !sh.stop.load(Ordering::Relaxed) {
         let playing = sh.sounds.lock().active();
-        let mic = source.next(playing).filter(|f| f.len() == FRAME_SAMPLES);
+        let mut mic = source.next(playing).filter(|f| f.len() == FRAME_SAMPLES);
+        if let Some(frame) = &mut mic {
+            let (echo, noise) = {
+                let a = sh.audio.lock();
+                (a.echo, a.noise)
+            };
+            cleaner.clean(frame, echo, noise);
+        }
 
         let mic_open = mic.as_ref().is_some_and(|frame| {
             let level = rms(frame);
@@ -1020,7 +1097,7 @@ mod tests {
             keepalive: Some(Box::new(move |_| { alive.fetch_add(1, Ordering::Relaxed); })),
         };
         let sh = shared.clone();
-        let t = thread::spawn(move || encode_loop(frames, sink, sh));
+        let t = thread::spawn(move || encode_loop(frames, crossbeam_channel::never(), sink, sh));
         thread::sleep(run);
         shared.stop.store(true, Ordering::Relaxed);
         t.join().unwrap();

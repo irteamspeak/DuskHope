@@ -121,6 +121,8 @@ impl Peer {
 #[derive(Default)]
 pub struct Mixer {
     peers: HashMap<UserId, Peer>,
+    /// How loud we want people, where that is not 1. Peers come and go with their voice.
+    pub(crate) volumes: HashMap<UserId, f32>,
     /// Our own soundboard clips, played back locally so we hear them too.
     pub(crate) sounds: Player,
     /// Apart from the soundboard, whose volume and "stop all" are not meant for these.
@@ -172,11 +174,12 @@ impl Mixer {
         out.fill(0.0);
         let mut pcm = [0f32; FRAME_SAMPLES];
         let now = Instant::now();
-        for p in self.peers.values_mut() {
+        for (user, p) in &mut self.peers {
             if p.pull(&mut pcm) {
+                let gain = p.gain * self.volumes.get(user).copied().unwrap_or(1.0);
                 let a = (p.pan + 1.0) * std::f32::consts::FRAC_PI_4;
                 // Constant-power pan; centre = 0.707 each side.
-                let (l, r) = (a.cos() * p.gain, a.sin() * p.gain);
+                let (l, r) = (a.cos() * gain, a.sin() * gain);
                 for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
                     o[0] += s * l;
                     o[1] += s * r;
@@ -213,6 +216,33 @@ mod tests {
         let mut out = [0f32; FRAME_SAMPLES * 2];
         m.mix_frame(&mut out);
         assert!(out.iter().any(|s| s.abs() > 0.05));
+    }
+
+    #[test]
+    fn people_have_their_own_volume() {
+        let enc = audiopus::coder::Encoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Mono, audiopus::Application::Voip).unwrap();
+        let mut packets = Vec::new();
+        for f in 0..20 {
+            let pcm: Vec<f32> = (0..FRAME_SAMPLES).map(|i| 0.2 * ((f * FRAME_SAMPLES + i) as f32 * 0.05).sin()).collect();
+            let mut buf = [0u8; 480];
+            let n = enc.encode_float(&pcm, &mut buf).unwrap();
+            packets.push(buf[..n].to_vec());
+        }
+        let loudness = |volume: Option<f32>| {
+            let mut m = Mixer::default();
+            m.volumes.extend(volume.map(|v| (7, v)));
+            let (mut out, mut last) = ([0f32; FRAME_SAMPLES * 2], 0.0);
+            for (seq, p) in packets.iter().enumerate() {
+                m.push(7, seq as u64, p);
+                m.mix_frame(&mut out);
+                last = crate::rms(&out);
+            }
+            last
+        };
+        let normal = loudness(None);
+        assert!(normal > 0.05);
+        assert!((loudness(Some(0.5)) / normal - 0.5).abs() < 0.05);
+        assert_eq!(loudness(Some(0.0)), 0.0);
     }
 
     /// Without a speaker nobody calls `mix_frame`: people must still show as speaking, and their

@@ -7,7 +7,7 @@ use crate::{
     session_ui::NARROW,
     store::Profile,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
-    App,
+    update, App,
 };
 
 enum Pick {
@@ -148,6 +148,14 @@ impl App {
         if let Some(n) = &self.notice {
             ui.label(RichText::new(n).size(12.0).color(MUTED));
         }
+        if let Some(v) = self.newer.get() {
+            ui.add_space(6.0);
+            let text = theme::with_icon(icon::ARROW_CIRCLE_UP, &format!("Version {v} is out. Download it"), 13.0, ACCENT);
+            let button = egui::Button::new(text).frame(false);
+            if ui.add(button).on_hover_text(update::PAGE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+            }
+        }
         connect
     }
 }
@@ -234,14 +242,12 @@ fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: boo
     ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 6.0;
     let l = ui.label(RichText::new(label).size(12.5).color(if missing { DANGER } else { SUBTLE }));
-    let edit = egui::TextEdit::singleline(value)
-        .id(field_id(label))
-        .hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
-        .password(password)
-        .desired_width(f32::INFINITY)
-        .margin(egui::vec2(12.0, 9.0))
-        .background_color(PANEL);
-    let r = ui.add(edit).labelled_by(l.id);
+    let r = theme::text_box(ui, Some(field_id(label)), value, password, |edit| {
+        edit.hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
+            .desired_width(f32::INFINITY)
+            .margin(egui::vec2(12.0, 9.0))
+            .background_color(PANEL)
+    }).labelled_by(l.id);
     let stroke = if missing { DANGER } else if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
     ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
