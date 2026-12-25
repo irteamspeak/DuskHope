@@ -7,6 +7,7 @@ use egui_phosphor::regular as icon;
 
 use crate::{
     bidi, chat_ui,
+    faces::Faces,
     i18n::tr,
     search::Search,
     session::{ChatLine, Session},
@@ -120,7 +121,7 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
     area.show_rows(ui, ROW, s.search.hits.len(), |ui, rows| {
         for &hit in &s.search.hits[rows] {
             let Some(l) = lines(s).get(hit) else { continue };
-            if row(ui, l, &s.search) {
+            if row(ui, l, &s.search, &s.faces) {
                 go = Some(l.id);
             }
         }
@@ -132,7 +133,7 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
     true
 }
 
-fn row(ui: &mut Ui, l: &ChatLine, search: &Search) -> bool {
+fn row(ui: &mut Ui, l: &ChatLine, search: &Search, faces: &Faces) -> bool {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
     let text = if l.text.is_empty() { l.file.as_ref().map_or("", |f| &f.name) } else { &l.text };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {text}", l.from)));
@@ -145,7 +146,7 @@ fn row(ui: &mut Ui, l: &ChatLine, search: &Search) -> bool {
         let symbol = if l.file.is_some() { icon::FILE } else { icon::HAND_POINTING };
         ui.painter().text(Pos2::new(r.left() + 34.0, r.center().y), Align2::CENTER_CENTER, symbol, theme::icons(19.0), MUTED);
     } else {
-        theme::paint_avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 34.0, r.center().y), egui::Vec2::splat(32.0)), &l.from, false);
+        faces.avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 34.0, r.center().y), egui::Vec2::splat(32.0)), l.uid.as_deref(), &l.from, false);
     }
     let mut x = left;
     if !l.from.is_empty() {
