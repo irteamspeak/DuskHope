@@ -11,7 +11,7 @@ use crate::{
     bidi, human,
     i18n::{problem, tr, trf, Lang},
     mirror,
-    music::{Here, Music},
+    music::{is_bot, Here, Music},
     files::{self, Chosen},
     devices::Devices,
     session::{channel_look, Align, ChannelLook, ChatLine, Question, Session},
@@ -86,7 +86,8 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
         Dock::Music => {
             let names = |id| s.channels.iter().find(|c| c.id == id).map_or_else(String::new, |c| c.name.clone());
             let channel = s.my_channel();
-            let here = Here { client: &s.client, address: &s.address, channel, channel_name: &names(channel), names: &names };
+            let bot_here = s.users.values().any(|u| u.channel == channel && is_bot(&u.name));
+            let here = Here { client: &s.client, address: &s.address, channel, channel_name: &names(channel), names: &names, bot_here };
             panels.music.ui(ui, &here)
         }
     };

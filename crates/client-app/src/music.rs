@@ -74,7 +74,6 @@ pub struct Music {
     searching: bool,
     tab: Tab,
     error: Option<String>,
-    allow_chat: bool,
     options: bool,
     server_password: String,
     channel_password: String,
@@ -90,6 +89,13 @@ pub struct Here<'a> {
     pub channel: ChannelId,
     pub channel_name: &'a str,
     pub names: &'a dyn Fn(ChannelId) -> String,
+    /// The bot is in our channel, the only one whose chat it reads.
+    pub bot_here: bool,
+}
+
+/// Whether this is the name of VoiceTeam's bot. A server adds a number when the name is taken.
+pub fn is_bot(name: &str) -> bool {
+    name.strip_prefix("VoiceTeam Music").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn explain(code: &str) -> String {
@@ -97,11 +103,12 @@ fn explain(code: &str) -> String {
         "missing" => tr("voiceteam.ir can't be controlled from this app yet."),
         "musicAccess" => tr("The bot is not available for this server."),
         "musicSlow" | "slow" => tr("Too many requests. Wait a few seconds and try again."),
-        "musicInvalidLink" => tr("Use a direct HTTPS link to an audio file, or a song page of Musicdel or Musics Mehr."),
-        "musicSource" | "source" => tr("Could not reach the music source. Try again, or pick another song."),
+        "musicInvalidLink" => tr("This link can't be played. Use a direct HTTPS link to an audio file."),
+        "musicSource" | "source" => tr("Could not get the song. Try again, or pick another one."),
         "musicVoice" | "voice" => tr("The bot could not play in the channel. Check the passwords, free slots and talk permission."),
         "musicAudio" | "audio" => tr("This file could not be played. Pick another song."),
         "musicBusy" => tr("The bot is busy. Stop it first."),
+        "musicServer" => tr("The TeamSpeak server does not answer voiceteam.ir. Try again in a few minutes, or restart the server there."),
         "djChannel" => tr("You can start the bot only in the channel you are in. Try again in a moment."),
         "djOnly" => tr("You need the DJ role on this server to use the bot."),
         "musicFull" => tr("The queue is full (20 songs)."),
@@ -116,17 +123,16 @@ fn clock(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn byline(t: &Track) -> String {
-    let source = if t.id.starts_with("mehr:") {
-        "Musics Mehr"
-    } else if t.id.starts_with("musicdel:") {
-        "Musicdel"
-    } else if t.id.contains("-track-") && !t.id.contains("://") {
-        "Filmnet"
-    } else {
-        tr("Direct link")
-    };
-    if t.artist.is_empty() || t.id.starts_with("mehr:") { source.into() } else { format!("{} · {source}", t.artist) }
+/// The artist. For a direct link the site gives the host of the file instead, which is not shown.
+fn byline(t: &Track) -> &str {
+    if t.id == "direct" || t.id.contains("://") { "" } else { &t.artist }
+}
+
+/// The title and artist of a song, around the height `y`.
+fn paint_song(ui: &Ui, at: Pos2, width: f32, title: (&str, egui::FontId), by: (&str, egui::FontId, egui::Color32), apart: f32) {
+    let apart = if by.0.is_empty() { 0.0 } else { apart };
+    theme::paint_line(ui, Pos2::new(at.x, at.y - apart), title.0, title.1, TEXT, width);
+    theme::paint_line(ui, Pos2::new(at.x, at.y + apart), by.0, by.1, by.2, width);
 }
 
 impl Music {
@@ -154,7 +160,6 @@ impl Music {
             searching: false,
             tab: Tab::Search,
             error: None,
-            allow_chat: false,
             options: false,
             server_password: String::new(),
             channel_password: String::new(),
@@ -223,7 +228,10 @@ impl Music {
                 self.forget();
                 Some(tr("You were signed out. Sign in again.").into())
             }
-            Error::Code(c) => Some(explain(&c)),
+            Error::Code(c) => {
+                tracing::warn!("the site refused a music request: {c}");
+                Some(explain(&c))
+            }
             Error::Network => Some(tr("Could not reach voiceteam.ir. Check your internet connection.").into()),
         };
     }
@@ -280,7 +288,12 @@ impl Music {
                     self.polling = false;
                     self.busy = false;
                     if let Some(e) = &a.error {
+                        tracing::warn!("the site refused the music bot: {e}");
                         self.error = Some(explain(e));
+                    }
+                    let had_failed = self.state.as_ref().is_some_and(|s| s.phase == Phase::Failed);
+                    if let Some(s) = a.state.as_ref().filter(|s| s.phase == Phase::Failed && !had_failed) {
+                        tracing::warn!("the music bot stopped: {}", s.error.as_deref().unwrap_or("no reason given"));
                     }
                     if a.state.is_some() || a.error.is_none() {
                         self.state = a.state;
@@ -365,7 +378,7 @@ impl Music {
     fn start(&mut self, server: &str, channel: ChannelId, track: Option<&Track>) {
         let known = track.filter(|t| t.seconds > 0.0);
         let mut input = json!({
-            "channelId": channel.to_string(), "trackId": track.map(|t| &t.id), "chat": self.allow_chat,
+            "channelId": channel.to_string(), "trackId": track.map(|t| &t.id), "chat": true,
             "serverPassword": self.server_password, "channelPassword": self.channel_password,
         });
         if let Some(t) = known {
@@ -430,16 +443,18 @@ impl Music {
                 });
             } else {
                 let text = match &mine {
-                    Some(s) if !s.premium => trf("The music bot is part of the Premium plan, and “{}” is on Basic.", &[&s.name]),
-                    Some(s) => trf("“{}” is not running. Start it on voiceteam.ir first.", &[&s.name]),
-                    None if self.dj_refused => tr("You have the DJ role, but voiceteam.ir could not confirm it. The bot works on VoiceTeam servers with the Premium plan.").into(),
-                    None => tr("You need the DJ role on this server to search and play songs here. Ask one of its admins for it.").into(),
+                    Some(s) if !s.premium => trf("Music needs the Premium plan on “{}”.", &[&s.name]),
+                    Some(s) => trf("Start “{}” on voiceteam.ir first.", &[&s.name]),
+                    None if self.dj_refused => tr("Your DJ role could not be confirmed. Music needs a VoiceTeam server with the Premium plan.").into(),
+                    None => tr("To play songs, ask an admin for the DJ role.").into(),
                 };
                 paragraph(ui, &text);
                 if self.token.is_none() {
                     self.welcome(ui);
                 }
-                self.remote(ui, here.client);
+                if here.bot_here {
+                    self.remote(ui, here.client);
+                }
             }
         });
         close
@@ -448,8 +463,6 @@ impl Music {
     fn welcome(&mut self, ui: &mut Ui) {
         ui.add_space(10.0);
         theme::section(ui, tr("Is this your server?"));
-        paragraph(ui, tr("Owners don't need the role: sign in with your voiceteam.ir account."));
-        ui.add_space(4.0);
         let text = if self.busy { tr("Opening the browser…") } else { tr("Sign in with the browser") };
         if theme::primary_button(ui, text, egui::vec2(ui.available_width(), 38.0), !self.busy).clicked() {
             self.busy = true;
@@ -460,7 +473,7 @@ impl Music {
 
     fn linking(&mut self, ui: &mut Ui) {
         let Some(link) = self.link.clone() else { return };
-        paragraph(ui, tr("Approve this app in your browser. The page should show the same code:"));
+        paragraph(ui, tr("Approve it in the browser if the code is the same:"));
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), Sense::hover());
         ui.painter().rect_filled(r, CornerRadius::same(10), CARD);
         ui.painter().text(r.center(), Align2::CENTER_CENTER, &link.code, theme::semibold(26.0), TEXT);
@@ -478,7 +491,7 @@ impl Music {
     fn remote(&mut self, ui: &mut Ui, client: &Client) {
         ui.add_space(14.0);
         theme::section(ui, tr("Or use chat commands"));
-        paragraph(ui, tr("Works when the owner has put the bot in your channel and allowed chat control. Everyone in the channel sees these messages."));
+        paragraph(ui, tr("Everyone sees these messages."));
         let r = theme::icon_field(ui, icon::MUSIC_NOTES, &mut self.query, tr("Song, artist or link"), false);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
@@ -585,11 +598,11 @@ impl Music {
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), Sense::hover());
             let (title, by) = match &s.track {
                 Some(t) => (t.title.as_str(), byline(t)),
-                None if s.phase == Phase::Idle => (tr("Ready"), tr("Pick a song below, or ask with !play in chat").into()),
-                None => (tr("Starting…"), String::new()),
+                None if s.phase == Phase::Idle => (tr("Ready"), tr("Pick a song below")),
+                None => (tr("Starting…"), ""),
             };
-            theme::paint_line(ui, Pos2::new(r.left(), r.top() + 11.0), title, theme::semibold(15.0), TEXT, r.width());
-            theme::paint_line(ui, Pos2::new(r.left(), r.top() + 31.0), &by, theme::regular(12.5), SUBTLE, r.width());
+            let at = Pos2::new(r.left(), r.top() + 21.0);
+            paint_song(ui, at, r.width(), (title, theme::semibold(15.0)), (by, theme::regular(12.5), SUBTLE), 10.0);
 
             if let Some(t) = &s.track {
                 let mut at = s.elapsed;
@@ -628,7 +641,7 @@ impl Music {
                         command = Some(json!({ "command": "stop" }));
                     }
                     if s.chat {
-                        ui.label(RichText::new(icon::CHAT_CIRCLE).font(theme::icons(16.0)).color(MUTED)).on_hover_text(tr("Everyone in the channel can control the bot with chat commands. Type !help there."));
+                        ui.label(RichText::new(icon::CHAT_CIRCLE).font(theme::icons(16.0)).color(MUTED)).on_hover_text(tr("Everyone here can use chat commands, like !help"));
                     }
                 });
             });
@@ -645,21 +658,18 @@ impl Music {
         }
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::hover());
         theme::paint_line(ui, Pos2::new(r.left(), r.top() + 10.0), tr("The bot is off"), theme::semibold(15.0), TEXT, r.width());
-        theme::paint_line(ui, Pos2::new(r.left(), r.top() + 29.0), &trf("A song you pick plays in {}", &[here.channel_name]), theme::regular(12.5), SUBTLE, r.width());
+        theme::paint_line(ui, Pos2::new(r.left(), r.top() + 29.0), &trf("Everyone in {} can use it", &[here.channel_name]), theme::regular(12.5), SUBTLE, r.width());
         // Boxes and fields have the card's own color by default.
         ui.visuals_mut().widgets.inactive.bg_fill = BG;
         ui.visuals_mut().widgets.hovered.bg_fill = BG;
         ui.visuals_mut().widgets.inactive.weak_bg_fill = BG;
-        let tip = tr("The bot then stays in the channel and takes !play, !next and other commands from everyone");
-        ui.checkbox(&mut self.allow_chat, RichText::new(tr("Let everyone here use chat commands")).size(13.0).color(SUBTLE)).on_hover_text(tip);
         ui.checkbox(&mut self.options, RichText::new(tr("Server or channel has a password")).size(13.0).color(SUBTLE));
         if self.options {
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.server_password, tr("Server password"), true);
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.channel_password, tr("Channel password"), true);
         }
-        if self.busy {
-            ui.spinner();
-        } else if self.allow_chat && ui.button(tr("Bring the bot in without a song")).clicked() {
+        let text = if self.busy { tr("Starting…") } else { tr("Add the music bot") };
+        if theme::primary_button(ui, text, egui::vec2(ui.available_width(), 36.0), !self.busy).clicked() {
             self.start(server, here.channel, None);
         }
     }
@@ -688,7 +698,27 @@ fn track_row(ui: &mut Ui, t: &Track, action: &str, tip: &str, enabled: bool) -> 
         right -= 40.0;
     }
     let x = r.left() + 8.0;
-    theme::paint_line(ui, Pos2::new(x, r.center().y - 9.0), &t.title, theme::regular(13.5), TEXT, right - x);
-    theme::paint_line(ui, Pos2::new(x, r.center().y + 9.0), &byline(t), theme::regular(12.0), MUTED, right - x);
+    let at = Pos2::new(x, r.center().y);
+    paint_song(ui, at, right - x, (&t.title, theme::regular(13.5)), (byline(t), theme::regular(12.0), MUTED), 9.0);
     resp.on_hover_text(tip).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_artist_but_not_where_a_song_is_from() {
+        let by = |id: &str, artist: &str| byline(&Track { id: id.into(), title: "T".into(), artist: artist.into(), seconds: 0.0 }).to_string();
+        assert_eq!(by("mehr:1", "Chaartaar"), "Chaartaar");
+        assert_eq!(by("musicdel:1", ""), "");
+        assert_eq!(by("direct", "files.example.com"), "");
+        assert_eq!(by("https://files.example.com/a.mp3", "files.example.com"), "");
+    }
+
+    #[test]
+    fn knows_the_bot() {
+        assert!(is_bot("VoiceTeam Music") && is_bot("VoiceTeam Music1"));
+        assert!(!is_bot("VoiceTeam Music fan") && !is_bot("sara"));
+    }
 }

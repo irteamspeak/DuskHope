@@ -1,9 +1,12 @@
 //! Device I/O via cpal (WASAPI on Windows). Everything inside the audio callbacks is
 //! allocation-light and lock-short; the heavy lifting (Opus, crypto) happens on other threads.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::{bail, Context};
@@ -66,9 +69,16 @@ pub struct Device {
     /// The one the user chose, or `None` for the one the system uses.
     wanted: Option<String>,
     lost: Arc<AtomicBool>,
+    opened: Instant,
 }
 
 impl Device {
+    /// Whether it stopped working after it had worked for a while, so opening it again at once
+    /// should help. One that fails right after opening has to wait for the next check.
+    pub fn broke(&self) -> bool {
+        self.lost.load(Ordering::Relaxed) && self.opened.elapsed() > Duration::from_secs(2)
+    }
+
     /// Whether it should be opened again: it failed, or it is no longer the right one.
     pub fn stale(&self, wanted: Option<&str>) -> bool {
         if self.lost.load(Ordering::Relaxed) || wanted != self.wanted.as_deref() {
@@ -110,8 +120,10 @@ fn on_error(what: &'static str, lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Erro
         if matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun) {
             tracing::info!("{what}: {e}");
         } else {
-            tracing::error!("{what} failed: {e}");
-            lost.store(true, Ordering::Relaxed);
+            // It repeats until the device is closed.
+            if !lost.swap(true, Ordering::Relaxed) {
+                tracing::error!("{what} failed, opening again: {e}");
+            }
         }
     }
 }
@@ -145,7 +157,7 @@ pub fn start_capture(wanted: Option<String>, frames: Sender<Vec<f32>>) -> anyhow
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     stream.play().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(Device { _stream: stream, side: Side::Input, id: dev.id().ok(), wanted, lost })
+    Ok(Device { _stream: stream, side: Side::Input, id: dev.id().ok(), wanted, lost, opened: Instant::now() })
 }
 
 /// `played` gets everything that comes out of the speakers, in mono.
@@ -198,7 +210,7 @@ pub fn start_playback(
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     stream.play().map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(Device { _stream: stream, side: Side::Output, id: dev.id().ok(), wanted, lost })
+    Ok(Device { _stream: stream, side: Side::Output, id: dev.id().ok(), wanted, lost, opened: Instant::now() })
 }
 
 #[cfg(test)]

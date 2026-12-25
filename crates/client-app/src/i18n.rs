@@ -337,7 +337,7 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("Loading…", "در حال باز شدن…"),
     ("Can't be played", "پخش نمی‌شود"),
     // Its VoiceTeam tab
-    ("Can't reach voiceteam.ir", "voiceteam.ir در دسترس نیست"),
+    ("Can't reach voiceteam.ir", "سایت voiceteam.ir در دسترس نیست"),
     ("The site doesn't offer its sounds to the app yet", "سایت هنوز صداهایش را به برنامه نمی‌دهد"),
     ("Too many requests. Try again in a minute", "درخواست‌ها زیاد بود. یک دقیقهٔ دیگر امتحان کن"),
     ("No longer on the site. Refresh the list", "دیگر در سایت نیست. فهرست را تازه کن"),
@@ -354,14 +354,18 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("Downloaded", "دانلودشده"),
     ("Not downloaded", "دانلودنشده"),
     // The music bot
-    ("voiceteam.ir can't be controlled from this app yet.", "voiceteam.ir هنوز از این برنامه کنترل نمی‌شود."),
+    ("voiceteam.ir can't be controlled from this app yet.", "سایت voiceteam.ir هنوز از این برنامه کنترل نمی‌شود."),
     ("The bot is not available for this server.", "ربات برای این سرور در دسترس نیست."),
     ("Too many requests. Wait a few seconds and try again.", "درخواست‌ها زیاد بود. چند ثانیه صبر کن و دوباره امتحان کن."),
     (
-        "Use a direct HTTPS link to an audio file, or a song page of Musicdel or Musics Mehr.",
-        "لینک مستقیم HTTPS یک فایل صوتی یا صفحهٔ یک آهنگ در Musicdel یا Musics Mehr را بده.",
+        "This link can't be played. Use a direct HTTPS link to an audio file.",
+        "این لینک قابل پخش نیست. لینک مستقیم HTTPS یک فایل صوتی را بده.",
     ),
-    ("Could not reach the music source. Try again, or pick another song.", "منبع آهنگ در دسترس نیست. دوباره امتحان کن یا آهنگ دیگری بردار."),
+    ("Could not get the song. Try again, or pick another one.", "آهنگ دریافت نشد. دوباره امتحان کن یا آهنگ دیگری بردار."),
+    (
+        "The TeamSpeak server does not answer voiceteam.ir. Try again in a few minutes, or restart the server there.",
+        "سرور تیم‌اسپیک به voiceteam.ir جواب نمی‌دهد. چند دقیقه بعد دوباره امتحان کن یا سرور را آنجا ری‌استارت کن.",
+    ),
     (
         "The bot could not play in the channel. Check the passwords, free slots and talk permission.",
         "ربات نتوانست در کانال پخش کند. رمزها، جای خالی و اجازهٔ صحبت را بررسی کن.",
@@ -373,33 +377,22 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("The queue is full (20 songs).", "صف پر است (۲۰ آهنگ)."),
     ("Playback has changed in the meantime. Try again.", "در این فاصله پخش عوض شد. دوباره امتحان کن."),
     ("The music service did not answer. Try again in a moment.", "سرویس موسیقی جواب نداد. کمی بعد دوباره امتحان کن."),
-    ("Direct link", "لینک مستقیم"),
     ("You were signed out. Sign in again.", "از حسابت خارج شدی. دوباره وارد شو."),
-    ("Could not reach voiceteam.ir. Check your internet connection.", "voiceteam.ir در دسترس نیست. اینترنتت را بررسی کن."),
+    ("Could not reach voiceteam.ir. Check your internet connection.", "سایت voiceteam.ir در دسترس نیست. اینترنتت را بررسی کن."),
     ("The code has expired. Sign in again.", "کد منقضی شد. دوباره وارد شو."),
     ("Sign out of voiceteam.ir", "خروج از voiceteam.ir"),
     ("Click to dismiss", "برای بستن کلیک کن"),
-    ("The music bot is part of the Premium plan, and “{}” is on Basic.", "ربات موسیقی در تعرفهٔ ویژه است و «{}» تعرفهٔ پایه دارد."),
-    ("“{}” is not running. Start it on voiceteam.ir first.", "«{}» روشن نیست. اول آن را در voiceteam.ir روشن کن."),
-    (
-        "You have the DJ role, but voiceteam.ir could not confirm it. The bot works on VoiceTeam servers with the Premium plan.",
-        "نقش DJ را داری، ولی voiceteam.ir نتوانست آن را تأیید کند. ربات روی سرورهای VoiceTeam با تعرفهٔ ویژه کار می‌کند.",
-    ),
-    (
-        "You need the DJ role on this server to search and play songs here. Ask one of its admins for it.",
-        "برای جستجو و پخش آهنگ باید در این سرور نقش DJ داشته باشی. آن را از یکی از ادمین‌ها بخواه.",
-    ),
+    ("Music needs the Premium plan on “{}”.", "موسیقی برای «{}» تعرفهٔ ویژه می‌خواهد."),
+    ("Start “{}” on voiceteam.ir first.", "اول «{}» را در voiceteam.ir روشن کن."),
+    ("Your DJ role could not be confirmed. Music needs a VoiceTeam server with the Premium plan.", "نقش DJ تو تأیید نشد. موسیقی به سرور VoiceTeam با تعرفهٔ ویژه نیاز دارد."),
+    ("To play songs, ask an admin for the DJ role.", "برای پخش آهنگ، نقش DJ را از ادمین بگیر."),
     ("Is this your server?", "این سرور مال توست؟"),
-    ("Owners don't need the role: sign in with your voiceteam.ir account.", "صاحب سرور به این نقش نیاز ندارد: با حساب voiceteam.ir وارد شو."),
     ("Opening the browser…", "در حال باز کردن مرورگر…"),
     ("Sign in with the browser", "ورود با مرورگر"),
-    ("Approve this app in your browser. The page should show the same code:", "این برنامه را در مرورگر تأیید کن. صفحه باید همین کد را نشان دهد:"),
+    ("Approve it in the browser if the code is the same:", "اگر کد در مرورگر همین است، تأییدش کن:"),
     ("Open the page again", "باز کردن دوبارهٔ صفحه"),
     ("Or use chat commands", "یا با دستور در چت"),
-    (
-        "Works when the owner has put the bot in your channel and allowed chat control. Everyone in the channel sees these messages.",
-        "وقتی کار می‌کند که صاحب سرور ربات را به کانال تو آورده و کنترل با چت را باز گذاشته باشد. همهٔ کانال این پیام‌ها را می‌بینند.",
-    ),
+    ("Everyone sees these messages.", "همه این پیام‌ها را می‌بینند."),
     ("Song, artist or link", "آهنگ، خواننده یا لینک"),
     ("Request", "درخواست"),
     ("Pause", "مکث"),
@@ -421,22 +414,14 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("Waiting in {}", "منتظر در {}"),
     ("Getting ready in {}", "در حال آماده شدن در {}"),
     ("Ready", "آماده"),
-    ("Pick a song below, or ask with !play in chat", "از پایین آهنگی انتخاب کن یا در چت با !play بخواه"),
+    ("Pick a song below", "آهنگی از پایین انتخاب کن"),
     ("Starting…", "در حال شروع…"),
     ("Stop, and take the bot out of the channel", "توقف و خروج ربات از کانال"),
-    (
-        "Everyone in the channel can control the bot with chat commands. Type !help there.",
-        "همهٔ کانال می‌توانند ربات را با دستور در چت کنترل کنند. آنجا !help بنویس.",
-    ),
+    ("Everyone here can use chat commands, like !help", "همه می‌توانند در چت دستور بدهند، مثل !help"),
     ("The bot is off", "ربات خاموش است"),
-    ("A song you pick plays in {}", "آهنگی که انتخاب کنی در {} پخش می‌شود"),
-    (
-        "The bot then stays in the channel and takes !play, !next and other commands from everyone",
-        "ربات در کانال می‌ماند و از همه دستورهایی مثل !play و !next می‌گیرد",
-    ),
-    ("Let everyone here use chat commands", "همه بتوانند با چت دستور بدهند"),
+    ("Everyone in {} can use it", "همهٔ {} می‌توانند از آن استفاده کنند"),
     ("Server or channel has a password", "سرور یا کانال رمز دارد"),
-    ("Bring the bot in without a song", "آوردن ربات بدون آهنگ"),
+    ("Add the music bot", "آوردن ربات موسیقی"),
 ];
 
 #[cfg(test)]
@@ -462,6 +447,15 @@ mod tests {
             }
         }
         found
+    }
+
+    /// The first letter decides the direction of a line, so such a text would be laid out as English.
+    #[test]
+    fn persian_texts_start_with_persian() {
+        for (_, fa) in PERSIAN_TEXTS.iter().filter(|(_, fa)| crate::bidi::has_rtl(fa)) {
+            let first = fa.chars().find(|c| c.is_alphabetic() || *c == '{').unwrap();
+            assert!(!first.is_ascii_alphabetic(), "{fa}");
+        }
     }
 
     #[test]

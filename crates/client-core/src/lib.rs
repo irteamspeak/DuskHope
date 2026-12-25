@@ -253,7 +253,8 @@ fn start_voice(
             let mut checked = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {
                 thread::park_timeout(Duration::from_millis(100));
-                if !shared.check_devices.swap(false, Ordering::Relaxed) && checked.elapsed() < wait {
+                let broke = [&mic, &speakers].into_iter().flatten().any(audio::Device::broke);
+                if !shared.check_devices.swap(false, Ordering::Relaxed) && !broke && checked.elapsed() < wait {
                     continue;
                 }
                 let AudioSettings { microphone, speakers: speaker, .. } = shared.audio.lock().clone();

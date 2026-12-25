@@ -92,5 +92,6 @@ bot's controls: search, play in your channel, queue, pause, next and stop. Two k
   the server. DJs start the bot in the channel they are in.
 - **The owner**, by signing in once through the browser. The token is kept in the OS keychain.
 
-Everyone else gets buttons for the bot's chat commands, if the owner allows those. `DUSKHOPE_SITE`
+Everyone else gets buttons for the bot's chat commands while it is in their channel. The app always
+starts the bot with chat commands on; one started from the website may have them off. `DUSKHOPE_SITE`
 points the app at another copy of the website, for development.
