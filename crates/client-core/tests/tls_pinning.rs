@@ -38,10 +38,10 @@ fn tofu_pinning() {
     let addr = "127.0.0.1:47880";
 
     let s = server(47880, &tls_dir);
-    let c = Client::connect(addr, "a", "", || {}).unwrap();
+    let c = Client::connect(addr, "a", "", None, || {}).unwrap();
     assert!(matches!(c.tls_trust, TlsTrust::NewlyPinned(_)));
     drop(c);
-    let c = Client::connect(addr, "a", "", || {}).unwrap();
+    let c = Client::connect(addr, "a", "", None, || {}).unwrap();
     assert!(matches!(c.tls_trust, TlsTrust::Pinned(_)));
     drop(c);
     drop(s);
@@ -49,6 +49,6 @@ fn tofu_pinning() {
     // Server comes back with a different certificate: must be refused.
     std::fs::remove_dir_all(&tls_dir).unwrap();
     let _s = server(47880, &tls_dir);
-    let err = Client::connect(addr, "a", "", || {}).err().expect("changed cert must be refused");
+    let err = Client::connect(addr, "a", "", None, || {}).err().expect("changed cert must be refused");
     assert!(format!("{err:#}").contains("changed"), "{err:#}");
 }

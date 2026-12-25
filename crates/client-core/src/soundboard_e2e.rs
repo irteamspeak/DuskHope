@@ -53,8 +53,8 @@ fn others_hear_a_sound_even_when_muted() {
     );
     wait_for("server up", || std::net::TcpStream::connect(addr).is_ok());
 
-    let alice = Client::connect(addr, "alice", "", || {}).unwrap();
-    let bob = Client::connect(addr, "bob", "", || {}).unwrap();
+    let alice = Client::connect(addr, "alice", "", None, || {}).unwrap();
+    let bob = Client::connect(addr, "bob", "", None, || {}).unwrap();
     alice.set_muted(true);
     bob.set_muted(true);
     wait_for("voice path", || alice.voice_connected() && bob.voice_connected());

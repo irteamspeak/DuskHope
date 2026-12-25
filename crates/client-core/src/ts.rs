@@ -16,12 +16,16 @@ use futures::StreamExt;
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tsclientlib::{
-    data, events::Event as TsEvent, messages::c2s, prelude::*, ChannelId as TsChannelId,
-    Connection, DisconnectOptions, Identity, MessageHandle, MessageTarget, ServerAddress, StreamItem, TsError, Version,
+    data,
+    events::{Event as TsEvent, PropertyId},
+    messages::{c2s, s2c::InMessage},
+    prelude::*,
+    ChannelId as TsChannelId, ChannelType, ClientId, Codec, Connection, DisconnectOptions, GroupType, Identity, MessageHandle,
+    MessageTarget, Reason, ServerAddress, ServerGroupId, StreamItem, TsError, Version,
 };
 use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio, OutC2SInit0, OutCommand, PacketType};
 
-use crate::{mixer::Mixer, ChannelNode, Event, Shared, UserInfo, Welcome};
+use crate::{mixer::Mixer, ChannelNode, ChannelWish, Event, Group, Manage, Rights, Role, Shared, UserInfo, Welcome};
 
 pub struct TsParams {
     pub address: String,
@@ -40,6 +44,7 @@ pub enum TsCmd {
     VoiceEnd,
     /// Redeem a privilege ("admin") key. It is a secret: never log or store it.
     UseKey(String),
+    Manage(Manage),
 }
 
 pub fn identity_path() -> PathBuf {
@@ -86,7 +91,8 @@ pub fn saved_identity() -> Option<PathBuf> {
 }
 
 /// Our own user-visible state that only the server knows.
-fn note_me(st: &data::Connection, shared: &Shared) {
+fn note_me(st: &data::Connection, powers: &Powers, shared: &Shared) {
+    *shared.rights.lock() = powers.rights(st);
     let Some(me) = st.clients.get(&st.own_client) else { return };
     let mut groups: Vec<String> = me.server_groups.iter().filter_map(|g| st.server_groups.get(g)).map(|g| g.name.clone()).collect();
     groups.sort_unstable();
@@ -136,6 +142,8 @@ enum Pending {
     Chat { channel: u32, text: String },
     Private { to: u32, name: String, text: String },
     Poke { name: String },
+    /// What went wrong, if it does.
+    Manage(&'static str),
 }
 
 impl Pending {
@@ -144,9 +152,20 @@ impl Pending {
         match self {
             Self::Key => Event::PrivilegeKey(Err(format!("The server refused the key: {why}"))),
             Self::Join { .. } => Event::ServerError(format!("could not switch channel: {why}")),
+            Self::Manage(what) => Event::ServerError(format!("{what}: {why}")),
             Self::Poke { name } => Event::ServerError(format!("could not poke {name}: {why}")),
             Self::Chat { text, .. } | Self::Private { text, .. } => Event::ServerError(format!("message not sent: {why}: “{text}”")),
         }
+    }
+}
+
+/// The usual reasons in words. The library has only their names.
+fn reason(e: TsError) -> String {
+    match e {
+        TsError::PermissionsClientInsufficient | TsError::Permissions => "you are not allowed to do that".into(),
+        TsError::ChannelNameInuse => "there is already a channel with this name".into(),
+        TsError::ClientInvalidId => "they are not connected".into(),
+        e => e.to_string(),
     }
 }
 
@@ -168,8 +187,133 @@ fn software() -> String {
     format!("DuskHope/{} ({})", env!("CARGO_PKG_VERSION"), SYSTEM.0)
 }
 
+/// What the server says we may do. It numbers the permissions, and differently in every version.
+#[derive(Default)]
+struct Powers {
+    ids: HashMap<String, u32>,
+    values: HashMap<u32, i32>,
+}
+
+impl Powers {
+    fn hear(&mut self, m: &InMessage) -> bool {
+        match m {
+            InMessage::PermList(m) => {
+                let names = m.iter().filter_map(|p| p.permission_name.clone());
+                self.ids = names.enumerate().map(|(i, n)| (n, i as u32 + 1)).collect();
+            }
+            // Only those that changed.
+            InMessage::ClientNeededPermissions(m) => {
+                self.values.extend(m.iter().map(|p| (p.permission_id.0, p.permission_value.unwrap_or(0))));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn of(&self, name: &str) -> i32 {
+        self.ids.get(name).and_then(|id| self.values.get(id)).copied().unwrap_or(0)
+    }
+
+    fn may(&self, name: &str) -> bool {
+        self.of(name) > 0
+    }
+
+    fn rights(&self, st: &data::Connection) -> Rights {
+        let add = self.of("i_group_member_add_power");
+        let mut groups: Vec<_> = st
+            .server_groups
+            .values()
+            // Everyone without another group is in the default one, so it can't be given.
+            .filter(|g| matches!(g.group_type, GroupType::Regular) && add > 0 && g.needed_member_add_power <= add && g.id != st.server.default_server_group)
+            .collect();
+        groups.sort_by_key(|g| (g.sort_id, g.id.0));
+        let ban = self.may("b_client_ban_create");
+        let edit_channels = self.may("b_channel_modify_name");
+        let drop_channels = ["b_channel_delete_permanent", "b_channel_delete_semi_permanent", "b_channel_delete_temporary"].iter().any(|p| self.may(p));
+        Rights {
+            add_channels: ["b_channel_create_permanent", "b_channel_create_semi_permanent", "b_channel_create_temporary"].iter().any(|p| self.may(p)),
+            edit_channels,
+            drop_channels,
+            // It does not tell this. Whoever looks after channels or people mostly can.
+            people: ban || edit_channels || drop_channels || !groups.is_empty(),
+            ban,
+            roles: false,
+            groups: groups.into_iter().map(|g| Group { id: g.id.0, name: g.name.clone() }).collect(),
+        }
+    }
+}
+
+/// The command for something that only some may do, and what to say when it fails.
+fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&'static str, OutCommand)> {
+    let client = |user: u32| st.clients.get(&ClientId(user as u16));
+    let db = |user: u32| client(user).map(|c| c.database_id);
+    Some(match what {
+        Manage::AddChannel(ChannelWish { name, password, parent, .. }) => {
+            let kind = if powers.may("b_channel_create_permanent") {
+                ChannelType::Permanent
+            } else if powers.may("b_channel_create_semi_permanent") {
+                ChannelType::SemiPermanent
+            } else {
+                ChannelType::Temporary
+            };
+            let parent = TsChannelId(parent.unwrap_or(0).into());
+            let mut options = data::ChannelOptions::new(&name).channel_type(kind).parent_id(parent).codec(Codec::OpusVoice).codec_quality(6);
+            if let Some(p) = password.as_deref().filter(|p| !p.is_empty()) {
+                options = options.password(p);
+            }
+            if powers.may("b_channel_create_with_sortorder") {
+                // Below the others.
+                let before: Vec<_> = st.channels.values().filter(|c| c.parent == parent).collect();
+                let last = before.iter().find(|c| before.iter().all(|o| o.order != c.id));
+                options = options.order(last.map_or(TsChannelId(0), |c| c.id));
+            }
+            ("could not add the channel", st.server.add_channel(options))
+        }
+        Manage::EditChannel(id, ChannelWish { name, password, .. }) => {
+            let channel = st.channels.get(&TsChannelId(id.into()))?;
+            // The server refuses a change that is none.
+            let mut edit = channel.edit();
+            if channel.name != name {
+                edit = edit.set_name(&name);
+            }
+            if let Some(p) = &password {
+                edit = edit.set_password(Some(p.as_str()).filter(|p| !p.is_empty()));
+            }
+            ("could not change the channel", edit.to_packet())
+        }
+        Manage::DropChannel(id) => {
+            let part = c2s::OutChannelDeletePart { channel_id: TsChannelId(id.into()), force: powers.may("b_channel_delete_flag_force") };
+            ("could not delete the channel", c2s::OutChannelDeleteMessage::new(&mut std::iter::once(part)))
+        }
+        Manage::Move { user, channel } => ("could not move them", client(user)?.client_move(TsChannelId(channel.into())).to_packet()),
+        Manage::Kick { user, reason } => ("could not kick them", client(user)?.kick(Reason::KickServer).set_reason_message(&reason).to_packet()),
+        Manage::Ban { user, reason, minutes } => {
+            let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "banclient");
+            cmd.write_arg("clid", &user);
+            // 0 is for good.
+            cmd.write_arg("time", &(u64::from(minutes.unwrap_or(0)) * 60));
+            cmd.write_arg("banreason", &reason);
+            ("could not ban them", cmd)
+        }
+        Manage::Group { user, group, member } => {
+            let (server_group_id, client_db_id) = (ServerGroupId(group), db(user)?);
+            let cmd = if member {
+                c2s::OutServerGroupAddClientMessage::new(&mut std::iter::once(c2s::OutServerGroupAddClientPart { server_group_id, client_db_id }))
+            } else {
+                c2s::OutServerGroupDelClientMessage::new(&mut std::iter::once(c2s::OutServerGroupDelClientPart { server_group_id, client_db_id }))
+            };
+            ("could not change their role", cmd)
+        }
+        Manage::Unban(_) | Manage::SetRole { .. } | Manage::DropAccount(_) | Manage::People => return None,
+    })
+}
+
 /// What the server has to hear on every new connection.
 fn introduce(con: &mut Connection) {
+    let ask = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "permissionlist");
+    if let Err(e) = ask.send(con) {
+        tracing::warn!("could not ask what the permissions are called: {e}");
+    }
     // The library knows this field but can't set it.
     let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientupdate");
     cmd.write_arg("client_meta_data", &software());
@@ -202,7 +346,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         }
         sorted.extend(kids); // anything the list walk missed
         for c in sorted {
-            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false) });
+            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false), open: true, access: None });
             if depth < 8 {
                 walk(st, c.id, depth + 1, out);
             }
@@ -215,7 +359,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone() })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect() })
         .collect();
     (channels, users)
 }
@@ -363,10 +507,14 @@ async fn run(
         }
     };
 
+    let mut powers = Powers::default();
     // Connected once the first book events arrive.
     loop {
         match tokio::time::timeout(Duration::from_secs(60), con.events().next()).await {
             Ok(Some(Ok(StreamItem::BookEvents(_)))) => break,
+            Ok(Some(Ok(StreamItem::MessageEvent(m)))) => {
+                powers.hear(&m);
+            }
             Ok(Some(Ok(_))) => continue,
             Ok(Some(Err(e))) => {
                 let _ = ready.send(Err(format!("{e}")));
@@ -386,7 +534,7 @@ async fn run(
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
-            note_me(st, &shared);
+            note_me(st, &powers, &shared);
             Welcome { user: st.own_client.0 as u32, channels, users, files: Vec::new() }
         }
         Err(e) => {
@@ -435,7 +583,7 @@ async fn run(
         if stale && last_snapshot.elapsed() >= Duration::from_millis(100) {
             if let Ok(st) = con.get_state() {
                 let (channels, users) = snapshot(st);
-                note_me(st, &shared);
+                note_me(st, &powers, &shared);
                 emit(Event::Snapshot { me, channels, users });
             }
             stale = false;
@@ -534,6 +682,17 @@ async fn run(
                     Err(e) => emit(Event::PrivilegeKey(Err(format!("The key was not sent: {e}")))),
                 }
             }
+            Next::Cmd(Some(TsCmd::Manage(what))) => {
+                match con.get_state().ok().and_then(|st| management(st, &powers, what)) {
+                    Some((failed, cmd)) => match cmd.send_with_result(&mut con) {
+                        Ok(handle) => {
+                            pending.insert(handle, (Instant::now(), Pending::Manage(failed)));
+                        }
+                        Err(e) => emit(Event::ServerError(format!("{failed}: {e}"))),
+                    },
+                    None => emit(Event::ServerError("they are not connected".into())),
+                }
+            }
             Next::Item(None) => {
                 emit(Event::Disconnected("connection closed".into()));
                 return;
@@ -563,6 +722,7 @@ async fn run(
                     if lost {
                         // A new connection: we have another id and no subscriptions.
                         lost = false;
+                        powers = Powers::default();
                         introduce(&mut con);
                         if let Ok(st) = con.get_state() {
                             me = st.own_client.0 as u32;
@@ -573,6 +733,14 @@ async fn run(
                     }
                     let mut msgs = Vec::new();
                     for e in &events {
+                        if let TsEvent::PropertyRemoved { id: PropertyId::Client(id), invoker, extra, .. } = e {
+                            let banned = extra.reason == Some(Reason::KickServerBan);
+                            if id.0 as u32 == me && (banned || extra.reason == Some(Reason::KickServer)) {
+                                let by = invoker.as_ref().map(|i| i.name.to_string()).unwrap_or_default();
+                                emit(Event::Removed { by, reason: String::new(), banned });
+                                return;
+                            }
+                        }
                         match e {
                             TsEvent::Message { target, invoker, message } => {
                                 if invoker.id.0 as u32 == me {
@@ -595,7 +763,7 @@ async fn run(
                             stale = false;
                             last_snapshot = Instant::now();
                             let (channels, users) = snapshot(st);
-                            note_me(st, &shared);
+                            note_me(st, &powers, &shared);
                             emit(Event::Snapshot { me, channels, users });
                         }
                         let my_channel = st.clients.get(&st.own_client).map_or(0, |c| c.channel.0 as u32);
@@ -608,7 +776,7 @@ async fn run(
                     }
                 }
                 StreamItem::MessageResult(handle, result) => match (pending.remove(&handle).map(|(_, p)| p), result.map_err(|e| e.error)) {
-                    (None, _) | (Some(Pending::Join { .. } | Pending::Poke { .. }), Ok(())) => {}
+                    (None, _) | (Some(Pending::Join { .. } | Pending::Poke { .. } | Pending::Manage(_)), Ok(())) => {}
                     (Some(Pending::Join { channel, password }), Err(TsError::ChannelInvalidPassword)) => {
                         emit(Event::PasswordNeeded { channel, wrong: password })
                     }
@@ -621,7 +789,7 @@ async fn run(
                     (Some(Pending::Key), Err(TsError::PrivilegeKeyInvalid)) => {
                         emit(Event::PrivilegeKey(Err("The server did not accept this key: it is wrong or has already been used.".into())))
                     }
-                    (Some(p), Err(e)) => emit(p.failed(&e.to_string())),
+                    (Some(p), Err(e)) => emit(p.failed(&reason(e))),
                 },
                 StreamItem::DisconnectedTemporarily(_) => {
                     lost = true;
@@ -634,6 +802,7 @@ async fn run(
                     }
                     emit(Event::ServerError("connection lost, reconnecting…".into()));
                 }
+                StreamItem::MessageEvent(m) => stale |= powers.hear(&m),
                 _ => {}
             },
         }

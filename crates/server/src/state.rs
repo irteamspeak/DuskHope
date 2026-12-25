@@ -264,9 +264,12 @@ impl State {
         let mut files: Vec<FileInfo> = self.files.read().values().filter(|f| t.room(f.channel).is_some_and(|r| s.may_enter(r))).cloned().collect();
         files.sort_unstable_by_key(|f| f.id);
         files.drain(..files.len().saturating_sub(MAX_LISTED));
+        if before.is_some() {
+            s.tx.send(ServerMsg::Resumed);
+        }
         s.tx.send(ServerMsg::Welcome { user: id, voice_key, file_token, channels: infos(&t.rooms), users, files });
-        // Clients take it for channel 0.
-        if channel != 0 {
+        // Clients take it for channel 0. Those who come back want to know in any case.
+        if channel != 0 || (before.is_some() && level >= 2) {
             s.tx.send(ServerMsg::UserMoved { user: id, channel });
         }
         if level >= 1 {

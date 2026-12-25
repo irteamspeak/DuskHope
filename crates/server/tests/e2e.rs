@@ -438,7 +438,14 @@ fn newer_clients_get_history_and_see_who_is_away() {
 fn enter(port: u16, name: &str, login: &Login) -> Result<(Tls, u32, [u8; 16]), String> {
     let mut tcp = tls_connect(port);
     tcp.write_all(&duskhope_protocol::encode_login(name, "", login).unwrap()).unwrap();
-    match read_msg(&mut tcp) {
+    let first = match read_msg(&mut tcp) {
+        ServerMsg::Resumed => {
+            assert!(login.resume.is_some());
+            read_msg(&mut tcp)
+        }
+        m => m,
+    };
+    match first {
         ServerMsg::Welcome { user, file_token, .. } => Ok((tcp, user, file_token)),
         ServerMsg::Error(e) => Err(e),
         m => panic!("{m:?}"),

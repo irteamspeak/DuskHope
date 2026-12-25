@@ -220,6 +220,8 @@ pub enum ServerMsg {
     People { accounts: Vec<AccountInfo>, bans: Vec<BanInfo> },
     /// We were kicked or banned. The connection ends.
     Removed { by: String, reason: String, banned: bool },
+    /// Before the welcome: it goes on with the session that [`Login::resume`] named.
+    Resumed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
