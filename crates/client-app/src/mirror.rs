@@ -153,7 +153,9 @@ pub fn island<R>(ui: &mut Ui, done: bool, add: impl FnOnce(&mut Ui) -> R, rect: 
                 flip_ime(o, sum);
             }
         });
-        state(&ctx).lock().unwrap().next.push(Island { rect, layer });
+        // What is scrolled away, behind a header for example, takes no clicks.
+        let seen = Rect::from_x_y_ranges(rect.x_range(), rect.y_range().intersection(ui.clip_rect().y_range()));
+        state(&ctx).lock().unwrap().next.push(Island { rect: seen, layer });
     }
     r
 }
