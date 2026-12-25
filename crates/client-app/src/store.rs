@@ -87,6 +87,10 @@ pub struct Settings {
     #[serde(skip)]
     pub autostart: bool,
     pub audio: AudioSettings,
+    /// Hear everyone in the channel from their own direction.
+    pub directions: bool,
+    /// Show who is talking above other windows.
+    pub overlay: bool,
     /// By the server's address.
     pub volumes: BTreeMap<String, Volumes>,
 }
@@ -102,6 +106,8 @@ impl Default for Settings {
             last: None,
             autostart: false,
             audio: Default::default(),
+            directions: false,
+            overlay: false,
             volumes: Default::default(),
         }
     }
@@ -131,6 +137,11 @@ impl Settings {
             let _ = fs::write(Self::path(), t);
         }
     }
+}
+
+/// Where the keychain has the password of our account on a server, by [`Profile::id`].
+pub fn account_key(id: &str) -> String {
+    format!("account:{id}")
 }
 
 pub enum KeyMsg {

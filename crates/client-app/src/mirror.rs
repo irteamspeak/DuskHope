@@ -236,6 +236,12 @@ impl State {
     }
 }
 
+/// A text with its words in order, for a window that [`after`] does not see.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub fn in_order(galley: &Arc<Galley>) -> Arc<Galley> {
+    Arc::new(arrange(galley, false))
+}
+
 /// Finish the output of a frame.
 pub fn after(ctx: &Context, out: &mut egui::FullOutput) {
     let mirrored = i18n::rtl();

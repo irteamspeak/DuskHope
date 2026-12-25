@@ -252,11 +252,9 @@ async fn who(state: &State, peer: SocketAddr, name: &str, secret: Option<String>
         state.logins.forgive(peer.ip());
         found = (Some(account), role);
     }
-    match state.roster.banned(peer.ip(), found.0.as_deref(), found.1, state::now_ms()) {
-        Some(ban) if ban.until_ms.is_some() => Err(format!("you are banned from this server for a while: {}", ban.reason)),
-        Some(ban) => Err(format!("you are banned from this server: {}", ban.reason)),
-        None => Ok(found),
-    }
+    let Some(ban) = state.roster.banned(peer.ip(), found.0.as_deref(), found.1, state::now_ms()) else { return Ok(found) };
+    let why = if ban.until_ms.is_some() { "you are banned from this server for a while" } else { "you are banned from this server" };
+    Err(if ban.reason.is_empty() { why.into() } else { format!("{why}: {}", ban.reason) })
 }
 
 async fn set_secret(state: &State, session: &Session, secret: String) -> Result<(), String> {

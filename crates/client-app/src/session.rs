@@ -11,11 +11,12 @@ use crate::i18n::{problem, tr, trf};
 use crate::{
     files,
     invite::Invite,
+    manage::{AccountForm, ChannelForm},
     message::{self, Quote},
     pictures::{is_picture, Pictures, Source},
     store::Volumes,
 };
-use duskhope_client_core::{ChannelId, ChannelNode, Client, Cue, Event, FileInfo, OldLine, Transfer, UserId, UserInfo};
+use duskhope_client_core::{AccountInfo, BanInfo, ChannelId, ChannelNode, Client, Cue, Event, FileInfo, OldLine, Role, ServerKind, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -75,6 +76,13 @@ pub struct Ask {
 pub enum Question {
     ChannelPassword { channel: ChannelId, wrong: bool },
     Poke { user: UserId },
+    // Those of `manage`.
+    Move { user: UserId },
+    Kick { user: UserId },
+    Ban { user: UserId, minutes: Option<u32> },
+    Channel(ChannelForm),
+    DropChannel { channel: ChannelId },
+    People,
 }
 
 impl ChatLine {
@@ -112,6 +120,12 @@ pub struct Session {
     pub rtt_ms: Option<f32>,
     pub input: String,
     pub key: crate::key::KeyForm,
+    pub account: AccountForm,
+    /// The password that our account got just now, to be saved.
+    pub new_secret: Option<String>,
+    /// Accounts and bans, once asked for.
+    pub people: Option<(Vec<AccountInfo>, Vec<BanInfo>)>,
+    /// It is over, and this is why.
     pub disconnected: Option<String>,
     pub talks: Vec<Talk>,
     /// The talk that is open, instead of the channel's chat.
@@ -133,6 +147,10 @@ pub struct Session {
     /// The newest message we have of each channel, by the server's clock.
     seen: HashMap<ChannelId, u64>,
     pub volumes: Volumes,
+    /// Hear everyone from their own direction.
+    pub directions: bool,
+    /// Where everyone is heard from, as last told to the engine.
+    places: HashMap<UserId, f32>,
     /// Channel passwords that were typed during this connection.
     passwords: HashMap<ChannelId, String>,
     /// Since they were last taken.
@@ -161,6 +179,9 @@ impl Session {
             rtt_ms: None,
             input: String::new(),
             key: Default::default(),
+            account: Default::default(),
+            new_secret: None,
+            people: None,
             disconnected: None,
             talks: Vec::new(),
             talk: None,
@@ -174,6 +195,8 @@ impl Session {
             invited: None,
             seen: HashMap::new(),
             volumes,
+            directions: false,
+            places: HashMap::new(),
             passwords: HashMap::new(),
             news: Vec::new(),
             next_line: 0,
@@ -218,6 +241,7 @@ impl Session {
                 self.join(channel);
             }
             Question::Poke { user } => self.client.poke(user, ask.input.trim().to_string()),
+            _ => {}
         }
     }
 
@@ -286,6 +310,15 @@ impl Session {
         self.users.get(&id).map_or_else(|| format!("#{id}"), |u| u.name.clone())
     }
 
+    pub fn my_role(&self) -> Role {
+        self.users.get(&self.me).map_or(Role::Guest, |u| u.role)
+    }
+
+    /// Whether everyone comes into this channel first. On TeamSpeak we don't know.
+    pub fn is_start(&self, channel: ChannelId) -> bool {
+        self.client.kind == ServerKind::Dusk && self.channels.first().is_some_and(|c| c.id == channel)
+    }
+
     pub fn my_channel(&self) -> ChannelId {
         self.users.get(&self.me).map_or(0, |u| u.channel)
     }
@@ -316,6 +349,11 @@ impl Session {
                 self.apply(ev);
             }
             self.apply_volumes();
+        }
+        let places = if self.directions { places(&self.users, self.me) } else { HashMap::new() };
+        if places != self.places {
+            self.client.set_places(places.clone());
+            self.places = places;
         }
         for m in &mut self.transfers {
             for upd in m.progress.try_iter() {
@@ -442,8 +480,25 @@ impl Session {
             Event::ServerError(e) => self.system(self.my_channel(), trf("Server: {}", &[&problem(&e)])),
             Event::Disconnected(r) => {
                 self.news.push(News::Disconnected);
-                self.disconnected = Some(r);
+                self.disconnected = Some(trf("Disconnected: {}", &[&problem(&r)]));
             }
+            Event::Removed { by, reason, banned } => {
+                self.news.push(News::Disconnected);
+                let mut why = if banned { trf("{} banned you from this server", &[&by]) } else { trf("{} kicked you from this server", &[&by]) };
+                if !reason.is_empty() {
+                    why += &format!(": {reason}");
+                }
+                self.disconnected = Some(why);
+            }
+            Event::Files(files) => self.files = files,
+            Event::Channels(channels) => self.channels = channels,
+            Event::UserRole { user, role } => {
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.role = role;
+                }
+            }
+            Event::SecretSet(r) => self.new_secret = self.account.answer(r.map_err(|e| problem(&e))),
+            Event::People { accounts, bans } => self.people = Some((accounts, bans)),
             Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
             Event::Transfer(_) => {}
         }
@@ -518,6 +573,25 @@ fn add_line(lines: &mut Vec<ChatLine>, line: ChatLine) {
     lines.push(line);
 }
 
+/// The same name as far as servers are concerned.
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Everybody else in our channel next to each other in front of us, from -1 (left) to 1 (right).
+fn places(users: &Users, me: UserId) -> HashMap<UserId, f32> {
+    let Some(here) = users.get(&me).map(|u| u.channel) else { return HashMap::new() };
+    let mut ids: Vec<UserId> = users.values().filter(|u| u.id != me && u.channel == here).map(|u| u.id).collect();
+    ids.sort_unstable();
+    let width = match ids.len() {
+        0 | 1 => 0.0,
+        2 => 0.5,
+        _ => 0.8,
+    };
+    let step = 2.0 * width / (ids.len().max(2) - 1) as f32;
+    ids.into_iter().enumerate().map(|(i, id)| (id, i as f32 * step - width)).collect()
+}
+
 type Users = HashMap<UserId, UserInfo>;
 
 /// Whether we are in another channel than before.
@@ -577,7 +651,7 @@ mod tests {
     #[test]
     fn notices_who_comes_into_our_channel() {
         let users = |list: &[(UserId, ChannelId)]| -> Users {
-            list.iter().map(|&(id, channel)| (id, UserInfo { id, name: id.to_string(), channel, away: None })).collect()
+            list.iter().map(|&(id, channel)| (id, UserInfo { id, name: id.to_string(), channel, ..Default::default() })).collect()
         };
         let someone_joined = |old: &Users, new: &Users, me| !who_joined(old, new, me).is_empty();
         let before = users(&[(1, 5), (2, 5), (3, 6)]);
@@ -594,6 +668,20 @@ mod tests {
         assert!(moved(&before, &users(&[(1, 6)]), 1));
         assert!(!moved(&before, &before, 1));
         assert!(!moved(&users(&[(1, 0)]), &before, 1), "only learned where we are");
+    }
+
+    #[test]
+    fn everyone_has_a_place() {
+        let users = |n: u32| -> Users { (1..=n).map(|id| (id, UserInfo { id, channel: 5, ..Default::default() })).collect() };
+        let sorted = |n| {
+            let mut p: Vec<_> = places(&users(n), 1).into_iter().collect();
+            p.sort_by_key(|(id, _)| *id);
+            p.into_iter().map(|(_, at)| (at * 10.0).round() as i32).collect::<Vec<_>>()
+        };
+        assert_eq!((sorted(1), sorted(2), sorted(3), sorted(4), sorted(6)), (vec![], vec![0], vec![-5, 5], vec![-8, 0, 8], vec![-8, -4, 0, 4, 8]));
+        let mut some = users(3);
+        some.get_mut(&3).unwrap().channel = 6;
+        assert_eq!(places(&some, 1), [(2, 0.0)].into());
     }
 
     #[test]
@@ -616,7 +704,7 @@ mod tests {
     #[test]
     fn spacer_channels() {
         let look = |name: &str, depth| {
-            let c = ChannelNode { id: 1, name: name.into(), depth, locked: false };
+            let c = ChannelNode { id: 1, name: name.into(), depth, ..Default::default() };
             format!("{:?}", channel_look(&c))
         };
         assert_eq!(look("Lobby", 0), "Normal");

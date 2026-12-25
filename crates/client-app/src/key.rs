@@ -24,6 +24,24 @@ impl KeyForm {
         self.waiting = false;
         self.answer = Some(r);
     }
+
+    /// The popup with the box opens.
+    pub fn opened(&mut self, focus: bool) {
+        self.answer = None;
+        self.focus = focus;
+    }
+
+    /// Drop the typed key, including the text box's undo history.
+    pub fn forget(&mut self, ui: &Ui) {
+        if !self.input.is_empty() {
+            self.input.clear();
+            ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(field()));
+        }
+    }
+}
+
+fn field() -> egui::Id {
+    egui::Id::unique("privilege-key")
 }
 
 /// The header button and its popup. `narrow` leaves only the icon.
@@ -33,11 +51,9 @@ pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
     } else {
         ui.button(theme::with_icon(icon::KEY, tr("Admin key"), 13.0, TEXT)).on_hover_text(tr("Enter a privilege key for this server"))
     };
-    let field = egui::Id::unique("privilege-key");
     if b.clicked() {
-        form.answer = None;
+        form.opened(true);
         form.unsaved = duskhope_client_core::saved_identity().is_none();
-        form.focus = true;
     }
     let open = egui::Popup::menu(&b)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -45,23 +61,15 @@ pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
         .width(320.0)
         .layout(egui::Layout::top_down(egui::Align::Min))
         .frame(Frame::new().fill(CARD).stroke(Stroke::new(1.0, CARD_HOVER)).corner_radius(12).inner_margin(14.0))
-        .show(|ui| popup(ui, client, form, field));
+        .show(|ui| popup(ui, client, form));
     if open.is_none() {
-        forget(ui, form, field);
+        form.forget(ui);
     }
 }
 
-/// Drop the typed key, including the text box's undo history.
-fn forget(ui: &Ui, form: &mut KeyForm, field: egui::Id) {
-    form.input.clear();
-    ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(field));
-}
-
-fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
-    ui.set_width(292.0);
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
-    let r = theme::text_box(ui, Some(field), &mut form.input, true, |edit| {
+/// The box for the key, its button and what the server said.
+pub fn entry(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
+    let r = theme::text_box(ui, Some(field()), &mut form.input, true, |edit| {
         edit.hint_text(tr("Paste the key here")).margin(egui::vec2(8.0, 8.0)).desired_width(f32::INFINITY)
     });
     // A popup's first frame only measures it and cannot take focus.
@@ -77,7 +85,7 @@ fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
     let clicked = ui.add_enabled(ready, egui::Button::new(if form.waiting { tr("Waiting for the server…") } else { tr("Use key") })).clicked();
     if ready && (clicked || enter) {
         client.use_privilege_key(key.to_string());
-        forget(ui, form, field);
+        form.forget(ui);
         form.answer = None;
         form.waiting = true;
     }
@@ -86,6 +94,13 @@ fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
         Some(Err(e)) => ui.label(RichText::new(e).color(DANGER)),
         None => ui.response(),
     };
+}
+
+fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
+    ui.set_width(292.0);
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
+    entry(ui, client, form);
     let groups = client.server_groups();
     if !groups.is_empty() {
         ui.label(RichText::new(trf("Your groups: {}", &[&groups.join(", ")])).size(12.0).color(MUTED));

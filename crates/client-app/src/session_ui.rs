@@ -6,14 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{ChannelId, FileInfo, MicMode, ServerKind, TlsTrust, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, ServerKind, TlsTrust, UserId, UserInfo};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
     chat_ui, human,
     i18n::{problem, tr, trf, Lang},
-    mirror,
+    manage, mirror,
     music::{is_bot, Here, Music},
     files::{self, Chosen},
     devices::Devices,
@@ -223,6 +223,10 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
     let mut close = None;
     let mut to = None;
     let mut volume = None;
+    let mut ask = None;
+    let mut manage = Vec::new();
+    let rights = s.client.rights();
+    let my_role = s.my_role();
     let speaking = s.client.speaking();
     let transmitting = s.client.transmitting();
     let my_ch = s.my_channel();
@@ -310,6 +314,21 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                         let y = r.center().y;
                         ui.painter().text(Pos2::new(x, y), Align2::LEFT_CENTER, icon::SPEAKER_SIMPLE_HIGH, theme::icons(16.0), if here { TEXT } else { MUTED });
                         let mut right = resp.rect.right() - 10.0;
+                        if manage::has_channel_menu(s, ch, &rights) {
+                            // Under the pointer, or always for our channel: a finger does not hover.
+                            let dots = Rect::from_center_size(Pos2::new(right - 6.0, y), egui::Vec2::splat(26.0));
+                            let more = ui.interact(dots, ui.scope_id().with(("channel menu", ch.id)), Sense::click());
+                            more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Change this channel")));
+                            let shown = here || resp.hovered() || more.hovered();
+                            if shown {
+                                ui.painter().text(dots.center(), Align2::CENTER_CENTER, icon::DOTS_THREE, theme::icons(18.0), if more.hovered() { TEXT } else { MUTED });
+                                right -= 24.0;
+                            }
+                            let menu = |popup: egui::Popup<'_>| {
+                                popup.width(230.0).frame(theme::menu_frame()).show(|ui| manage::channel_menu(ui, s, ch, &rights)).and_then(|r| r.inner)
+                            };
+                            ask = menu(egui::Popup::menu(&more)).or_else(|| menu(egui::Popup::context_menu(&resp))).or(ask.take());
+                        }
                         if ch.locked {
                             ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, icon::LOCK_SIMPLE, theme::icons(13.0), MUTED);
                             right -= 20.0;
@@ -320,7 +339,8 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                             ui.painter().galley(Pos2::new(right, y - g.size().y * 0.5), g, MUTED);
                         }
                         let font = if here { theme::semibold(14.0) } else { theme::regular(14.0) };
-                        theme::paint_line(ui, Pos2::new(x + 24.0, y), &ch.name, font, if strong { TEXT } else { SUBTLE }, right - x - 32.0);
+                        let color = if !ch.open { MUTED } else if strong { TEXT } else { SUBTLE };
+                        theme::paint_line(ui, Pos2::new(x + 24.0, y), &ch.name, font, color, right - x - 32.0);
                         if here {
                             open |= resp.clicked();
                         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -343,13 +363,20 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                         ui.painter().rect_filled(hit, CornerRadius::same(8), CARD);
                     }
                     let menu = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(230.0);
-                    menu.frame(theme::menu_frame()).show(|ui| match person_menu(ui, u, loud, s.client.supports_private()) {
+                    menu.frame(theme::menu_frame()).show(|ui| {
+                        let person = person_menu(ui, u, loud, s.client.supports_private());
+                        let powers = manage::Powers::over(s.client.kind, &rights, my_role, u);
+                        if manage::person(ui, u, &powers, &rights, &mut manage, &mut ask) {
+                            ui.close();
+                        }
+                        match person {
                         Some(Person::Volume(v, done)) => volume = Some((u.name.clone(), v, done)),
                         Some(p) => {
                             to = Some((u.id, u.name.clone(), p));
                             ui.close();
                         }
                         None => {}
+                        }
                     });
                 }
                 let mut right = r.right() - 18.0;
@@ -362,6 +389,10 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, icon::MOON, theme::icons(13.0), theme::AMBER);
                     right -= 19.0;
                 }
+                if let Some(symbol) = manage::role_icon(u.role) {
+                    ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(14.0), ACCENT);
+                    right -= 20.0;
+                }
                 let x = r.left() + 40.0 + indent;
                 let avatar = Rect::from_center_size(Pos2::new(x + 11.0, r.center().y), egui::Vec2::splat(22.0));
                 theme::paint_avatar(ui, avatar, &u.name, talking);
@@ -370,8 +401,21 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 theme::paint_line(ui, Pos2::new(x + 31.0, r.center().y), &u.name, font, color, right - x - 35.0);
             }
         }
+        if rights.add_channels {
+            let text = theme::with_icon(icon::PLUS, tr("Add a channel"), 13.0, MUTED);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                if ui.add_sized([w - 16.0, 32.0], egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ask = Some(Question::Channel(manage::ChannelForm::new(None)));
+                }
+            });
+        }
         ui.add_space(8.0);
     });
+    manage.into_iter().for_each(|m: Manage| s.client.manage(m));
+    if let Some(what) = ask {
+        manage::start(s, what);
+    }
     if let Some(c) = join {
         s.join(c);
     }
@@ -469,12 +513,17 @@ pub fn ask_to_switch(ctx: &egui::Context, from: &str, to: &str) -> Option<bool> 
 
 fn question(ctx: &egui::Context, s: &mut Session) {
     let Some(mut ask) = s.ask.take() else { return };
+    if manage::is_ours(&ask.what) {
+        s.ask = manage::dialog(ctx, s, ask);
+        return;
+    }
     let (title, hint, button, password, note) = match &ask.what {
         Question::ChannelPassword { channel, wrong } => {
             let name = s.channels.iter().find(|c| c.id == *channel).map_or(tr("this channel"), |c| &c.name);
             (trf("{} needs a password", &[name]), tr("Channel password"), tr("Join"), true, wrong.then_some(tr("That was not the right password.")))
         }
         Question::Poke { user } => (trf("Poke {}", &[&s.name(*user)]), tr("Message (optional)"), tr("Poke"), false, None),
+        _ => return,
     };
     let (mut done, mut cancel) = (false, false);
     let modal = egui::Modal::new(egui::Id::unique("question")).frame(theme::menu_frame()).show(ctx, |ui| {
@@ -675,6 +724,11 @@ fn voice_settings(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &m
         ui.label(RichText::new(tr("Devices")).font(theme::semibold(13.5)));
         devices.ui(ui, &mut settings.audio);
     }
+    ui.checkbox(&mut settings.directions, tr("Hear people from different sides")).on_hover_text(tr("Needs headphones. Everyone in the channel gets their own place."));
+    if settings.directions != s.directions {
+        settings.save();
+        ui.ctx().request_repaint();
+    }
     if settings.audio != before {
         settings.save();
         s.client.set_audio(settings.audio.clone());
@@ -694,6 +748,15 @@ pub fn general_settings(ui: &mut Ui, settings: &mut Settings) {
     {
         ui.checkbox(&mut settings.autostart, tr("Start with the computer"));
         ui.checkbox(&mut settings.tray, tr("Closing the window keeps it running")).on_hover_text(tr("It stays in the system tray, and in the call. Quit from the icon there."));
+    }
+    #[cfg(not(target_os = "android"))]
+    if crate::overlay::possible() {
+        ui.add_space(8.0);
+        ui.label(RichText::new(tr("In games")).font(theme::semibold(13.5)));
+        ui.checkbox(&mut settings.overlay, tr("Show who is talking over other windows")).on_hover_text(tr("In the corner of the screen. Set the game to “borderless window” if you can't see it."));
+        if settings.overlay && !crate::see_through() {
+            ui.label(RichText::new(tr("Open DuskHope again to see it.")).size(12.0).color(theme::AMBER));
+        }
     }
     ui.add_space(8.0);
     ui.label(RichText::new(tr("Notifications")).font(theme::semibold(13.5)));
@@ -776,6 +839,7 @@ fn talk_header(ui: &mut Ui, s: &mut Session, i: usize, panels: &mut Panels, narr
 
 fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut Panels, narrow: bool) {
     let mut download = None;
+    let mut show_people = false;
     egui::Panel::top("channel").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| {
         let r = ui.max_rect();
         theme::hline(ui, r.x_range().expand(16.0), r.bottom() - 0.5);
@@ -803,6 +867,8 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, tr("Music bot"), Dock::Music);
                     crate::key::button(ui, &s.client, &mut s.key, narrow);
+                } else if let Some(me) = s.users.get(&s.me).filter(|_| s.client.supports_accounts()) {
+                    show_people = manage::account_button(ui, &s.client, me, &mut s.account, &mut s.key, narrow);
                 }
                 let files: Vec<&FileInfo> = s.files.iter().filter(|f| f.channel == my_ch).collect();
                 if files.is_empty() {
@@ -822,6 +888,9 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
             });
         });
     });
+    if show_people {
+        manage::start(s, Question::People);
+    }
     if let Some(f) = download {
         files::save(f);
     }

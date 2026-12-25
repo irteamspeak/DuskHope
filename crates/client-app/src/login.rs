@@ -136,6 +136,10 @@ impl App {
             enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false, self.show_missing);
             enter |= field(ui, NICKNAME, tr("How others see you"), &mut self.form.nickname, false, self.show_missing);
             enter |= field(ui, "Server password", tr("Leave empty if there is none"), &mut self.form.password, true, false);
+            // Only for those who have an account there.
+            if !self.form.account.is_empty() || self.error.as_deref().is_some_and(wants_account) {
+                enter |= field(ui, ACCOUNT, tr("This name has an account there"), &mut self.form.account, true, self.error.as_deref().is_some_and(wants_account));
+            }
             enter |= field(ui, "Connection name", tr("Optional"), &mut self.form.name, false, false);
             // A link can be pasted where the address goes.
             if let Some(invite) = Invite::parse(&self.form.address) {
@@ -184,6 +188,12 @@ impl App {
 
 const ADDRESS: &str = "Server address";
 const NICKNAME: &str = "Nickname";
+const ACCOUNT: &str = "Account password";
+
+/// Whether it was the password of our account that was missing or wrong.
+fn wants_account(error: &str) -> bool {
+    error.contains("this name belongs to an account") || error.contains("wrong account password")
+}
 
 fn field_id(label: &str) -> egui::Id {
     egui::Id::unique(("connect form", label))
@@ -232,6 +242,12 @@ fn friendly(error: &str) -> String {
     ];
     if let Some((_, text)) = known.iter().find(|(code, _)| error.contains(code)) {
         return text.to_string();
+    }
+    if error.contains("this name belongs to an account") {
+        return tr("This name has an account on this server. Enter its password, or pick another nickname.").into();
+    }
+    if error.contains("wrong account password") {
+        return tr("Wrong account password.").into();
     }
     let e = error.to_lowercase();
     if e.contains("not acked") || e.contains("timed out") || e.contains("timeout") {
@@ -308,6 +324,14 @@ mod tests {
     fn knows_what_may_pass() {
         assert!(may_pass("Connection refused (os error 111)") && may_pass("could not resolve x"));
         assert!(!may_pass("server refused login: wrong password") && !may_pass("ServerInvalidPassword"));
+    }
+
+    #[test]
+    fn asks_for_the_account_password() {
+        for e in ["server refused login: this name belongs to an account", "server refused login: wrong account password"] {
+            assert!(super::wants_account(e) && !may_pass(e) && friendly(e).contains("password"));
+        }
+        assert!(!super::wants_account("server refused login: wrong password"));
     }
 
     #[test]

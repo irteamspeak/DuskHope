@@ -530,6 +530,9 @@ impl State {
     }
 
     pub fn set_role(&self, by: &Session, account: &str, role: Role) {
+        // Whoever is here may have typed their name differently.
+        let found = self.roster.account(account).map(|(name, ..)| name);
+        let account = found.as_deref().unwrap_or(account);
         // Not oneself: that way there is always an admin.
         if by.role() < Role::Admin || by.account().as_deref() == Some(account) || role == Role::Guest {
             return by.refuse();
