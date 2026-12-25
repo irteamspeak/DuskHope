@@ -55,7 +55,7 @@ pub struct OldLine {
 /// connection, so newer ones are only sent to those who said that they know them.
 ///
 /// * 1: away and history
-/// * 2: accounts, roles, channels that change, moderation, and taking up a lost session again
+/// * 2: accounts, roles, channels that change, moderation, taking up a lost session again, and who is muted
 pub const LEVEL: u8 = 2;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
@@ -66,6 +66,14 @@ pub const MAX_REASON_LEN: usize = 80;
 /// Of an account, in characters and in bytes.
 pub const MIN_SECRET_LEN: usize = 8;
 pub const MAX_SECRET_LEN: usize = 128;
+
+/// What somebody has turned off for themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Muted {
+    pub microphone: bool,
+    /// They hear nobody.
+    pub speakers: bool,
+}
 
 /// What somebody may do on the server. Each one may do what those before it may.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -180,6 +188,8 @@ pub enum ClientMsg {
     DropAccount(String),
     /// Ask for [`ServerMsg::People`].
     People,
+    /// Whenever it changes. At first nothing is.
+    Muted(Muted),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +232,8 @@ pub enum ServerMsg {
     Removed { by: String, reason: String, banned: bool },
     /// Before the welcome: it goes on with the session that [`Login::resume`] named.
     Resumed,
+    /// Also sent after the welcome for everyone who has turned something off.
+    UserMuted { user: UserId, muted: Muted },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -25,7 +25,7 @@ use tsclientlib::{
 };
 use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio, OutC2SInit0, OutCommand, PacketType};
 
-use crate::{mixer::Mixer, ChannelNode, ChannelWish, Event, Group, Manage, Rights, Role, Shared, UserInfo, Welcome};
+use crate::{mixer::Mixer, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome};
 
 pub struct TsParams {
     pub address: String,
@@ -132,6 +132,11 @@ pub const MAX_CHAT_LEN: usize = 8192;
 /// The longest poke, in characters.
 pub const MAX_POKE_LEN: usize = 100;
 const TS_PORT: u16 = 9987;
+/// How long to wait before telling the server again whether we are muted, at first and at most.
+const TELL_AGAIN: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(24));
+/// How long we count as not muted after a sound, in case another one follows. Going back and forth for
+/// each would soon be too much for the server, which then refuses our messages too.
+const LINGER: Duration = Duration::from_secs(4);
 /// How long the server gets to answer a command.
 const ANSWER: Duration = Duration::from_secs(10);
 
@@ -359,9 +364,65 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect() })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect() })
         .collect();
     (channels, users)
+}
+
+/// Without a microphone they are as good as muted.
+fn muted(c: &tsclientlib::data::Client) -> Muted {
+    Muted { microphone: c.input_muted || !c.input_hardware_enabled, speakers: c.output_muted }
+}
+
+/// Telling the server whether we are muted. It refuses changes that come too fast, so this goes on until it
+/// agrees: others must not see something wrong for the rest of the call.
+#[derive(Default)]
+struct Telling {
+    told: Muted,
+    answer: Option<MessageHandle>,
+    /// When to say it again, unless the server agrees before.
+    again: Option<Instant>,
+    /// How often it was said in vain.
+    tries: u32,
+    /// When the last of a soundboard clip was sent.
+    sound: Option<Instant>,
+}
+
+impl Telling {
+    /// The server drops all sound of those whose microphone it knows to be muted. With ours muted, only
+    /// the soundboard is sent, so we count as not muted while it plays.
+    fn update(&mut self, con: &mut Connection, now: Muted) {
+        let playing = self.sound.is_some_and(|at| at.elapsed() < LINGER);
+        let now = Muted { microphone: now.microphone && !playing, ..now };
+        if now != self.told {
+            self.tries = 0;
+            self.tell(con, now);
+        } else if self.again.is_some_and(|at| at <= Instant::now()) {
+            self.tries += 1;
+            self.tell(con, now);
+        }
+    }
+
+    fn tell(&mut self, con: &mut Connection, muted: Muted) {
+        let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientupdate");
+        cmd.write_arg("client_input_muted", &u8::from(muted.microphone));
+        cmd.write_arg("client_output_muted", &u8::from(muted.speakers));
+        self.told = muted;
+        self.again = Some(Instant::now() + (TELL_AGAIN.0 * 2u32.pow(self.tries.min(4))).min(TELL_AGAIN.1));
+        self.answer = cmd.send_with_result(con).ok();
+    }
+
+    fn answered(&mut self, agreed: bool) {
+        self.answer = None;
+        if agreed {
+            self.again = None;
+        }
+    }
+
+    /// A new connection starts with nothing muted.
+    fn lost(&mut self) {
+        (self.answer, self.again) = (None, Some(Instant::now()));
+    }
 }
 
 /// The server group "DJ", however it is decorated ("🎧 DJ"). The music bot's website decides for
@@ -561,6 +622,7 @@ async fn run(
     let mut pending: HashMap<MessageHandle, (Instant, Pending)> = HashMap::new();
     // The connection dropped; `tsclientlib` is making a new one.
     let mut lost = false;
+    let mut telling = Telling::default();
 
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -569,6 +631,7 @@ async fn run(
         enum Next {
             Item(Option<Result<StreamItem, tsclientlib::Error>>),
             Cmd(Option<TsCmd>),
+            Muted,
             Tick,
         }
         let next = {
@@ -577,6 +640,7 @@ async fn run(
             tokio::select! {
                 it = events.next() => Next::Item(it),
                 c = cmds.recv() => Next::Cmd(c),
+                _ = shared.tell_muted.notified() => Next::Muted,
                 _ = tick.tick() => Next::Tick,
             }
         };
@@ -591,6 +655,7 @@ async fn run(
         }
         match next {
             Next::Tick => {
+                telling.update(&mut con, shared.muted_now());
                 let late: Vec<MessageHandle> = pending.iter().filter(|(_, (sent, _))| sent.elapsed() >= ANSWER).map(|(h, _)| *h).collect();
                 for (_, p) in late.iter().filter_map(|h| pending.remove(h)) {
                     emit(match p {
@@ -599,8 +664,13 @@ async fn run(
                     });
                 }
             }
+            Next::Muted => telling.update(&mut con, shared.muted_now()),
             Next::Cmd(None) => break,
             Next::Cmd(Some(TsCmd::Voice(opus))) => {
+                if shared.sounds.lock().active() {
+                    telling.sound = Some(Instant::now());
+                    telling.update(&mut con, shared.muted_now());
+                }
                 voice_id = voice_id.wrapping_add(1);
                 let pkt = OutAudio::new(&AudioData::C2S { id: voice_id, codec: CodecType::OpusVoice, data: &opus });
                 let _ = con.send_audio(pkt);
@@ -775,6 +845,7 @@ async fn run(
                         }
                     }
                 }
+                StreamItem::MessageResult(handle, result) if telling.answer == Some(handle) => telling.answered(result.is_ok()),
                 StreamItem::MessageResult(handle, result) => match (pending.remove(&handle).map(|(_, p)| p), result.map_err(|e| e.error)) {
                     (None, _) | (Some(Pending::Join { .. } | Pending::Poke { .. } | Pending::Manage(_)), Ok(())) => {}
                     (Some(Pending::Join { channel, password }), Err(TsError::ChannelInvalidPassword)) => {
@@ -793,6 +864,7 @@ async fn run(
                 },
                 StreamItem::DisconnectedTemporarily(_) => {
                     lost = true;
+                    telling.lost();
                     // The new connection counts its commands from zero again.
                     for (_, (_, p)) in pending.drain() {
                         emit(match p {

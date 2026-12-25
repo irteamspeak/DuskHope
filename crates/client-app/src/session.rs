@@ -466,6 +466,11 @@ impl Session {
                     u.away = away;
                 }
             }
+            Event::UserMuted { user, muted } => {
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.muted = muted;
+                }
+            }
             Event::History { channel, lines } => {
                 let seen = self.seen.entry(channel).or_default();
                 let (new, last) = (unknown(self.chat.get(&channel).map_or(&[], |l| l), lines, *seen), seen);

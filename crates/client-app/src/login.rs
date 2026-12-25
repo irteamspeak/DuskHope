@@ -6,8 +6,9 @@ use egui_phosphor::regular as icon;
 use crate::{
     i18n::{problem, tr, trf, Lang},
     invite::Invite,
-    session_ui::{general_settings, speak, ENGLISH, NARROW, PERSIAN},
-    store::{Profile, Settings},
+    session_ui::{Panels, NARROW},
+    settings::{self, speak, ENGLISH, PERSIAN},
+    store::Profile,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
     update, App,
 };
@@ -21,6 +22,9 @@ enum Pick {
 
 impl App {
     pub(crate) fn login_ui(&mut self, ui: &mut Ui) {
+        if self.panels.page.is_some() {
+            return settings::show(ui, &mut self.panels, None, self.newer.get().map(String::as_str));
+        }
         let mut pick = None;
         let mut connect = false;
         // The form alone needs this much height. A phone on its side has less, and has to scroll.
@@ -62,7 +66,7 @@ impl App {
 
     /// Everything in one column, for a phone held upright.
     fn phone_ui(&mut self, ui: &mut Ui, pick: &mut Option<Pick>) -> bool {
-        brand(ui, &mut self.panels.settings);
+        brand(ui, &mut self.panels);
         ui.add_space(14.0);
         if !self.profiles.is_empty() {
             ui.label(RichText::new(tr("Saved connections")).size(12.0).color(MUTED));
@@ -83,7 +87,7 @@ impl App {
     }
 
     fn profiles_ui(&mut self, ui: &mut Ui, pick: &mut Option<Pick>) {
-        brand(ui, &mut self.panels.settings);
+        brand(ui, &mut self.panels);
         ui.add_space(12.0);
         ui.label(RichText::new(tr("Saved connections")).size(12.0).color(MUTED));
         egui::Panel::bottom("new").show_separator_line(false).frame(egui::Frame::new()).show(ui, |ui| {
@@ -199,7 +203,7 @@ fn field_id(label: &str) -> egui::Id {
     egui::Id::unique(("connect form", label))
 }
 
-fn brand(ui: &mut Ui, settings: &mut Settings) {
+fn brand(ui: &mut Ui, panels: &mut Panels) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::hover());
         theme::paint_logo(ui, r);
@@ -209,19 +213,14 @@ fn brand(ui: &mut Ui, settings: &mut Settings) {
             ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.5).color(MUTED));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let gear = theme::icon_button(ui, icon::GEAR_SIX, tr("Settings"), MUTED);
-            egui::Popup::menu(&gear)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .gap(8.0)
-                .width(272.0)
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .frame(theme::menu_frame())
-                .show(|ui| general_settings(ui, settings));
+            if theme::icon_button(ui, icon::GEAR_SIX, tr("Settings"), MUTED).clicked() {
+                settings::open(ui.ctx(), panels);
+            }
             let (other, name) = if Lang::now() == Lang::Persian { (Lang::English, ENGLISH) } else { (Lang::Persian, PERSIAN) };
             let text = theme::with_icon(icon::GLOBE_SIMPLE, name, 13.0, SUBTLE);
             if ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                speak(ui.ctx(), settings, other);
-                settings.save();
+                speak(ui.ctx(), &mut panels.settings, other);
+                panels.settings.save();
             }
         });
     });

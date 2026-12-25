@@ -315,6 +315,7 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                     }
                 }
                 ClientMsg::Away(away) => state.set_away(&session, away),
+                ClientMsg::Muted(muted) => state.set_muted(&session, muted),
                 ClientMsg::Ping(n) => {
                     session.tx.send(ServerMsg::Pong(n));
                 }

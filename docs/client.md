@@ -3,23 +3,35 @@
 ## Language
 
 The app speaks English and Persian. It starts in the language of the system; change it at the top of the
-connect screen, or under the gear next to your name. In Persian the whole window runs from right to left.
+connect screen, or in the settings under **App**. In Persian the whole window runs from right to left.
+
+## Settings
+
+The gear next to your name, or on the connect screen, opens the settings. They take the whole window; a
+running call goes on behind them. Every change counts at once and is kept, also for the next connection.
+The arrow at the top, Esc, or Android's back button leads back.
+
+They are in `settings.json` in the app's config folder. If one value there can't be read, only that one goes
+back to its default.
 
 ## Voice
 
-Voice activation is the default. For push-to-talk, pick it under the gear next to your name, then hold
-`` ` `` in the client window.
+Voice activation is the default. For push-to-talk, pick it in the settings under **Voice and sound**, then
+hold `` ` `` in the client window.
 
-Under the same gear:
+In the same place:
 
 - **Reduce background noise** and **Cancel echo** clean up your microphone. Both are on. Turn the first
   off to send music through the microphone. They use [`sonora`](https://crates.io/crates/sonora), a Rust
   version of WebRTC's audio processing.
 - **Devices**: which microphone and speakers to use. While the chosen one is not plugged in, the system's
   own choice stands in for it. Not on Android, which picks a connected headset by itself.
-
 - **Hear people from different sides** gives everyone in your channel their own place from left to right.
   It needs headphones and is off at first.
+
+A crossed out microphone next to a name shows who has muted theirs, and a crossed out ear who hears nobody.
+Sounds from the soundboard still go out while you are muted; on TeamSpeak you count as not muted while one
+plays and for a few seconds after, because its server drops all sound of those who are muted.
 
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
 
@@ -28,7 +40,7 @@ it. Deafen turns them off too.
 
 ## Over games
 
-**Show who is talking over other windows**, under the gear, lists who is talking in the corner of the screen
+**Show who is talking over other windows**, in the settings under **In games**, lists who is talking in the corner of the screen
 while you are in another window. It can't be clicked and never takes the keyboard. After turning it on, open
 the app again. A game that takes the whole screen for itself ("exclusive fullscreen") covers it: use its
 "borderless window" mode. Not on Android, nor on Wayland, where no window may choose its place.
@@ -36,7 +48,7 @@ the app again. A game that takes the whole screen for itself ("exclusive fullscr
 ## Notifications
 
 While you are in another app, you get a notification when somebody writes or pokes you, when somebody comes into your
-channel, and when the connection is lost. The first two can be turned off under the gear next to your name.
+channel, and when the connection is lost. The first two can be turned off in the settings.
 A new one replaces the last of its kind. They need a running call: nothing is sent to a phone or computer
 that is not connected.
 
@@ -124,7 +136,7 @@ the address, as can `duskhope://` and TeamSpeak's `ts3server://` links. On macOS
 
 ## Staying around
 
-Behind the gear, also on the connect screen:
+In the settings under **App**:
 
 - **Reconnect to the last server** when the app opens, unless you had left that server yourself. It tries for
   about a minute.

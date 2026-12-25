@@ -10,6 +10,8 @@ mod key_e2e;
 #[cfg(test)]
 mod manage_e2e;
 #[cfg(test)]
+mod muted_e2e;
+#[cfg(test)]
 mod people_e2e;
 #[cfg(test)]
 mod reconnect_e2e;
@@ -47,7 +49,7 @@ use tokio::{
 };
 
 pub use duskhope_protocol::{
-    Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_NAME_LEN,
+    Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_NAME_LEN,
     MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN,
 };
 
@@ -58,6 +60,7 @@ pub struct UserInfo {
     pub channel: ChannelId,
     /// Not at the computer; the text may be empty.
     pub away: Option<String>,
+    pub muted: Muted,
     /// On DuskHope servers.
     pub role: Role,
     /// Ids of their server groups on TeamSpeak.
@@ -183,6 +186,7 @@ pub enum Event {
     PasswordNeeded { channel: ChannelId, wrong: bool },
     /// On TeamSpeak it is part of the [`Event::Snapshot`].
     UserAway { user: UserId, away: Option<String> },
+    UserMuted { user: UserId, muted: Muted },
     /// What was said in a channel we are about to be in, oldest first. Some of it we may know already.
     History { channel: ChannelId, lines: Vec<OldLine> },
     FileShared(FileInfo),
@@ -225,7 +229,7 @@ impl Default for AudioSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum MicMode {
     /// Always transmit.
@@ -241,6 +245,8 @@ struct Shared {
     ptt: AtomicBool,
     muted: AtomicBool,
     deafened: Arc<AtomicBool>,
+    /// The server has to hear about the two above.
+    tell_muted: tokio::sync::Notify,
     /// f32 bits: linear RMS of the last captured frame.
     level: AtomicU32,
     /// f32 bits: VAD threshold (linear RMS).
@@ -306,6 +312,7 @@ fn new_shared() -> Arc<Shared> {
         ptt: AtomicBool::new(false),
         muted: AtomicBool::new(false),
         deafened: Arc::new(AtomicBool::new(false)),
+        tell_muted: tokio::sync::Notify::new(),
         level: AtomicU32::new(0),
         vad_threshold: AtomicU32::new(0.015f32.to_bits()),
         transmitting: AtomicBool::new(false),
@@ -319,6 +326,12 @@ fn new_shared() -> Arc<Shared> {
         audio: Mutex::default(),
         check_devices: AtomicBool::new(false),
     })
+}
+
+impl Shared {
+    fn muted_now(&self) -> Muted {
+        Muted { microphone: self.muted.load(Ordering::Relaxed), speakers: self.deafened.load(Ordering::Relaxed) }
+    }
 }
 
 type SendVoice = Box<dyn FnMut(u64, &[u8]) + Send>;
@@ -727,12 +740,14 @@ impl Client {
     }
     pub fn set_muted(&self, v: bool) {
         self.shared.muted.store(v, Ordering::Relaxed);
+        self.shared.tell_muted.notify_one();
     }
     pub fn muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
     }
     pub fn set_deafened(&self, v: bool) {
         self.shared.deafened.store(v, Ordering::Relaxed);
+        self.shared.tell_muted.notify_one();
     }
     pub fn deafened(&self) -> bool {
         self.shared.deafened.load(Ordering::Relaxed)

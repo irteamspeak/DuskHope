@@ -11,7 +11,7 @@ use std::{
 
 use duskhope_protocol::{
     voice::VoiceCipher, Access, BanInfo, Channel, ChannelId, ChannelInfo, FileId, FileInfo, OldLine, Role, ServerMsg, UserId,
-    UserInfo, LEVEL, MAX_AWAY_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
+    Muted, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
 };
 use parking_lot::RwLock;
 use tokio::sync::{mpsc, Notify};
@@ -90,6 +90,7 @@ pub struct Session {
     pub ip: IpAddr,
     standing: RwLock<Standing>,
     away: RwLock<Option<String>>,
+    muted: RwLock<Muted>,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
     /// Highest client packet seq seen (replay protection).
@@ -240,6 +241,7 @@ impl State {
             ip: new.ip,
             standing: RwLock::new(Standing { account: new.account, role: new.role }),
             away: RwLock::new(before.as_ref().and_then(|b| b.away.read().clone())),
+            muted: RwLock::new(before.as_ref().map(|b| *b.muted.read()).unwrap_or_default()),
             udp_addr: RwLock::new(None),
             last_seq: AtomicU64::new(0),
             out_seq: AtomicU64::new(0),
@@ -286,6 +288,12 @@ impl State {
             for u in t.sessions.values().filter(|u| u.role() != Role::Guest) {
                 s.tx.send(ServerMsg::UserRole { user: u.id, role: u.role() });
             }
+            for u in t.sessions.values() {
+                let muted = *u.muted.read();
+                if muted != Muted::default() {
+                    s.tx.send(ServerMsg::UserMuted { user: u.id, muted });
+                }
+            }
         }
         self.send_history(&s, channel);
         if s.role() != Role::Guest && before.is_none() {
@@ -316,6 +324,17 @@ impl State {
         s.away.write().clone_from(&away);
         for u in t.sessions.values().filter(|u| u.level >= 1) {
             u.tx.send(ServerMsg::UserAway { user: s.id, away: away.clone() });
+        }
+    }
+
+    pub fn set_muted(&self, s: &Session, muted: Muted) {
+        // The tables lock, as for being away.
+        let t = self.tables.write();
+        if std::mem::replace(&mut *s.muted.write(), muted) == muted {
+            return;
+        }
+        for u in t.sessions.values().filter(|u| u.level >= 2) {
+            u.tx.send(ServerMsg::UserMuted { user: s.id, muted });
         }
     }
 

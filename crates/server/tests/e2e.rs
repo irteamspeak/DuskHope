@@ -9,7 +9,7 @@ use std::{
 };
 
 use duskhope_protocol::{
-    decode_body, encode_frame, voice::VoiceCipher, Access, ClientMsg, FileReq, FileResp, Hello, Login, Role, ServerMsg,
+    decode_body, encode_frame, voice::VoiceCipher, Access, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Role, ServerMsg,
     UserInfo,
 };
 
@@ -405,6 +405,9 @@ fn newer_clients_get_history_and_see_who_is_away() {
     let (mut ali, ali_id) = new_login("ali");
     send(&mut ali, ClientMsg::Away(Some(format!("  {}", "ن".repeat(100)))));
     next(&mut ali, |m| matches!(m, ServerMsg::UserAway { .. }).then_some(()));
+    let muted = Muted { microphone: true, speakers: false };
+    send(&mut ali, ClientMsg::Muted(muted));
+    next(&mut ali, |m| matches!(m, ServerMsg::UserMuted { .. }).then_some(()));
     send(&mut ali, ClientMsg::Chat { text: "in the lobby".into() });
     // A client of version 0.1.0 would end the connection at anything it does not know.
     loop {
@@ -641,6 +644,12 @@ fn a_lost_connection_is_taken_up_again() {
     say(&mut ali, ClientMsg::Join { channel: 2 });
     say(&mut ali, ClientMsg::Away(Some("lunch".into())));
     next(&mut sara, |m| matches!(m, ServerMsg::UserAway { .. }).then_some(()));
+    let deaf = Muted { microphone: true, speakers: true };
+    say(&mut ali, ClientMsg::Muted(deaf));
+    next(&mut sara, |m| matches!(m, ServerMsg::UserMuted { user, muted } if user == ali_id && muted == deaf).then_some(()));
+    let (mut late, _, _) = enter(port, "late", &Login::default()).unwrap();
+    next(&mut late, |m| matches!(m, ServerMsg::UserMuted { user, muted } if user == ali_id && muted == deaf).then_some(()));
+    drop(late);
 
     let resume = |token| Login { account: None, resume: Some(token) };
     let (_, thief_id, _) = enter(port, "eve", &resume(token)).unwrap();
@@ -649,6 +658,7 @@ fn a_lost_connection_is_taken_up_again() {
     assert!(id == ali_id && new_token != token);
     next(&mut again, |m| matches!(m, ServerMsg::UserMoved { user, channel: 2 } if user == ali_id).then_some(()));
     next(&mut again, |m| matches!(m, ServerMsg::UserAway { user, away: Some(a) } if user == ali_id && a == "lunch").then_some(()));
+    next(&mut again, |m| matches!(m, ServerMsg::UserMuted { user, muted } if user == ali_id && muted == deaf).then_some(()));
     let mut rest = Vec::new();
     let _ = ali.read_to_end(&mut rest); // the old connection ends
     std::thread::sleep(Duration::from_millis(300));

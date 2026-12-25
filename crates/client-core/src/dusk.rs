@@ -321,6 +321,12 @@ impl Line {
             loop {
                 let m = tokio::select! {
                     m = out.recv() => m,
+                    _ = self.shared.tell_muted.notified() => {
+                        if self.level.load(Ordering::Relaxed) < 2 {
+                            continue; // the level of the server may still come
+                        }
+                        Some(ClientMsg::Muted(self.shared.muted_now()))
+                    }
                     _ = tick.tick() => Some(ClientMsg::Ping(now_us())),
                 };
                 // The app is done with us.
@@ -366,9 +372,12 @@ impl Line {
                 }
                 Event::UserAway { user, away }
             }
+            ServerMsg::UserMuted { user, muted } => Event::UserMuted { user, muted },
             ServerMsg::History { channel, lines } => Event::History { channel, lines },
             ServerMsg::Level(l) => {
                 self.level.store(l, Ordering::Relaxed);
+                // It may be a server that does not know yet.
+                self.shared.tell_muted.notify_one();
                 return None;
             }
             ServerMsg::Welcome { .. } | ServerMsg::Resumed => return None,

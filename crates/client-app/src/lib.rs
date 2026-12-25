@@ -23,6 +23,7 @@ mod overlay;
 mod pictures;
 mod session;
 mod session_ui;
+mod settings;
 mod site;
 mod site_sounds;
 mod sounds;
@@ -138,6 +139,8 @@ impl App {
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
                 settings,
+                unsaved: false,
+                page: None,
                 devices: Default::default(),
             },
             watched: true,
@@ -311,7 +314,7 @@ impl App {
         files::forget();
         self.panels.music.reset();
         let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };
-        client.set_audio(self.panels.settings.audio.clone());
+        self.panels.settings.apply_all(&client);
         let volumes = self.panels.settings.volumes.get(f.address.trim()).cloned().unwrap_or_default();
         let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes);
         // The address may have been changed after the link was opened.
@@ -367,6 +370,8 @@ impl App {
             }
             if let Some(reason) = s.disconnected.take() {
                 self.error = Some(reason);
+                // Where the reason is shown.
+                self.panels.page = None;
                 self.session = None;
                 self.panels.sounds.detach();
             }
@@ -507,13 +512,19 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         // Android's back button. The session first closes what is open.
         #[cfg(target_os = "android")]
-        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !self.session.as_mut().is_some_and(|s| self.panels.back(s)) {
-            android::to_background();
+        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
+            let went_back = match self.session.as_mut() {
+                Some(s) => self.panels.back(s),
+                None => self.panels.page.take().is_some(),
+            };
+            if !went_back {
+                android::to_background();
+            }
         }
         // The window reaches under the status bar and the keyboard; the app stays between them.
         #[cfg(target_os = "android")]
         let ui = &mut {
-            let color = if self.session.is_some() { theme::PANEL } else { theme::BG };
+            let color = if self.session.is_some() && self.panels.page.is_none() { theme::PANEL } else { theme::BG };
             ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, color);
             ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()))
         };
@@ -525,7 +536,7 @@ impl App {
                 if self.panels.settings.overlay && see_through() && overlay::possible() {
                     overlay::show(ui.ctx(), s);
                 }
-                if session_ui::show(ui, s, &mut self.panels) || answer == Some(true) {
+                if session_ui::show(ui, s, &mut self.panels, self.newer.get().map(String::as_str)) || answer == Some(true) {
                     self.leave();
                 } else if answer == Some(false) {
                     self.invite = None;

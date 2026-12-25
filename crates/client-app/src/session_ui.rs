@@ -6,17 +6,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, ServerKind, TlsTrust, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, Muted, ServerKind, TlsTrust, UserId, UserInfo};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
     chat_ui, human,
-    i18n::{problem, tr, trf, Lang},
-    manage, mirror,
+    i18n::{problem, tr, trf},
+    manage,
     music::{is_bot, Here, Music},
     files::{self, Chosen},
     devices::Devices,
+    settings::{self, Section},
     session::{channel_look, Align, ChannelLook, Question, Session},
     sounds::{Ask, Sounds},
     store::Settings,
@@ -49,6 +50,10 @@ pub struct Panels {
     pub sounds: Sounds,
     pub music: Music,
     pub settings: Settings,
+    /// Settings were changed, but not saved yet.
+    pub unsaved: bool,
+    /// The settings are open, at this section.
+    pub page: Option<Section>,
     pub devices: Devices,
 }
 
@@ -56,7 +61,7 @@ impl Panels {
     /// Go back one step on a narrow screen. False when already at the channels.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn back(&mut self, s: &mut Session) -> bool {
-        if s.viewing.take().is_some() || s.reply.take().is_some() || s.ask.take().is_some() || self.dock.take().is_some() {
+        if self.page.take().is_some() || s.viewing.take().is_some() || s.reply.take().is_some() || s.ask.take().is_some() || self.dock.take().is_some() {
             return true;
         }
         // Both: a private chat is open and in front.
@@ -100,7 +105,7 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
 }
 
 /// Draw the session. Returns true when the user wants to leave.
-pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
+pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
     question(&ctx, s);
     chat_ui::viewer(&ctx, s);
@@ -116,6 +121,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
     // Push-to-talk: hold ` (backtick) while no text box has focus.
     let ptt = ctx.input(|i| i.key_down(egui::Key::Backtick)) && !ctx.egui_wants_keyboard_input();
     s.client.set_ptt(ptt);
+    if panels.page.is_some() {
+        settings::show(ui, panels, Some(&s.client), newer);
+        return false;
+    }
 
     // The music bot belongs to TeamSpeak servers.
     let open = panels.dock.filter(|d| *d != Dock::Music || s.client.kind == ServerKind::TeamSpeak);
@@ -127,12 +136,13 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
 
     let mut leave = false;
     let mut to_chat = false;
+    let mut to_settings = false;
     let narrow = ui.available_width() < NARROW;
     let side = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         leave = server_header(ui, s);
         let foot = Frame::new().inner_margin(Margin::same(8));
-        egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| voice_card(ui, s, &mut panels.settings, &mut panels.devices));
+        egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| to_settings = voice_card(ui, s));
         if narrow {
             let foot = Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 });
             egui::Panel::bottom("to-chat").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
@@ -148,11 +158,17 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
         egui::Panel::left("side").exact_size(264.0).resizable(false).frame(frame).show(ui, side);
     } else if !panels.chat {
         egui::CentralPanel::default().frame(frame).show(ui, side);
+        if to_settings {
+            settings::open(&ctx, panels);
+        }
         if to_chat {
             panels.chat = true;
             ctx.request_repaint();
         }
         return leave;
+    }
+    if to_settings {
+        settings::open(&ctx, panels);
     }
 
     let my_ch = s.my_channel();
@@ -355,13 +371,18 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 let Some(r) = row(ui, USER_ROW) else { continue };
                 let talking = talks(u.id);
                 let loud = s.volume(&u.name);
+                // Our own at once, and also where the server does not pass it on.
+                let muted = if u.id == s.me { Muted { microphone: s.client.muted(), speakers: s.client.deafened() } } else { u.muted };
                 if u.id != s.me {
                     let hit = r.shrink2(egui::vec2(8.0, 1.0));
                     let resp = ui.interact(hit, ui.scope_id().with(("user", u.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &u.name));
+                    let off: Vec<&str> = [(muted.microphone, tr("Muted")), (muted.speakers, tr("Deafened"))].into_iter().filter(|o| o.0).map(|o| o.1).collect();
+                    let off = off.join(" · ");
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if off.is_empty() { u.name.clone() } else { format!("{} · {off}", u.name) }));
                     if resp.hovered() {
                         ui.painter().rect_filled(hit, CornerRadius::same(8), CARD);
                     }
+                    let resp = if off.is_empty() { resp } else { resp.on_hover_text(off) };
                     let menu = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(230.0);
                     menu.frame(theme::menu_frame()).show(|ui| {
                         let person = person_menu(ui, u, loud, s.client.supports_private());
@@ -384,6 +405,12 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     let symbol = if loud == 0.0 { icon::SPEAKER_SLASH } else if loud < 1.0 { icon::SPEAKER_LOW } else { icon::SPEAKER_HIGH };
                     ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(13.0), if loud == 0.0 { DANGER } else { MUTED });
                     right -= 19.0;
+                }
+                for (off, symbol) in [(muted.speakers, icon::EAR_SLASH), (muted.microphone, icon::MICROPHONE_SLASH)] {
+                    if off {
+                        ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(14.0), DANGER);
+                        right -= 19.0;
+                    }
                 }
                 if u.away.is_some() {
                     ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, icon::MOON, theme::icons(13.0), theme::AMBER);
@@ -564,7 +591,9 @@ fn question(ctx: &egui::Context, s: &mut Session) {
 }
 
 /// Who we are, and the controls for our own voice.
-fn voice_card(ui: &mut Ui, s: &mut Session, settings: &mut Settings, devices: &mut Devices) {
+/// Returns true when the settings are to be opened.
+fn voice_card(ui: &mut Ui, s: &mut Session) -> bool {
+    let mut settings = false;
     let mut away = None;
     let mut away_text = std::mem::take(&mut s.away_text);
     let c = &s.client;
@@ -630,25 +659,8 @@ fn voice_card(ui: &mut Ui, s: &mut Session, settings: &mut Settings, devices: &m
             if theme::icon_button(ui, i, tip, col).clicked() {
                 c.set_deafened(!deaf);
             }
-            let gear = theme::icon_button(ui, icon::GEAR_SIX, tr("Voice settings"), SUBTLE);
-            if gear.clicked() && CHOOSE_DEVICES {
-                devices.look(ui.ctx());
-            }
-            let room = ui.ctx().content_rect().height() - 150.0;
-            egui::Popup::menu(&gear)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .align(egui::RectAlign::TOP_END)
-                .gap(12.0)
-                .width(272.0)
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .frame(theme::menu_frame())
-                .show(|ui| {
-                    egui::ScrollArea::vertical().max_height(room.max(200.0)).min_scrolled_height(room.max(200.0)).show(ui, |ui| {
-                        ui.visuals_mut().widgets.inactive.bg_fill = BG; // or an empty check box can't be seen
-                        voice_settings(ui, s, settings, devices);
-                        general_settings(ui, settings);
-                    });
-                });
+            let gear = theme::icon_button(ui, icon::GEAR_SIX, tr("Settings"), SUBTLE);
+            settings = gear.clicked();
         });
     });
     s.away_text = away_text;
@@ -657,6 +669,7 @@ fn voice_card(ui: &mut Ui, s: &mut Session, settings: &mut Settings, devices: &m
         Some(false) => s.come_back(),
         None => {}
     }
+    settings
 }
 
 /// Returns whether to go away (or come back), once that is decided.
@@ -691,132 +704,6 @@ fn mode_name(m: MicMode) -> &'static str {
         MicMode::Open => tr("Always on"),
         MicMode::Vad => tr("Voice activated"),
         MicMode::Ptt => tr("Push to talk"),
-    }
-}
-
-/// Android moves the sound to a headset by itself, and cpal crashes when asked for its devices.
-const CHOOSE_DEVICES: bool = cfg!(not(target_os = "android"));
-
-fn voice_settings(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &mut Devices) {
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.set_width(244.0);
-    let c = &s.client;
-    ui.label(RichText::new(tr("Send my voice")).font(theme::semibold(13.5)));
-    let mut mode = c.mode();
-    theme::segmented(ui, &mut mode, &[(MicMode::Vad, tr("Voice")), (MicMode::Ptt, tr("Push to talk")), (MicMode::Open, tr("Always"))]);
-    if mode != c.mode() {
-        c.set_mode(mode);
-    }
-    let hint = match mode {
-        MicMode::Vad => tr("Sends when you are louder than the marker. Drag it just above your background noise."),
-        MicMode::Ptt => tr("Sends only while you hold the ` key or the button."),
-        MicMode::Open => tr("Sends all the time."),
-    };
-    ui.add_space(4.0);
-    ui.label(RichText::new(tr("Microphone")).font(theme::semibold(13.5)));
-    level_meter(ui, s, mode == MicMode::Vad);
-    ui.label(RichText::new(hint).size(12.0).color(MUTED));
-    let before = settings.audio.clone();
-    ui.checkbox(&mut settings.audio.noise, tr("Reduce background noise")).on_hover_text(tr("Turn it off to send music through your microphone."));
-    ui.checkbox(&mut settings.audio.echo, tr("Cancel echo")).on_hover_text(tr("Keeps what your speakers play out of your microphone."));
-    if CHOOSE_DEVICES {
-        ui.add_space(4.0);
-        ui.label(RichText::new(tr("Devices")).font(theme::semibold(13.5)));
-        devices.ui(ui, &mut settings.audio);
-    }
-    ui.checkbox(&mut settings.directions, tr("Hear people from different sides")).on_hover_text(tr("Needs headphones. Everyone in the channel gets their own place."));
-    if settings.directions != s.directions {
-        settings.save();
-        ui.ctx().request_repaint();
-    }
-    if settings.audio != before {
-        settings.save();
-        s.client.set_audio(settings.audio.clone());
-    }
-    ui.ctx().request_repaint_after(Duration::from_millis(33)); // the meter is live
-}
-
-/// Settings of the app itself, also offered on the connect screen.
-pub fn general_settings(ui: &mut Ui, settings: &mut Settings) {
-    let before = settings.clone();
-    ui.visuals_mut().widgets.inactive.bg_fill = BG;
-    ui.spacing_mut().item_spacing.y = 2.0;
-    ui.add_space(6.0);
-    ui.label(RichText::new(tr("When the app opens or closes")).font(theme::semibold(13.5)));
-    ui.checkbox(&mut settings.reconnect, tr("Reconnect to the last server"));
-    #[cfg(not(target_os = "android"))]
-    {
-        ui.checkbox(&mut settings.autostart, tr("Start with the computer"));
-        ui.checkbox(&mut settings.tray, tr("Closing the window keeps it running")).on_hover_text(tr("It stays in the system tray, and in the call. Quit from the icon there."));
-    }
-    #[cfg(not(target_os = "android"))]
-    if crate::overlay::possible() {
-        ui.add_space(8.0);
-        ui.label(RichText::new(tr("In games")).font(theme::semibold(13.5)));
-        ui.checkbox(&mut settings.overlay, tr("Show who is talking over other windows")).on_hover_text(tr("In the corner of the screen. Set the game to “borderless window” if you can't see it."));
-        if settings.overlay && !crate::see_through() {
-            ui.label(RichText::new(tr("Open DuskHope again to see it.")).size(12.0).color(theme::AMBER));
-        }
-    }
-    ui.add_space(8.0);
-    ui.label(RichText::new(tr("Notifications")).font(theme::semibold(13.5)));
-    ui.checkbox(&mut settings.notify_messages, tr("New messages"));
-    ui.checkbox(&mut settings.notify_joins, tr("Somebody joins my channel"));
-    ui.label(RichText::new(tr("Only while you are in another app.")).size(12.0).color(MUTED));
-    ui.add_space(8.0);
-    ui.label(RichText::new(tr("Language")).font(theme::semibold(13.5)));
-    let mut language = Lang::now();
-    theme::segmented(ui, &mut language, &[(Lang::English, ENGLISH), (Lang::Persian, PERSIAN)]);
-    if language != Lang::now() {
-        speak(ui.ctx(), settings, language);
-    }
-    #[cfg(not(target_os = "android"))]
-    if settings.autostart != before.autostart {
-        if let Err(e) = crate::desktop::start_with_system(settings.autostart) {
-            tracing::warn!("could not change whether the app starts with the computer: {e}");
-            settings.autostart = before.autostart;
-        }
-    }
-    if *settings != before {
-        settings.save();
-    }
-}
-
-/// Every language in itself, for those who can't read the other one.
-pub const ENGLISH: &str = "English";
-pub const PERSIAN: &str = "فارسی";
-
-/// Switch the language. The caller saves the settings.
-pub fn speak(ctx: &egui::Context, settings: &mut Settings, language: Lang) {
-    settings.language = Some(language);
-    language.set();
-    mirror::reset(ctx);
-}
-
-/// Microphone level, and the voice activation threshold as a marker on the same scale.
-fn level_meter(ui: &mut Ui, s: &Session, threshold: bool) {
-    const MIN: f32 = 0.002;
-    const RANGE: f32 = 100.0; // 40 dB
-    let pos = |rms: f32| ((rms.max(1e-6) / MIN).ln() / RANGE.ln()).clamp(0.0, 1.0);
-    let sense = if threshold { Sense::click_and_drag() } else { Sense::hover() };
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), sense);
-    let bar = Rect::from_center_size(r.center(), egui::vec2(r.width(), 8.0));
-    let round = CornerRadius::same(4);
-    let level = s.client.input_level();
-    let open = !threshold || level > s.client.vad_threshold();
-    ui.painter().rect_filled(bar, round, BG);
-    let mut fill = bar;
-    fill.set_width(bar.width() * pos(level));
-    ui.painter().rect_filled(fill, round, if open { GREEN } else { MUTED });
-    if threshold {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
-            s.client.set_vad_threshold(MIN * RANGE.powf(t));
-        }
-        let x = bar.left() + bar.width() * pos(s.client.vad_threshold());
-        let knob = Rect::from_center_size(Pos2::new(x.clamp(bar.left() + 3.0, bar.right() - 3.0), r.center().y), egui::vec2(6.0, 20.0));
-        ui.painter().rect_filled(knob, CornerRadius::same(3), if resp.hovered() || resp.dragged() { Color32::WHITE } else { SUBTLE });
-        resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     }
 }
 
