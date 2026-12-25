@@ -15,13 +15,15 @@ use crate::{
     invite::Invite,
     manage::{AccountForm, ChannelForm},
     message::{self, Quote},
-    pictures::{is_picture, Pictures, Source},
+    pictures::{Pictures, Source},
     store::Volumes,
 };
-use duskhope_client_core::{AccountInfo, BanInfo, ChannelId, ChannelNode, Client, Cue, Event, FileInfo, OldLine, Role, ServerKind, Transfer, UserId, UserInfo};
+use duskhope_client_core::{shared_files, AccountInfo, BanInfo, ChannelId, ChannelNode, Client, Cue, Event, FileInfo, OldLine, Role, ServerKind, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
+/// How long to say that a file was saved.
+pub const SAVED: Duration = Duration::from_secs(5);
 
 pub struct ChatLine {
     pub id: u64,
@@ -35,8 +37,10 @@ pub struct ChatLine {
     pub quote: Option<Quote>,
     /// In the text.
     pub link: Option<String>,
-    /// The message is this file.
+    /// Shared with this message, which may have no text then.
     pub file: Option<FileInfo>,
+    /// TeamSpeak's own client can put several into one.
+    pub more: Vec<FileInfo>,
     /// Drawn height, known once the line has been on screen.
     pub height: Option<f32>,
 }
@@ -68,6 +72,7 @@ pub struct Moving {
     pub now: Transfer,
     /// What to do once it is over, and whether it went well.
     after: Option<Box<dyn FnOnce(bool) + Send>>,
+    ended: Option<Instant>,
 }
 
 /// Something to type before going on.
@@ -93,26 +98,30 @@ pub enum Question {
 impl ChatLine {
     /// Without an id yet.
     fn new(from: String, text: &str, ts_ms: u64, system: bool) -> Self {
-        let (quote, Text { text, spans }) = if system {
-            (None, Text::plain(text))
+        let (quote, Text { text, spans }, files) = if system {
+            (None, Text::plain(text), Vec::new())
         } else {
-            let (quote, body) = message::split(text);
-            (quote.map(|q| Quote { text: message::plain(&q.text), ..q }), format::parse(body))
+            let (text, files) = shared_files(text);
+            let (quote, body) = message::split(&text);
+            (quote.map(|q| Quote { text: message::plain(&q.text), ..q }), format::parse(body), files)
         };
+        let mut files = files.into_iter();
         let link = message::link(&text).filter(|_| !system).map(str::to_string);
-        Self { id: 0, from, text, spans, ts_ms, system, quote, link, file: None, height: None }
+        Self { id: 0, from, text, spans, ts_ms, system, quote, link, file: files.next(), more: files.collect(), height: None }
     }
 
-    /// Pictures are messages. Other files are only mentioned; the list above the chat has them.
     fn of_file(from: String, file: FileInfo, ts_ms: u64) -> Self {
-        let mut line = if is_picture(&file.name) {
-            Self::new(from, "", ts_ms, false)
-        } else {
-            Self::new(String::new(), &trf("{} shared “{}”", &[&from, &file.name]), ts_ms, true)
-        };
-        line.file = Some(file);
-        line
+        Self { file: Some(file), ..Self::new(from, "", ts_ms, false) }
     }
+}
+
+/// What a message says, for a notification.
+fn gist(text: &str) -> String {
+    let (text, files) = shared_files(text);
+    if text.is_empty() {
+        return files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ");
+    }
+    message::said(&text)
 }
 
 pub struct Session {
@@ -127,6 +136,8 @@ pub struct Session {
     /// Of a server that keeps no chats itself.
     pub archive: Option<Archive>,
     pub files: Vec<FileInfo>,
+    /// Why we don't know them.
+    pub no_files: Option<String>,
     pub transfers: Vec<Moving>,
     pub rtt_ms: Option<f32>,
     pub input: String,
@@ -187,6 +198,7 @@ impl Session {
             chat: HashMap::new(),
             archive,
             files: w.files,
+            no_files: None,
             transfers: Vec::new(),
             rtt_ms: None,
             input: String::new(),
@@ -374,7 +386,15 @@ impl Session {
 
     fn numbered(&mut self, line: ChatLine) -> ChatLine {
         self.next_line += 1;
-        ChatLine { id: self.next_line, ..line }
+        let mut line = ChatLine { id: self.next_line, ..line };
+        // Anybody can write a link to a file on some other server.
+        if let Some(file) = line.file.take_if(|f| !self.client.has_file(f)) {
+            line.more.clear();
+            if line.text.is_empty() {
+                (line.text, line.spans) = (file.name.clone(), Text::plain(&file.name).spans);
+            }
+        }
+        line
     }
 
     fn system(&mut self, ch: ChannelId, text: String) {
@@ -404,24 +424,26 @@ impl Session {
                 if let Some(after) = m.after.take() {
                     after(upd.error.is_none());
                 }
-                (m.now.finished, m.now.error) = (true, upd.error);
+                (m.now.finished, m.now.error, m.ended) = (true, upd.error, Some(Instant::now()));
             }
         }
-        // Finished ones speak for themselves (the file shows up); failures stay until dismissed.
-        self.transfers.retain(|m| !m.now.finished || m.now.error.is_some());
+        // What we sent shows up in the chat. A download is mentioned for a moment, which Android does
+        // itself, and failures stay until dismissed.
+        let mention = |m: &Moving| !m.now.upload && !cfg!(target_os = "android") && m.ended.is_some_and(|at| at.elapsed() < SAVED);
+        self.transfers.retain(|m| !m.now.finished || m.now.error.is_some() || mention(m));
     }
 
     pub fn upload(&mut self, path: PathBuf, wake: impl Fn() + Send + Sync + 'static) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let now = Transfer { name, upload: true, done: 0, total: 0, finished: false, error: None };
         let progress = self.client.upload_file(path.clone(), wake);
-        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |_| files::sent(path))) });
+        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |_| files::sent(path))), ended: None });
     }
 
     pub fn download(&mut self, f: FileInfo, to: files::Place, wake: impl Fn() + Send + Sync + 'static) {
         let now = Transfer { name: f.name.clone(), upload: false, done: 0, total: f.size, finished: false, error: None };
-        let progress = self.client.download_file(f, to.path.clone(), wake);
-        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |complete| to.done(complete))) });
+        let progress = self.client.download_file(f, to.path.clone(), u64::MAX, wake);
+        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |complete| to.done(complete))), ended: None });
     }
 
     fn apply(&mut self, ev: Event) {
@@ -469,7 +491,7 @@ impl Session {
             Event::Chat { from, channel, text, ts_ms } => {
                 let name = self.name(from);
                 if from != self.me {
-                    self.news.push(News::Message { from: name.clone(), text: message::said(&text) });
+                    self.news.push(News::Message { from: name.clone(), text: gist(&text) });
                 }
                 let seen = self.seen.entry(channel).or_default();
                 *seen = ts_ms.max(*seen);
@@ -480,7 +502,7 @@ impl Session {
                 let i = self.talk_with(with, &name);
                 let theirs = from != self.me;
                 if theirs {
-                    self.news.push(News::Message { from: name.clone(), text: message::said(&text) });
+                    self.news.push(News::Message { from: name.clone(), text: gist(&text) });
                 }
                 let from = if theirs { name } else { self.name(self.me) };
                 self.save_line(self.talks[i].uid.clone().map(Place::Person), &from, &text, ts_ms);
@@ -498,7 +520,7 @@ impl Session {
             }
             Event::FileShared(f) => {
                 let line = ChatLine::of_file(self.name(f.from), f.clone(), now_ms());
-                if f.from != self.me && !line.system && f.channel == self.my_channel() {
+                if f.from != self.me && f.channel == self.my_channel() {
                     self.news.push(News::Message { from: line.from.clone(), text: f.name.clone() });
                 }
                 self.push_line(f.channel, line);
@@ -538,7 +560,8 @@ impl Session {
                 }
                 self.disconnected = Some(why);
             }
-            Event::Files(files) => self.files = files,
+            Event::Files(files) => (self.files, self.no_files) = (files, None),
+            Event::NoFiles(why) => (self.files, self.no_files) = (Vec::new(), Some(why)),
             Event::Channels(channels) => self.channels = channels,
             Event::UserRole { user, role } => {
                 if let Some(u) = self.users.get_mut(&user) {
@@ -752,8 +775,20 @@ mod tests {
         ];
         let new = unknown(&have, history, 10);
         let got: Vec<_> = new.iter().map(|l| (l.from.as_str(), l.text.as_str(), l.system)).collect();
-        assert_eq!(got, [("ali", "two https://a.com", false), ("", "ali shared “b.zip”", true)]);
+        assert_eq!(got, [("ali", "two https://a.com", false), ("ali", "", false)]);
+        assert_eq!(new[1].file, Some(file(2, "b.zip")));
         assert_eq!((new[0].quote.as_ref().unwrap().text.as_str(), new[0].link.as_deref()), ("hi", Some("https://a.com")));
+    }
+
+    #[test]
+    fn files_on_teamspeak_are_files_not_links() {
+        let link = "[URL=ts3file://h?port=9987&serverUID=x=&channel=5&path=/&filename=a%20b.zip&isDir=0&size=7]a b.zip[/URL]";
+        let l = ChatLine::new("ali".into(), link, 1, false);
+        assert_eq!((l.text.as_str(), l.link, l.file.map(|f| (f.name, f.size))), ("", None, Some(("a b.zip".into(), 7))));
+        let l = ChatLine::new("ali".into(), &format!("بیا {link} و {link}"), 1, false);
+        assert_eq!((l.text.as_str(), l.file.is_some(), l.more.len()), ("بیا a b.zip و a b.zip", true, 1));
+        assert_eq!((gist(link), gist("> a: b\nc")), ("a b.zip".into(), "c".into()));
+        assert!(ChatLine::new(String::new(), link, 1, true).file.is_none());
     }
 
     #[test]

@@ -15,8 +15,9 @@ use crate::{
     i18n::{tr, trf},
     message::{self, Quote},
     mirror,
-    pictures::{is_picture, Look, Pictures, Source},
+    pictures::{is_picture, shown, Look, Pictures, Source},
     session::{ChatLine, Session},
+    session_ui::file_row,
     theme::{self, ACCENT, ACCENT_HOVER, BG, CARD, DANGER, MUTED, SUBTLE, TEXT},
 };
 
@@ -31,6 +32,7 @@ enum Act {
     Reply(Quote),
     View(Source, Option<FileInfo>),
     Load(Source),
+    Save(FileInfo),
 }
 
 pub fn composer(ui: &mut Ui, s: &mut Session) {
@@ -40,7 +42,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
     let max = s.client.max_chat_len();
     let talk = s.talk;
     let to = talk.map(|i| s.talks[i].user);
-    let files = s.client.supports_files() && talk.is_none();
+    let files = talk.is_none();
     let (input, hint) = match talk.map(|i| &mut s.talks[i]) {
         Some(t) => (&mut t.input, trf("Message {}", &[&t.name])),
         None => (&mut s.input, tr("Message this channel").to_string()),
@@ -120,7 +122,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
         }
     }
     if attach {
-        files::upload();
+        files::upload(ui.ctx());
     }
 }
 
@@ -202,6 +204,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         }
         Some(Act::View(source, file)) => s.viewing = Some((source, file)),
         Some(Act::Load(source)) => s.pictures.ask(source),
+        Some(Act::Save(file)) => files::save(ui.ctx(), file),
         None => {}
     }
 }
@@ -226,6 +229,10 @@ fn menu(ui: &mut Ui, l: &ChatLine, act: &mut Option<Act>) {
     }
     if !l.text.is_empty() && button(ui, icon::COPY, tr("Copy message")) {
         ui.ctx().copy_text(l.text.clone());
+        ui.close();
+    }
+    if let Some(file) = l.file.as_ref().filter(|_| button(ui, icon::DOWNLOAD_SIMPLE, tr("Download"))) {
+        *act = Some(Act::Save(file.clone()));
         ui.close();
     }
 }
@@ -266,9 +273,25 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
         let (r, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::hover());
         quote(ui, Rect::from_min_max(Pos2::new(left + TEXT_X, r.top()), Pos2::new(left + TEXT_X + text_width, r.bottom())), q);
     }
-    if let Some(file) = &l.file {
-        ui.add_space(5.0);
-        picture(ui, l, Source::File(file.id), Some(file), pictures, client, act);
+    if l.file.is_some() {
+        if !l.text.is_empty() {
+            body(ui, 3.0, 14.0, TEXT);
+        }
+        for file in l.file.iter().chain(&l.more) {
+            ui.add_space(5.0);
+            if shown(file) {
+                picture(ui, l, Source::File(file.id), Some(file), pictures, client, act);
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(TEXT_X);
+                let card = file_row(ui, file, "", text_width.min(300.0), CARD);
+                card.context_menu(|ui| menu(ui, l, act));
+                if card.clicked() {
+                    *act = Some(Act::Save(file.clone()));
+                }
+            });
+        }
         return;
     }
     body(ui, 3.0, 14.0, TEXT);
@@ -434,7 +457,7 @@ pub fn viewer(ctx: &egui::Context, s: &mut Session) {
         ui.horizontal(|ui| {
             if let Some(f) = &file {
                 if ui.button(theme::with_icon(icon::DOWNLOAD_SIMPLE, tr("Download"), 13.5, TEXT)).clicked() {
-                    files::save(f.clone());
+                    files::save(ctx, f.clone());
                     close = true;
                 }
             }

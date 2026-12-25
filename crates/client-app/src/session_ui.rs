@@ -18,7 +18,7 @@ use crate::{
     files::{self, Chosen},
     devices::Devices,
     settings::{self, Section},
-    session::{channel_look, Align, ChannelLook, Question, Session},
+    session::{channel_look, Align, ChannelLook, Question, Session, SAVED},
     sounds::{Ask, Sounds},
     store::Settings,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
@@ -87,7 +87,7 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
     let close = match dock {
         Dock::Sounds => match panels.sounds.ui(ui, &s.client) {
             Some(Ask::Pick) => {
-                files::sounds();
+                files::sounds(ui.ctx());
                 false
             }
             Some(Ask::Close) => true,
@@ -120,6 +120,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
             Chosen::Sounds(paths) => panels.sounds.add(paths),
         }
     }
+    drop_files(&ctx, s, panels);
     // Push-to-talk: hold ` (backtick) while no text box has focus.
     let ptt = ctx.input(|i| i.key_down(egui::Key::Backtick)) && !ctx.egui_wants_keyboard_input();
     s.client.set_ptt(ptt);
@@ -193,6 +194,25 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
     }
     egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| chat_ui::chat(ui, s));
     leave
+}
+
+/// Files dragged into the window are shared in our channel. The soundboard takes them itself when it is open.
+fn drop_files(ctx: &egui::Context, s: &mut Session, panels: &Panels) {
+    if s.talk.is_some() || panels.page.is_some() || panels.dock == Some(Dock::Sounds) {
+        return;
+    }
+    let (hovers, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
+    for path in dropped {
+        let ctx = ctx.clone();
+        s.upload(path, move || wake_app(&ctx));
+    }
+    if hovers {
+        let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop files")));
+        let all = ctx.content_rect();
+        paint.rect_filled(all, CornerRadius::ZERO, BG.gamma_multiply(0.9));
+        paint.text(all.center() - egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, icon::PAPERCLIP, theme::icons(40.0), ACCENT);
+        paint.text(all.center() + egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, tr("Share a file in this channel"), theme::semibold(16.0), TEXT);
+    }
 }
 
 // ───────────────────────── sidebar ─────────────────────────
@@ -760,14 +780,25 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                     show_people = manage::account_button(ui, &s.client, me, &mut s.account, &mut s.key, narrow);
                 }
                 let files: Vec<&FileInfo> = s.files.iter().filter(|f| f.channel == my_ch).collect();
-                if files.is_empty() {
+                // TeamSpeak doesn't tell of new ones, so there it is also for looking.
+                let look = s.client.kind == ServerKind::TeamSpeak;
+                if files.is_empty() && !look {
                     return;
                 }
-                let b = ui.button(theme::with_icon(icon::FILE, &files.len().to_string(), 13.0, TEXT)).on_hover_text(tr("Files shared here"));
+                let count = if files.is_empty() { String::new() } else { files.len().to_string() };
+                let b = ui.button(theme::with_icon(icon::FILE, &count, 13.0, TEXT)).on_hover_text(tr("Files shared here"));
+                if look && b.clicked() {
+                    s.client.look_for_files();
+                }
                 egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(320.0).show(|ui| {
+                    if files.is_empty() {
+                        let text = s.no_files.as_deref().map_or_else(|| tr("No files yet").to_string(), problem);
+                        ui.label(RichText::new(text).color(MUTED));
+                    }
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         for f in files.iter().rev() {
-                            if file_row(ui, f, &s.name(f.from)) {
+                            let from = if look { String::new() } else { s.name(f.from) };
+                            if file_row(ui, f, &from, 308.0, Color32::TRANSPARENT).clicked() {
                                 download = Some((*f).clone());
                                 ui.close();
                             }
@@ -781,20 +812,22 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
         manage::start(s, Question::People);
     }
     if let Some(f) = download {
-        files::save(f);
+        files::save(ui.ctx(), f);
     }
 }
 
-fn file_row(ui: &mut Ui, f: &FileInfo, from: &str) -> bool {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(308.0, 46.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(8), CARD_HOVER);
-    }
+pub fn file_row(ui: &mut Ui, f: &FileInfo, from: &str, width: f32, color: Color32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &f.name));
+    ui.painter().rect_filled(r, CornerRadius::same(8), if resp.hovered() { CARD_HOVER } else { color });
+    // Not every message says how large it is.
+    let about = [if f.size > 0 { human(f.size) } else { String::new() }, from.to_string()];
+    let about = about.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
     ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, icon::FILE, theme::icons(20.0), MUTED);
     theme::paint_line(ui, Pos2::new(r.left() + 40.0, r.center().y - 9.0), &f.name, theme::regular(13.5), TEXT, r.width() - 80.0);
-    theme::paint_line(ui, Pos2::new(r.left() + 40.0, r.center().y + 9.0), &format!("{} · {from}", human(f.size)), theme::regular(12.0), MUTED, r.width() - 80.0);
+    theme::paint_line(ui, Pos2::new(r.left() + 40.0, r.center().y + 9.0), &about, theme::regular(12.0), MUTED, r.width() - 80.0);
     ui.painter().text(Pos2::new(r.right() - 20.0, r.center().y), Align2::CENTER_CENTER, icon::DOWNLOAD_SIMPLE, theme::icons(18.0), if resp.hovered() { TEXT } else { MUTED });
-    resp.on_hover_text(tr("Download")).clicked()
+    resp.on_hover_text(tr("Download"))
 }
 
 fn transfers(ui: &mut Ui, s: &mut Session) {
@@ -806,6 +839,11 @@ fn transfers(ui: &mut Ui, s: &mut Session) {
                     dismiss = Some(i);
                 }
                 ui.label(RichText::new(trf("{} failed: {}", &[&t.name, &problem(e)])).size(12.5).color(DANGER));
+                return;
+            }
+            if t.finished {
+                ui.label(theme::with_icon(icon::CHECK, &trf("Saved {}", &[&t.name]), 12.5, GREEN));
+                ui.ctx().request_repaint_after(SAVED);
                 return;
             }
             let text = if t.upload { trf("Uploading {}", &[&t.name]) } else { trf("Downloading {}", &[&t.name]) };

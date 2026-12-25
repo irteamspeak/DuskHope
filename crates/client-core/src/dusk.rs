@@ -3,6 +3,7 @@
 
 use std::{
     net::{SocketAddr, UdpSocket},
+    path::Path,
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc,
@@ -16,7 +17,7 @@ use crossbeam_channel::Sender;
 use duskhope_protocol::{
     encode_frame, encode_login,
     voice::{VoiceCipher, MAX_PACKET},
-    ChannelId, ClientMsg, Login, ServerMsg, UserId,
+    ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -26,7 +27,12 @@ use tokio::{
 };
 use tokio_rustls::client::TlsStream;
 
-use crate::{mixer::Mixer, now_us, read_msg, ChannelNode, Event, Shared, UserInfo, VoiceSink, Welcome};
+use crate::{
+    mixer::Mixer,
+    now_us, read_msg,
+    transfer::{self, Report},
+    ChannelNode, Event, Shared, UserInfo, VoiceSink, Welcome,
+};
 
 const PING: Duration = Duration::from_secs(3);
 /// The server answers pings, so this much silence means that nothing gets through.
@@ -156,6 +162,46 @@ impl Door {
             ServerMsg::Error(e) => Err(Refused(e).into()),
             _ => bail!("unexpected reply to login"),
         }
+    }
+}
+
+/// Files, over a connection each.
+impl Door {
+    async fn files(&self, to: Place, ask: FileReq) -> Result<(Conn, u64), String> {
+        let ready = async {
+            let mut sock = self.connector.connect(self.server_name.clone(), TcpStream::connect(to.server).await?).await?;
+            sock.write_all(&encode_frame(&Hello::File(ask))?).await?;
+            let answer = read_msg::<FileResp>(&mut sock).await?;
+            anyhow::Ok((sock, answer))
+        };
+        match tokio::time::timeout(transfer::PATIENCE, ready).await {
+            Ok(Ok((sock, FileResp::Ok { size }))) => Ok((sock, size)),
+            Ok(Ok((_, FileResp::Err(e)))) => Err(e),
+            Ok(Err(e)) => {
+                tracing::warn!("file connection: {e:#}");
+                Err(transfer::LOST.into())
+            }
+            Err(_) => Err("the server did not answer".into()),
+        }
+    }
+
+    pub async fn upload(&self, to: Place, path: &Path, report: &mut Report) -> Result<(), String> {
+        let (mut file, size) = transfer::open(path).await?;
+        let (mut sock, _) = self.files(to, FileReq::Upload { token: to.file_token, name: report.name().into(), size }).await?;
+        transfer::send(&mut file, &mut sock, size, report).await?;
+        match tokio::time::timeout(Duration::from_secs(30), read_msg::<FileResp>(&mut sock)).await {
+            Ok(Ok(FileResp::Ok { .. })) => Ok(()),
+            Ok(Ok(FileResp::Err(e))) => Err(e),
+            _ => Err(transfer::LOST.into()),
+        }
+    }
+
+    pub async fn download(&self, from: Place, id: FileId, dest: &Path, limit: u64, report: &mut Report) -> Result<(), String> {
+        let (mut sock, size) = self.files(from, FileReq::Download { token: from.file_token, id }).await?;
+        if size > limit {
+            return Err(transfer::TOO_LARGE.into());
+        }
+        transfer::receive(&mut sock, dest, size, report).await
     }
 }
 

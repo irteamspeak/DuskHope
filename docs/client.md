@@ -91,7 +91,7 @@ play when the site can't be reached. Sounds removed from the site are deleted on
 The client can also join a **TeamSpeak 3** server: enter its address like any other, and the client finds
 out which kind it is. When TeamSpeak and DuskHope run on the same machine, the plain address means
 TeamSpeak, so add DuskHope's port (`host:7878`) for the other one. Channels (with sub-channels), users, channel
-chat and voice work; file sharing is not available there. It uses the unofficial
+chat, voice and files work. It uses the unofficial
 [`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could
 break it.
 
@@ -122,7 +122,7 @@ upgraded.
   blocks are shown too, and so is BBCode like `[b]bold[/b]` or `[color=red]…[/color]`. To a TeamSpeak server the
   app sends BBCode, which TeamSpeak 3 and 6 (since 6.0.0-beta4) both understand; what BBCode has no mark for,
   like code, goes as typed. Bot commands (`!…`) are never changed. A link always shows the address it opens.
-- **Pictures** shared on a DuskHope server show up in the chat. For a link to a picture there is a button,
+- **Pictures** shared in a channel show up in the chat. For a link to a picture there is a button,
   because the site it is on sees your internet address once the picture is loaded.
 - **History**: a DuskHope server gives you the last messages of a channel when you enter it. TeamSpeak
   servers keep none, so the app saves what it sees there on your device: up to 1,000 messages of every
@@ -154,11 +154,26 @@ In the settings under **App**:
 Opening the app a second time shows the window that is already there. For two at once, give the second its own
 `DUSKHOPE_CONFIG_DIR`.
 
-## Passwords and files
+## Files
+
+The paper clip next to the message box shares files with the channel you are in. On a computer you can also drop
+them onto the window (not under Wayland, which our window library doesn't support for this). The others see the
+file in the chat, and the button above the chat lists everything shared in the channel.
+
+On TeamSpeak servers these are the channel's own files, and TeamSpeak's own client shows ours as a download too:
+
+- The server decides who may send files. By default guests may not: they need the permission
+  `i_ft_file_upload_power`.
+- Files go through a port of their own (TCP 30033 unless the server is set up differently), which has to be
+  reachable.
+- A file with a name that is taken gets a number: `photo (2).jpg`.
+- What TeamSpeak 5 and 6 attach with *their* paper clip is stored at TeamSpeak's own cloud and can't be opened
+  here. Files in the channel's file browser can.
+
+## Passwords
 
 Saved passwords are in the system's own store: Keychain, Credential Manager, Secret Service, or on Android
-encrypted with a key from its keystore. On DuskHope servers, the paper clip next to the message box shares a
-file, on Android too.
+encrypted with a key from its keystore.
 
 ## New versions
 

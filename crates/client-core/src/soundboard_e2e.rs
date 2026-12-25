@@ -5,7 +5,7 @@ use std::process::{Child, Command};
 
 use super::*;
 
-struct Guard(Child);
+pub struct Guard(pub Child);
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.0.kill();

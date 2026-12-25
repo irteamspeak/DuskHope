@@ -57,6 +57,11 @@ impl Default for Pictures {
     }
 }
 
+/// Whether a shared file can be shown.
+pub fn shown(file: &FileInfo) -> bool {
+    is_picture(&file.name) && file.size <= MAX_BYTES
+}
+
 /// Whether we can show a file or link, by its ending.
 pub fn is_picture(name: &str) -> bool {
     let name = name.split(['?', '#']).next().unwrap_or_default();
@@ -103,9 +108,6 @@ impl Pictures {
     pub fn look(&mut self, ctx: &egui::Context, client: &Client, source: &Source, file: Option<&FileInfo>) -> Look<'_> {
         if !self.all.contains_key(source) {
             let size = file.map_or(0, |f| f.size);
-            if size > MAX_BYTES {
-                return Look::Failed;
-            }
             if !self.asked.contains(source) && (file.is_none() || size > MAX_AUTO) {
                 return Look::Offer;
             }
@@ -130,7 +132,9 @@ impl Pictures {
             (Source::File(id), Some(file)) => {
                 let path = folder().join(format!("{}-{id}", std::process::id()));
                 let _ = std::fs::create_dir_all(folder());
-                let progress = client.download_file(file.clone(), path.clone(), || {});
+                // What a message says about the size may be wrong.
+                let limit = if self.asked.contains(&source) { MAX_BYTES } else { MAX_AUTO };
+                let progress = client.download_file(file.clone(), path.clone(), limit, || {});
                 Box::new(move || {
                     let end = progress.iter().find(|t| t.finished);
                     let bytes = std::fs::read(&path);

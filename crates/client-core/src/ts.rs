@@ -25,7 +25,11 @@ use tsclientlib::{
 };
 use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio, OutC2SInit0, OutCommand, PacketType};
 
-use crate::{mixer::Mixer, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome};
+use crate::{
+    mixer::Mixer,
+    ts_files::{self, Files},
+    ts_link, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
+};
 
 pub struct TsParams {
     pub address: String,
@@ -45,6 +49,7 @@ pub enum TsCmd {
     /// Redeem a privilege ("admin") key. It is a secret: never log or store it.
     UseKey(String),
     Manage(Manage),
+    Files(ts_files::Ask),
 }
 
 pub fn identity_path() -> PathBuf {
@@ -143,12 +148,14 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// Commands the server has yet to answer.
 enum Pending {
     Key,
-    Join { channel: u32, password: bool },
+    Join { channel: u32, password: Option<String> },
     Chat { channel: u32, text: String },
     Private { to: u32, name: String, text: String },
     Poke { name: String },
     /// What went wrong, if it does.
     Manage(&'static str),
+    /// Telling the others about a file.
+    Share { channel: u32, text: String },
 }
 
 impl Pending {
@@ -158,6 +165,7 @@ impl Pending {
             Self::Key => Event::PrivilegeKey(Err(format!("The server refused the key: {why}"))),
             Self::Join { .. } => Event::ServerError(format!("could not switch channel: {why}")),
             Self::Manage(what) => Event::ServerError(format!("{what}: {why}")),
+            Self::Share { .. } => Event::ServerError(format!("the file is there, but the others were not told: {why}")),
             Self::Poke { name } => Event::ServerError(format!("could not poke {name}: {why}")),
             Self::Chat { text, .. } | Self::Private { text, .. } => Event::ServerError(format!("message not sent: {why}: “{text}”")),
         }
@@ -333,7 +341,7 @@ fn introduce(con: &mut Connection) {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -623,6 +631,7 @@ async fn run(
     // The connection dropped; `tsclientlib` is making a new one.
     let mut lost = false;
     let mut telling = Telling::default();
+    let (mut files, mut notes) = Files::new(&p.address, TS_PORT);
 
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -632,6 +641,7 @@ async fn run(
             Item(Option<Result<StreamItem, tsclientlib::Error>>),
             Cmd(Option<TsCmd>),
             Muted,
+            File(Option<ts_files::Note>),
             Tick,
         }
         let next = {
@@ -641,6 +651,7 @@ async fn run(
                 it = events.next() => Next::Item(it),
                 c = cmds.recv() => Next::Cmd(c),
                 _ = shared.tell_muted.notified() => Next::Muted,
+                n = notes.recv() => Next::File(n),
                 _ = tick.tick() => Next::Tick,
             }
         };
@@ -653,8 +664,10 @@ async fn run(
             stale = false;
             last_snapshot = Instant::now();
         }
+        let mut shared_file = None;
         match next {
             Next::Tick => {
+                files.tick(&mut con, &emit);
                 telling.update(&mut con, shared.muted_now());
                 let late: Vec<MessageHandle> = pending.iter().filter(|(_, (sent, _))| sent.elapsed() >= ANSWER).map(|(h, _)| *h).collect();
                 for (_, p) in late.iter().filter_map(|h| pending.remove(h)) {
@@ -665,7 +678,9 @@ async fn run(
                 }
             }
             Next::Muted => telling.update(&mut con, shared.muted_now()),
+            Next::File(note) => shared_file = note.and_then(|n| files.noted(&mut con, n)),
             Next::Cmd(None) => break,
+            Next::Cmd(Some(TsCmd::Files(ask))) => files.ask(&mut con, ask),
             Next::Cmd(Some(TsCmd::Voice(opus))) => {
                 if shared.sounds.lock().active() {
                     telling.sound = Some(Instant::now());
@@ -688,7 +703,7 @@ async fn run(
                     }
                     Some(go.to_packet())
                 });
-                let join = Pending::Join { channel, password: password.is_some() };
+                let join = Pending::Join { channel, password };
                 match cmd.map(|cmd| cmd.send_with_result(&mut con).map_err(|e| e.to_string())) {
                     Some(Ok(handle)) => {
                         pending.insert(handle, (Instant::now(), join));
@@ -816,6 +831,9 @@ async fn run(
                                 if invoker.id.0 as u32 == me {
                                     continue;
                                 }
+                                for f in ts_link::shared_files(message).1 {
+                                    files.heard_of(f.channel);
+                                }
                                 let (from, name, text) = (invoker.id.0 as u32, invoker.name.to_string(), message.clone());
                                 msgs.push(match target {
                                     MessageTarget::Client(_) => Event::Private { with: from, name, from, text, ts_ms: now_ms() },
@@ -847,16 +865,18 @@ async fn run(
                 }
                 StreamItem::MessageResult(handle, result) if telling.answer == Some(handle) => telling.answered(result.is_ok()),
                 StreamItem::MessageResult(handle, result) => match (pending.remove(&handle).map(|(_, p)| p), result.map_err(|e| e.error)) {
-                    (None, _) | (Some(Pending::Join { .. } | Pending::Poke { .. } | Pending::Manage(_)), Ok(())) => {}
+                    (None, result) => drop(files.answered(&mut con, handle, &result, &emit)),
+                    (Some(Pending::Poke { .. } | Pending::Manage(_)), Ok(())) => {}
+                    (Some(Pending::Join { channel, password }), Ok(())) => files.entered(channel, password),
                     (Some(Pending::Join { channel, password }), Err(TsError::ChannelInvalidPassword)) => {
-                        emit(Event::PasswordNeeded { channel, wrong: password })
+                        emit(Event::PasswordNeeded { channel, wrong: password.is_some() })
                     }
                     (Some(Pending::Private { to, name, text }), Ok(())) => {
                         emit(Event::Private { with: to, name, from: me, text, ts_ms: now_ms() })
                     }
                     (Some(Pending::Key), Ok(())) => emit(Event::PrivilegeKey(Ok(()))),
                     // The server does not echo our own messages back.
-                    (Some(Pending::Chat { channel, text }), Ok(())) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),
+                    (Some(Pending::Chat { channel, text } | Pending::Share { channel, text }), Ok(())) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),
                     (Some(Pending::Key), Err(TsError::PrivilegeKeyInvalid)) => {
                         emit(Event::PrivilegeKey(Err("The server did not accept this key: it is wrong or has already been used.".into())))
                     }
@@ -865,6 +885,7 @@ async fn run(
                 StreamItem::DisconnectedTemporarily(_) => {
                     lost = true;
                     telling.lost();
+                    files.lost();
                     // The new connection counts its commands from zero again.
                     for (_, (_, p)) in pending.drain() {
                         emit(match p {
@@ -874,9 +895,17 @@ async fn run(
                     }
                     emit(Event::ServerError("connection lost, reconnecting…".into()));
                 }
-                StreamItem::MessageEvent(m) => stale |= powers.hear(&m),
-                _ => {}
+                StreamItem::MessageEvent(m) if powers.hear(&m) => stale = true,
+                item => shared_file = files.item(&mut con, item, &emit),
             },
+        }
+        if let Some(file) = shared_file {
+            let share = Pending::Share { channel: file.channel, text: file.text.clone() };
+            let cmd = con.get_state().ok().map(|st| st.send_message(MessageTarget::Channel, &file.text));
+            match cmd.and_then(|cmd| cmd.send_with_result(&mut con).ok()) {
+                Some(handle) => drop(pending.insert(handle, (Instant::now(), share))),
+                None => emit(share.failed("connection lost")),
+            }
         }
     }
 

@@ -3,7 +3,8 @@
 
 use std::{path::PathBuf, sync::Mutex};
 
-use duskhope_client_core::FileInfo;
+use duskhope_client_core::{clean_name, FileInfo};
+use eframe::egui;
 
 /// What the user chose.
 pub enum Chosen {
@@ -41,25 +42,55 @@ pub fn take() -> Vec<Chosen> {
 #[cfg(not(target_os = "android"))]
 mod ask {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-    fn chose(what: Option<Chosen>) {
-        CHOSEN.lock().unwrap().extend(what);
+    /// Changes with every connection: what is chosen for one is not for the next.
+    static CONNECTION: AtomicU32 = AtomicU32::new(0);
+    static OPEN: AtomicBool = AtomicBool::new(false);
+
+    /// The dialog stays open for as long as the user likes, and everything has to go on meanwhile.
+    fn ask(ctx: &egui::Context, dialog: impl FnOnce() -> Vec<Chosen> + Send + 'static) {
+        if OPEN.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (ctx, connection) = (ctx.clone(), CONNECTION.load(Ordering::Relaxed));
+        let answer = move || {
+            let mut chosen = dialog();
+            OPEN.store(false, Ordering::Relaxed);
+            if connection != CONNECTION.load(Ordering::Relaxed) {
+                chosen.retain(|c| matches!(c, Chosen::Sounds(_)));
+            }
+            CHOSEN.lock().unwrap().extend(chosen);
+            crate::wake_app(&ctx);
+        };
+        // macOS has dialogs on the main thread only, and keeps the window going itself.
+        if cfg!(target_os = "macos") {
+            answer();
+        } else {
+            std::thread::spawn(answer);
+        }
     }
-    pub fn upload() {
-        chose(rfd::FileDialog::new().pick_file().map(Chosen::Upload));
+    pub fn upload(ctx: &egui::Context) {
+        ask(ctx, || rfd::FileDialog::new().pick_files().into_iter().flatten().map(Chosen::Upload).collect());
     }
-    pub fn save(file: FileInfo) {
-        chose(rfd::FileDialog::new().set_file_name(&file.name).save_file().map(|path| Chosen::Save(file, Place { path })));
+    pub fn save(ctx: &egui::Context, file: FileInfo) {
+        ask(ctx, move || {
+            let path = rfd::FileDialog::new().set_file_name(clean_name(&file.name)).save_file();
+            path.map(|path| Chosen::Save(file, Place { path })).into_iter().collect()
+        });
     }
-    pub fn sounds() {
-        let dialog = rfd::FileDialog::new().add_filter("Audio", &duskhope_client_core::SOUND_EXTENSIONS);
-        chose(dialog.pick_files().map(Chosen::Sounds));
+    pub fn sounds(ctx: &egui::Context) {
+        ask(ctx, || {
+            let dialog = rfd::FileDialog::new().add_filter("Audio", &duskhope_client_core::SOUND_EXTENSIONS);
+            dialog.pick_files().map(Chosen::Sounds).into_iter().collect()
+        });
     }
     /// The copy the picker made is no longer needed.
     pub fn sent(_: PathBuf) {}
     /// The connection the files were for is gone.
     pub fn forget() {
-        take();
+        CONNECTION.fetch_add(1, Ordering::Relaxed);
+        CHOSEN.lock().unwrap().retain(|c| matches!(c, Chosen::Sounds(_)));
     }
 }
 
@@ -85,18 +116,18 @@ mod ask {
         }
         free
     }
-    pub fn upload() {
+    pub fn upload(_: &egui::Context) {
         if ask(Asked::Upload) {
             android::open_files(false);
         }
     }
-    pub fn save(file: FileInfo) {
-        let name = file.name.clone();
+    pub fn save(_: &egui::Context, file: FileInfo) {
+        let name = clean_name(&file.name);
         if ask(Asked::Save(file)) {
             android::create_file(name);
         }
     }
-    pub fn sounds() {
+    pub fn sounds(_: &egui::Context) {
         if ask(Asked::Sounds) {
             android::open_files(true);
         }

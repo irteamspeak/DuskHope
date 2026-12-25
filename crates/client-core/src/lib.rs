@@ -3,6 +3,8 @@
 mod audio;
 mod clean;
 mod dusk;
+#[cfg(test)]
+mod files_e2e;
 mod mixer;
 mod sound;
 #[cfg(test)]
@@ -18,16 +20,22 @@ mod reconnect_e2e;
 #[cfg(test)]
 mod soundboard_e2e;
 mod tls;
+mod transfer;
 mod ts;
+mod ts_files;
+#[cfg(test)]
+mod ts_files_e2e;
+mod ts_link;
 
 pub use audio::{devices, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
 pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
+pub use ts_link::{clean_name, shared_files};
 pub use tls::TlsTrust;
 
 use std::{
     net::{SocketAddr, ToSocketAddrs},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
         Arc,
@@ -36,15 +44,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, Context};
+use anyhow::Context;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use duskhope_protocol::{
-    decode_body, encode_frame, ClientMsg, FileReq, FileResp, Hello, DEFAULT_PORT, FRAME_SAMPLES, MAX_FRAME,
+    decode_body, ClientMsg, DEFAULT_PORT, FRAME_SAMPLES, MAX_FRAME,
 };
 use parking_lot::Mutex;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    io::AsyncReadExt,
     sync::mpsc::{unbounded_channel, UnboundedSender},
 };
 
@@ -76,6 +83,7 @@ impl From<duskhope_protocol::UserInfo> for UserInfo {
 }
 
 use mixer::Mixer;
+use transfer::Report;
 
 /// A channel in display order; `depth` is its nesting level (TeamSpeak has sub-channels).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -194,8 +202,10 @@ pub enum Event {
     /// What was said in a channel we are about to be in, oldest first. Some of it we may know already.
     History { channel: ChannelId, lines: Vec<OldLine> },
     FileShared(FileInfo),
-    /// All that are shared, after a reconnect.
+    /// All that are shared: after a reconnect, and on TeamSpeak those of our channel whenever we look.
     Files(Vec<FileInfo>),
+    /// We don't get to know which there are (TeamSpeak).
+    NoFiles(String),
     /// The channels as they are now (DuskHope; on TeamSpeak it is part of the [`Event::Snapshot`]).
     Channels(Vec<ChannelNode>),
     UserRole { user: UserId, role: Role },
@@ -296,18 +306,6 @@ pub struct Client {
     pub welcome: Welcome,
     events: Receiver<Event>,
     audio_errors: Arc<Mutex<Vec<String>>>,
-}
-
-fn unsupported_transfer(tx: Sender<Transfer>, rx: Receiver<Transfer>, upload: bool) -> Receiver<Transfer> {
-    let _ = tx.send(Transfer {
-        name: String::new(),
-        upload,
-        done: 0,
-        total: 0,
-        finished: true,
-        error: Some("file sharing is not supported on TeamSpeak servers yet".into()),
-    });
-    rx
 }
 
 fn new_shared() -> Arc<Shared> {
@@ -724,9 +722,19 @@ impl Client {
         self.shared.groups.lock().clone()
     }
 
-    /// Whether this server supports file sharing (DuskHope does, TeamSpeak is not wired up yet).
-    pub fn supports_files(&self) -> bool {
-        self.kind == ServerKind::Dusk
+    /// Look again which files there are. A TeamSpeak server does not tell when others change them.
+    pub fn look_for_files(&self) {
+        if let Net::Ts(tx) = &self.net {
+            let _ = tx.send(ts::TsCmd::Files(ts_files::Ask::List));
+        }
+    }
+
+    /// Whether a file is on this server. A link in a chat can lead to any.
+    pub fn has_file(&self, file: &FileInfo) -> bool {
+        match (ts_link::Spot::of(file.id), &self.welcome.server_uid) {
+            (Some(spot), Some(server)) => spot.server.is_none_or(|s| ts_link::uid_hex(&s) == *server),
+            (spot, _) => spot.is_none() && self.kind == ServerKind::Dusk,
+        }
     }
 
     pub fn set_mode(&self, m: MicMode) {
@@ -804,44 +812,37 @@ impl Client {
         SoundPlayer { shared: self.shared.clone(), mixer: self.mixer.clone() }
     }
 
+    /// Share a file in our channel. The receiver hears how it is going until it is finished.
     pub fn upload_file(&self, path: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let Net::Dusk(n) = &self.net else { return unsupported_transfer(tx, rx, true) };
-        let dusk::Place { server, file_token: token } = *n.place.lock();
-        let (conn, sn) = (n.door.connector.clone(), n.door.server_name.clone());
-        n.rt.spawn(async move {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let res = upload(server, (&conn, sn), token, &path, &name, &tx, &wake).await;
-            let _ = tx.send(Transfer {
-                name,
-                upload: true,
-                done: 0,
-                total: 0,
-                finished: true,
-                error: res.err().map(|e| e.to_string()),
-            });
-            wake();
-        });
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (mut report, rx) = Report::new(name, true, 0, Arc::new(wake));
+        match &self.net {
+            Net::Dusk(n) => {
+                let (door, place) = (n.door.clone(), *n.place.lock());
+                n.rt.spawn(async move {
+                    let result = door.upload(place, &path, &mut report).await;
+                    report.end(result);
+                });
+            }
+            Net::Ts(tx) => drop(tx.send(ts::TsCmd::Files(ts_files::Ask::Upload { path, report }))),
+        }
         rx
     }
 
-    pub fn download_file(&self, file: FileInfo, dest: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let Net::Dusk(n) = &self.net else { return unsupported_transfer(tx, rx, false) };
-        let dusk::Place { server, file_token: token } = *n.place.lock();
-        let (conn, sn) = (n.door.connector.clone(), n.door.server_name.clone());
-        n.rt.spawn(async move {
-            let res = download(server, (&conn, sn), token, &file, &dest, &tx, &wake).await;
-            let _ = tx.send(Transfer {
-                name: file.name,
-                upload: false,
-                done: file.size,
-                total: file.size,
-                finished: true,
-                error: res.err().map(|e| e.to_string()),
-            });
-            wake();
-        });
+    /// Get a shared file, if it is not larger than `limit`.
+    pub fn download_file(&self, file: FileInfo, dest: PathBuf, limit: u64, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
+        let (mut report, rx) = Report::new(file.name, false, file.size, Arc::new(wake));
+        match (&self.net, ts_link::Spot::of(file.id)) {
+            (Net::Dusk(n), None) => {
+                let (door, place) = (n.door.clone(), *n.place.lock());
+                n.rt.spawn(async move {
+                    let result = door.download(place, file.id, &dest, limit, &mut report).await;
+                    report.end(result);
+                });
+            }
+            (Net::Ts(tx), Some(spot)) => drop(tx.send(ts::TsCmd::Files(ts_files::Ask::Download { spot, dest, limit, report }))),
+            _ => report.end(Err("no such file".into())),
+        }
         rx
     }
 }
@@ -1075,73 +1076,6 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
             last_keepalive = Instant::now();
         }
     }
-}
-
-async fn upload(
-    server: SocketAddr,
-    tls: (&tokio_rustls::TlsConnector, rustls::pki_types::ServerName<'static>),
-    token: [u8; 16],
-    path: &Path,
-    name: &str,
-    tx: &Sender<Transfer>,
-    wake: &(impl Fn() + Send + Sync),
-) -> anyhow::Result<()> {
-    let mut f = tokio::fs::File::open(path).await?;
-    let size = f.metadata().await?.len();
-    let mut s = tls.0.connect(tls.1, TcpStream::connect(server).await?).await?;
-    s.write_all(&encode_frame(&Hello::File(FileReq::Upload { token, name: name.into(), size }))?).await?;
-    match read_msg::<FileResp>(&mut s).await? {
-        FileResp::Ok { .. } => {}
-        FileResp::Err(e) => bail!(e),
-    }
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done = 0u64;
-    loop {
-        let n = f.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        s.write_all(&buf[..n]).await?;
-        done += n as u64;
-        let _ = tx.send(Transfer { name: name.into(), upload: true, done, total: size, finished: false, error: None });
-        wake();
-    }
-    s.flush().await?;
-    match read_msg::<FileResp>(&mut s).await? {
-        FileResp::Ok { .. } => Ok(()),
-        FileResp::Err(e) => bail!(e),
-    }
-}
-
-async fn download(
-    server: SocketAddr,
-    tls: (&tokio_rustls::TlsConnector, rustls::pki_types::ServerName<'static>),
-    token: [u8; 16],
-    file: &FileInfo,
-    dest: &Path,
-    tx: &Sender<Transfer>,
-    wake: &(impl Fn() + Send + Sync),
-) -> anyhow::Result<()> {
-    let mut s = tls.0.connect(tls.1, TcpStream::connect(server).await?).await?;
-    s.write_all(&encode_frame(&Hello::File(FileReq::Download { token, id: file.id }))?).await?;
-    let size = match read_msg::<FileResp>(&mut s).await? {
-        FileResp::Ok { size } => size,
-        FileResp::Err(e) => bail!(e),
-    };
-    let mut out = tokio::fs::File::create(dest).await?;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done = 0u64;
-    while done < size {
-        let want = buf.len().min((size - done) as usize);
-        let n = s.read(&mut buf[..want]).await?;
-        anyhow::ensure!(n > 0, "connection closed early");
-        out.write_all(&buf[..n]).await?;
-        done += n as u64;
-        let _ = tx.send(Transfer { name: file.name.clone(), upload: false, done, total: size, finished: false, error: None });
-        wake();
-    }
-    out.flush().await?;
-    Ok(())
 }
 
 /// Per-user config directory. `DUSKHOPE_CONFIG_DIR` overrides it (set on Android, where `dirs` has none).
