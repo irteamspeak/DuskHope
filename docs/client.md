@@ -117,6 +117,11 @@ upgraded.
 
 - **Reply** with the arrow next to a message, or from its menu (right click, or hold it on a phone). The
   reply starts with a quote (`> Ali: …`), so people with TeamSpeak's own client can read it too.
+- **Formatting**: `**bold**`, `*italic*`, `++underlined++`, `~~struck out~~`, `` `code` `` and
+  `[name](https://…)`. Ctrl+B and Ctrl+I mark what is selected. Headings (`# `), quotes (`> `), lists and code
+  blocks are shown too, and so is BBCode like `[b]bold[/b]` or `[color=red]…[/color]`. To a TeamSpeak server the
+  app sends BBCode, which TeamSpeak 3 and 6 (since 6.0.0-beta4) both understand; what BBCode has no mark for,
+  like code, goes as typed. Bot commands (`!…`) are never changed. A link always shows the address it opens.
 - **Pictures** shared on a DuskHope server show up in the chat. For a link to a picture there is a button,
   because the site it is on sees your internet address once the picture is loaded.
 - **History**: a DuskHope server gives you the last messages of a channel when you enter it. TeamSpeak

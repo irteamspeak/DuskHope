@@ -11,6 +11,7 @@ use crate::i18n::{problem, tr, trf};
 use crate::{
     archive::{self, Archive, Place},
     files,
+    format::{self, Span, Text},
     invite::Invite,
     manage::{AccountForm, ChannelForm},
     message::{self, Quote},
@@ -25,7 +26,9 @@ const MAX_LINES: usize = 1000;
 pub struct ChatLine {
     pub id: u64,
     pub from: String,
+    /// Without marks; `spans` tells what they did.
     pub text: String,
+    pub spans: Vec<Span>,
     pub ts_ms: u64,
     pub system: bool,
     /// What it is a reply to.
@@ -90,10 +93,14 @@ pub enum Question {
 impl ChatLine {
     /// Without an id yet.
     fn new(from: String, text: &str, ts_ms: u64, system: bool) -> Self {
-        let text = if system { text.to_string() } else { message::plain(text) };
-        let (quote, body) = if system { (None, text.as_str()) } else { message::split(&text) };
-        let link = message::link(body).filter(|_| !system).map(str::to_string);
-        Self { id: 0, from, text: body.to_string(), ts_ms, system, quote, link, file: None, height: None }
+        let (quote, Text { text, spans }) = if system {
+            (None, Text::plain(text))
+        } else {
+            let (quote, body) = message::split(text);
+            (quote.map(|q| Quote { text: message::plain(&q.text), ..q }), format::parse(body))
+        };
+        let link = message::link(&text).filter(|_| !system).map(str::to_string);
+        Self { id: 0, from, text, spans, ts_ms, system, quote, link, file: None, height: None }
     }
 
     /// Pictures are messages. Other files are only mentioned; the list above the chat has them.
@@ -462,7 +469,7 @@ impl Session {
             Event::Chat { from, channel, text, ts_ms } => {
                 let name = self.name(from);
                 if from != self.me {
-                    self.news.push(News::Message { from: name.clone(), text: message::split(&message::plain(&text)).1.to_string() });
+                    self.news.push(News::Message { from: name.clone(), text: message::said(&text) });
                 }
                 let seen = self.seen.entry(channel).or_default();
                 *seen = ts_ms.max(*seen);
@@ -473,7 +480,7 @@ impl Session {
                 let i = self.talk_with(with, &name);
                 let theirs = from != self.me;
                 if theirs {
-                    self.news.push(News::Message { from: name.clone(), text: message::split(&message::plain(&text)).1.to_string() });
+                    self.news.push(News::Message { from: name.clone(), text: message::said(&text) });
                 }
                 let from = if theirs { name } else { self.name(self.me) };
                 self.save_line(self.talks[i].uid.clone().map(Place::Person), &from, &text, ts_ms);

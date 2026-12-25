@@ -1,17 +1,23 @@
 //! The messages of a channel or private talk, and the box to write one.
 
 use duskhope_client_core::{Client, FileInfo};
-use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use eframe::egui::{
+    self,
+    text::{LayoutJob, TextFormat},
+    Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2,
+};
 use egui_phosphor::regular as icon;
 
 use crate::{
-    bidi, emoji, files, human,
+    bidi, emoji, files,
+    format::Look as Style,
+    human,
     i18n::{tr, trf},
-    message::Quote,
+    message::{self, Quote},
     mirror,
     pictures::{is_picture, Look, Pictures, Source},
     session::{ChatLine, Session},
-    theme::{self, ACCENT, BG, CARD, DANGER, MUTED, SUBTLE, TEXT},
+    theme::{self, ACCENT, ACCENT_HOVER, BG, CARD, DANGER, MUTED, SUBTLE, TEXT},
 };
 
 /// Messages by the same person within this time share one header.
@@ -40,12 +46,13 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
         None => (&mut s.input, tr("Message this channel").to_string()),
     };
     let reply = &mut s.reply;
+    let kind = s.client.kind;
     egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
         if to == Some(None) {
             ui.label(RichText::new(tr("They are no longer connected.")).color(MUTED));
             return;
         }
-        let len = input.len() + reply.as_ref().map_or(0, Quote::len);
+        let len = message::outgoing(kind, reply.as_ref(), input).len();
         if len > max {
             let over = (len * 100).div_ceil(max) - 100;
             theme::notice(ui, icon::WARNING, &trf("This message is {}% too long. Shorten it, or send it in parts.", &[&over.to_string()]), DANGER);
@@ -69,6 +76,11 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                 }
                 let width = ui.available_width() - 68.0;
                 let id = egui::Id::unique(("composer", talk));
+                for (key, mark) in [(egui::Key::B, "**"), (egui::Key::I, "*")] {
+                    if ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                        surround(ui.ctx(), id, input, mark);
+                    }
+                }
                 let r = bidi::edit(ui, Some(id), input, |edit| {
                     edit.hint_text(RichText::new(hint).color(MUTED))
                         .desired_width(width)
@@ -91,7 +103,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                             emoji::insert(ui.ctx(), id, input, e);
                         }
                     });
-                let ready = !input.trim().is_empty() && input.len() + reply.as_ref().map_or(0, Quote::len) <= max;
+                let ready = !input.trim().is_empty() && message::outgoing(kind, reply.as_ref(), input).len() <= max;
                 let clicked = theme::icon_button(ui, icon::PAPER_PLANE_RIGHT, tr("Send"), if ready { ACCENT } else { MUTED }).clicked();
                 send = ready && (clicked || enter);
                 if clicked || enter {
@@ -101,8 +113,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
         });
     });
     if send {
-        let text = std::mem::take(input);
-        let text = s.reply.take().map_or(text.clone(), |q| q.reply(&text));
+        let text = message::outgoing(kind, s.reply.take().as_ref(), &std::mem::take(input));
         match to.flatten() {
             Some(user) => s.client.send_private(user, text),
             None => s.client.send_chat(text),
@@ -111,6 +122,20 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
     if attach {
         files::upload();
     }
+}
+
+/// Put a mark on both sides of what is selected in a text box, which stays selected.
+fn surround(ctx: &egui::Context, field: egui::Id, text: &mut String, mark: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+    let letters = text.chars().count();
+    let range = state.cursor.char_range().map_or([letters; 2], |r| [r.primary, r.secondary].map(|c| c.index.0.min(letters)));
+    let (from, to) = (range[0].min(range[1]), range[0].max(range[1]));
+    for at in [to, from] {
+        text.insert_str(text.char_indices().nth(at).map_or(text.len(), |(i, _)| i), mark);
+    }
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(from + mark.len()), CCursor::new(to + mark.len()))));
+    state.store(ctx, field);
 }
 
 /// The message list. Lines that are off screen only take up their known (or guessed) height, so
@@ -210,15 +235,15 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
     let text_width = width - TEXT_X - 20.0;
     let mut body = |ui: &mut Ui, top: f32, size: f32, color: Color32| {
         ui.add_space(top);
-        let label = egui::Label::new(RichText::new(bidi::apart(&l.text)).size(size).color(color)).wrap();
+        // Otherwise egui has everything in the right place already.
+        let ordered = bidi::has_rtl(&l.text) || l.text.chars().any(bidi::is_digit);
         ui.horizontal_top(|ui| {
             ui.add_space(TEXT_X);
             ui.allocate_ui(egui::vec2(text_width, 0.0), |ui| {
-                let r = if !bidi::has_rtl(&l.text) {
-                    mirror::island(ui, true, |ui| ui.add(label), |r| r.rect)
+                let r = if !ordered {
+                    mirror::island(ui, true, |ui| formatted(ui, l, size, color, text_width, false), |r| r.rect)
                 } else {
-                    // Its words are not where egui thinks they are, so it can't be selected.
-                    ui.add(label.selectable(false).sense(Sense::click()))
+                    formatted(ui, l, size, color, text_width, true)
                 };
                 r.context_menu(|ui| menu(ui, l, act));
             });
@@ -259,6 +284,91 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
         if link.starts_with("https://") && is_picture(link) {
             picture(ui, l, Source::Link(link.clone()), None, pictures, client, act);
         }
+    }
+}
+
+/// The text of a message as its marks say, with links that can be clicked. `ordered`: [`mirror`] will move
+/// its words, so they are not where egui thinks they are.
+fn formatted(ui: &mut Ui, l: &ChatLine, size: f32, color: Color32, width: f32, ordered: bool) -> egui::Response {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    // Which span a section of the job belongs to.
+    let mut spans = Vec::new();
+    for (i, s) in l.spans.iter().enumerate() {
+        let (text, look) = (&l.text[s.at.clone()], s.look);
+        // No span of a quote goes on over the end of its line.
+        if look.quote && (s.at.start == 0 || l.text[..s.at.start].ends_with('\n')) {
+            job.append("▎\u{2009}", 0.0, TextFormat { color: MUTED, font_id: theme::mono(size), ..Default::default() });
+            spans.push(i);
+        }
+        // Slanted letters lean over what is on their right: the next text, or the one before.
+        let lean = !ordered && i > 0 && l.spans[i - 1].look.italic && !look.italic;
+        let gap = if ordered && look.italic && bidi::has_rtl(text) { "\u{2009}" } else { "" };
+        job.append(&(gap.to_string() + &bidi::apart(text)), if lean { 2.0 } else { 0.0 }, style(look, size, color));
+        spans.push(i);
+    }
+    let galley = ui.painter().layout_job(job);
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let label = egui::Label::new(galley.clone());
+    // Its words are not where egui thinks they are, so it can't be selected.
+    let r = ui.add(if ordered { label.selectable(false).sense(Sense::click()) } else { label });
+
+    let blocks = blocks(&galley, |i| l.spans[spans[i]].look.block);
+    if !blocks.is_empty() {
+        let shapes = blocks.into_iter().map(|y| {
+            let rect = Rect::from_x_y_ranges(r.rect.x_range(), (r.rect.top() + y.min)..=(r.rect.top() + y.max));
+            egui::Shape::rect_filled(rect.expand2(egui::vec2(6.0, 2.0)), CornerRadius::same(6), CARD)
+        });
+        ui.painter().set(behind, egui::Shape::Vec(shapes.collect()));
+    }
+    let over = r.hover_pos().filter(|_| l.spans.iter().any(|s| s.look.link));
+    let span = over.and_then(|p| mirror::section_at(&galley, !ordered, p - r.rect.min)).map(|i| &l.spans[spans[i]]);
+    if let Some(link) = span.filter(|s| s.look.link).map(|s| &l.text[s.at.clone()]) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if r.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+        }
+    }
+    r
+}
+
+/// From where to where there are lines of certain sections.
+fn blocks(galley: &egui::Galley, which: impl Fn(usize) -> bool) -> Vec<egui::Rangef> {
+    let mut out: Vec<egui::Rangef> = Vec::new();
+    if !(0..galley.job.sections.len()).any(&which) {
+        return out;
+    }
+    for (row, _) in galley.rows.iter().zip(mirror::row_sections(galley)).filter(|(_, section)| which(*section)) {
+        let y = row.rect().y_range();
+        match out.last_mut() {
+            Some(last) if last.max + 1.0 >= y.min => last.max = y.max,
+            _ => out.push(y),
+        }
+    }
+    out
+}
+
+fn style(look: Style, size: f32, color: Color32) -> TextFormat {
+    let size = size + [0.0, 5.0, 3.0, 1.5][usize::from(look.heading.min(3))];
+    let color = match look {
+        Style { link: true, .. } => ACCENT_HOVER,
+        Style { color: Some(c), .. } => c,
+        Style { quote: true, .. } => SUBTLE,
+        _ => color,
+    };
+    let line = |on: bool| if on { egui::Stroke::new(1.0, color) } else { egui::Stroke::NONE };
+    TextFormat {
+        font_id: match look {
+            Style { code: true, .. } => theme::mono(size - 1.0),
+            Style { bold: true, .. } | Style { heading: 1.., .. } => theme::semibold(size),
+            _ => theme::regular(size),
+        },
+        color,
+        background: if look.code && !look.block { CARD } else { Color32::TRANSPARENT },
+        italics: look.italic,
+        underline: line(look.under),
+        strikethrough: line(look.strike),
+        ..Default::default()
     }
 }
 
@@ -342,4 +452,26 @@ fn clock(ts_ms: u64) -> String {
     let Some(t) = Local.timestamp_millis_opt(ts_ms as i64).single() else { return String::new() };
     let format = if t.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
     t.format(format).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_go_around_the_selection() {
+        use egui::text::{CCursor, CCursorRange};
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("box");
+        let mut text = "سلام خوبی".to_string();
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(4), CCursor::new(0))));
+        state.store(&ctx, id);
+        surround(&ctx, id, &mut text, "**");
+        surround(&ctx, id, &mut text, "*");
+        assert_eq!(text, "***سلام*** خوبی");
+        let mut empty = String::new();
+        surround(&ctx, id, &mut empty, "**");
+        assert_eq!(empty, "****");
+    }
 }

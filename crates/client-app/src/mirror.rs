@@ -17,10 +17,10 @@ use std::{
 };
 
 use eframe::{
-    egui::{self, layers::ShapeIdx, Color32, Context, Event, Galley, LayerId, Pos2, Rect, Shape, Stroke, Ui},
+    egui::{self, layers::ShapeIdx, Color32, Context, Event, FontFamily, Galley, LayerId, Pos2, Rect, Shape, Stroke, Ui, Vec2},
     epaint::{
-        text::{Glyph, PlacedRow},
-        TextShape,
+        text::{ByteRangeExt as _, Glyph, LayoutJob, PlacedRow, Row, TextFormat},
+        Mesh, TextShape,
     },
 };
 
@@ -290,25 +290,86 @@ fn is_icon(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}')
 }
 
+/// Which section of the job every letter is in; nothing if there is only one.
+fn sections(job: &LayoutJob) -> Vec<usize> {
+    if job.sections.len() < 2 {
+        return Vec::new();
+    }
+    let count = |r: Range<usize>| job.text[r].chars().count();
+    job.sections.iter().enumerate().flat_map(|(i, s)| std::iter::repeat_n(i, count(s.byte_range.as_usize()))).collect()
+}
+
+/// The section that every row starts in, as far as the letters can be found. A row of right-to-left text can
+/// have more glyphs than letters.
+pub fn row_sections(galley: &Galley) -> Vec<usize> {
+    let text: Vec<char> = galley.job.text.chars().collect();
+    let sections = sections(&galley.job);
+    let mut start = 0;
+    let rows = galley.rows.iter().map_while(|row| {
+        let first = sections.get(start).copied().unwrap_or(0);
+        let runs = match_letters(&text[start..], &row.glyphs, sections.get(start..).unwrap_or_default())?;
+        start += runs.last().map_or(0, |r| r.letters.end) + usize::from(row.ends_with_newline);
+        Some(first)
+    });
+    rows.collect()
+}
+
+/// The section at a place in a text, seen from its top left corner. `drawn`: it was drawn by egui alone, in
+/// an [`island`].
+pub fn section_at(galley: &Galley, drawn: bool, mut at: Vec2) -> Option<usize> {
+    let ordered;
+    let galley = if drawn {
+        galley
+    } else {
+        ordered = arrange(galley, i18n::rtl());
+        if i18n::rtl() {
+            at.x = galley.rect.left() + galley.rect.right() - at.x;
+        }
+        &ordered
+    };
+    let text: Vec<char> = galley.job.text.chars().collect();
+    let sections = sections(&galley.job);
+    let mut start = 0;
+    for row in &galley.rows {
+        let runs = match_letters(&text[start..], &row.glyphs, sections.get(start..).unwrap_or_default())?;
+        if row.rect().y_range().contains(at.y) {
+            let x = at.x - row.pos.x;
+            let hit = row.glyphs.iter().position(|g| (g.pos.x..g.max_x()).contains(&x))?;
+            let run = runs.iter().find(|r| r.glyphs.contains(&hit))?;
+            let letter = start + run.letters.start + if run.back { 0 } else { hit - run.glyphs.start };
+            return Some(sections.get(letter).copied().unwrap_or(0));
+        }
+        start += runs.last().map_or(0, |r| r.letters.end) + usize::from(row.ends_with_newline);
+    }
+    None
+}
+
 /// The same text with the words of every line in the order they are read. On a `mirrored` screen lines
 /// start on the right, and an icon in front of the text goes there too.
 fn arrange(galley: &Galley, mirrored: bool) -> Galley {
     let mut out = galley.clone();
     let ends = galley.rect.left() + galley.rect.right();
     let text: Vec<char> = galley.job.text.chars().collect();
+    let sections = sections(&galley.job);
     // Lost when egui does something unexpected; the rest then stays as it is.
     let mut at = Some(0);
     let mut paragraph = None;
     for row in &mut out.rows {
+        let mut code = false;
         if let Some(start) = at {
+            let of = sections.get(start..).unwrap_or_default();
+            code = of.first().is_some_and(|s| galley.job.sections[*s].format.font_id.family == FontFamily::Monospace);
             let right = *paragraph.get_or_insert_with(|| {
                 let line: String = text[start..].iter().take_while(|c| **c != '\n').collect();
                 bidi::starts_right(&line).unwrap_or(mirrored)
             });
-            at = match_letters(&text[start..], &row.glyphs).map(|runs| {
+            at = match_letters(&text[start..], &row.glyphs, of).map(|runs| {
                 let end = start + runs.last().map_or(0, |r| r.letters.end);
                 let line: String = text[start..end].iter().collect();
-                order(row, &line, &runs, right, mirrored, galley.pixels_per_point);
+                let moved = order(row, &line, &runs, right, mirrored, galley.pixels_per_point);
+                if moved && !of.is_empty() {
+                    decorate(Arc::make_mut(&mut row.row), &runs, |letter| &galley.job.sections[of[letter]].format, galley.pixels_per_point);
+                }
                 end
             });
             if row.ends_with_newline {
@@ -316,11 +377,66 @@ fn arrange(galley: &Galley, mirrored: bool) -> Galley {
                 paragraph = None;
             }
         }
-        if mirrored {
+        // Lines of code stay even on the left.
+        if mirrored && !code {
             row.pos.x = ends - row.pos.x - row.size.x;
         }
     }
+    out.num_vertices = out.rows.iter().map(|r| r.visuals.mesh.vertices.len()).sum();
+    out.num_indices = out.rows.iter().map(|r| r.visuals.mesh.indices.len()).sum();
     out
+}
+
+/// Draw what is behind, under and through the text again, now that the words are somewhere else.
+fn decorate<'a>(row: &mut Row, runs: &[Run], format: impl Fn(usize) -> &'a TextFormat, ppp: f32) {
+    let mut glyphs: Vec<(&Glyph, &TextFormat)> = Vec::new();
+    for r in runs {
+        for (i, g) in row.glyphs[r.glyphs.clone()].iter().enumerate().filter(|(_, g)| g.advance_width > 0.0) {
+            glyphs.push((g, format(r.letters.start + if r.back { 0 } else { i })));
+        }
+    }
+    let plain = |f: &TextFormat| f.background == Color32::TRANSPARENT && f.underline.is_empty() && f.strikethrough.is_empty();
+    if glyphs.iter().all(|(_, f)| plain(f)) {
+        return;
+    }
+    glyphs.sort_by(|(a, _), (b, _)| a.pos.x.total_cmp(&b.pos.x));
+    let round = |x: f32| (x * ppp).round() / ppp;
+    // Under neighbours it is one piece. Words are placed on whole pixels, so there may be a gap.
+    let draw = |mesh: &mut Mesh, parts: Vec<Option<(Rect, Color32)>>| {
+        let mut last: Option<(Rect, Color32)> = None;
+        for (rect, color) in parts.into_iter().flatten() {
+            match &mut last {
+                Some((r, c)) if *c == color && r.y_range() == rect.y_range() && rect.left() - r.right() < 1.6 / ppp => r.max.x = rect.right(),
+                _ => {
+                    last.into_iter().for_each(|(r, c)| mesh.add_colored_rect(r, c));
+                    last = Some((rect, color));
+                }
+            }
+        }
+        last.into_iter().for_each(|(r, c)| mesh.add_colored_rect(r, c));
+    };
+    let line = |g: &Glyph, s: Stroke, y: f32| {
+        let top = round(y - s.width / 2.0);
+        (!s.is_empty()).then(|| (Rect::from_min_max(Pos2::new(round(g.pos.x), top), Pos2::new(round(g.max_x()), top + s.width)), s.color))
+    };
+
+    let old = &row.visuals;
+    let letters = old.glyph_vertex_range.clone();
+    let mut mesh = Mesh::default();
+    let behind = |f: &TextFormat, g: &Glyph| (f.background != Color32::TRANSPARENT).then(|| (g.font_rect().expand(f.expand_bg), f.background));
+    draw(&mut mesh, glyphs.iter().map(|(g, f)| behind(f, g)).collect());
+    let (first, first_index) = (mesh.vertices.len(), mesh.indices.len());
+    mesh.vertices.extend_from_slice(&old.mesh.vertices[letters.clone()]);
+    // Two triangles for every letter that can be seen.
+    let indices = &old.mesh.indices[old.glyph_index_start..old.glyph_index_start + letters.len() / 4 * 6];
+    mesh.indices.extend(indices.iter().map(|i| i - letters.start as u32 + first as u32));
+    draw(&mut mesh, glyphs.iter().map(|(g, f)| line(g, f.underline, g.font_rect().bottom())).collect());
+    draw(&mut mesh, glyphs.iter().map(|(g, f)| line(g, f.strikethrough, g.font_rect().center().y)).collect());
+    row.visuals.mesh_bounds = mesh.calc_bounds();
+    row.visuals.mesh = mesh;
+    row.visuals.glyph_index_start = first_index;
+    row.visuals.glyph_vertex_range = first..first + letters.len();
+    row.glyphs.iter_mut().for_each(|g| g.first_vertex = g.first_vertex - letters.start as u32 + first as u32);
 }
 
 /// Letters that egui shaped together, and the glyphs it made of them.
@@ -333,8 +449,8 @@ struct Run {
 
 /// Which glyphs of a row are for which letters. Left to right there is one for each. Of a word from right
 /// to left, egui has the shapes from left to right, so the last letter comes first, and then an empty
-/// glyph for every letter but the first.
-fn match_letters(text: &[char], glyphs: &[Glyph]) -> Option<Vec<Run>> {
+/// glyph for every letter but the first. It shapes every section by itself (see [`sections`]).
+fn match_letters(text: &[char], glyphs: &[Glyph], sections: &[usize]) -> Option<Vec<Run>> {
     let empty = |g: &Glyph| g.advance_width == 0.0 && g.uv_rect.is_nothing();
     let backwards = |letters: &[char], glyphs: &[Glyph]| {
         let n = letters.len();
@@ -351,7 +467,7 @@ fn match_letters(text: &[char], glyphs: &[Glyph]) -> Option<Vec<Run>> {
     let (mut c, mut g) = (0, 0);
     while g < glyphs.len() {
         let kind = |c: char| (bidi::joins_word(c), bidi::is_digit(c));
-        let same = |i: &usize| kind(text[*i]) == kind(text[c]);
+        let same = |i: &usize| kind(text[*i]) == kind(text[c]) && sections.get(*i) == sections.get(c);
         // After an emoji, a joiner belongs to that.
         if c < text.len() && kind(text[c]) != (false, false) && !matches!(text[c], '\u{200C}' | '\u{200D}') {
             let end = (c..text.len()).take_while(same).count() + c;
@@ -394,10 +510,11 @@ fn glyphs_of(letters: Range<usize>, runs: &[Run]) -> Vec<Range<usize>> {
     out
 }
 
-fn order(row: &mut PlacedRow, line: &str, runs: &[Run], right: bool, mirrored: bool, ppp: f32) {
+/// Returns whether there was anything to do.
+fn order(row: &mut PlacedRow, line: &str, runs: &[Run], right: bool, mirrored: bool, ppp: f32) -> bool {
     let icon = line.chars().next().filter(|c| is_icon(*c));
     if !bidi::has_rtl(line) && !line.chars().any(bidi::is_digit) && !(mirrored && icon.is_some()) {
-        return;
+        return false;
     }
     let row = Arc::make_mut(&mut row.row);
     // From where to where some glyphs are.
@@ -445,12 +562,13 @@ fn order(row: &mut PlacedRow, line: &str, runs: &[Run], right: bool, mirrored: b
         row.glyphs[glyphs].iter_mut().for_each(|g| g.pos.x += by);
     }
     row.visuals.mesh_bounds = row.visuals.mesh.calc_bounds();
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{epaint::text::LayoutJob, FontId, Rangef};
+    use egui::{FontId, Rangef};
 
     /// What is where on a line, from left to right: every word, or letter that is no part of one.
     fn drawn(text: &str, mirrored: bool) -> Vec<String> {
@@ -464,7 +582,7 @@ mod tests {
             // By where the ink is.
             let row = &a.rows[0];
             let letters: Vec<char> = text.chars().collect();
-            let runs = match_letters(&letters, &g.rows[0].glyphs).expect("egui's letters");
+            let runs = match_letters(&letters, &g.rows[0].glyphs, &[]).expect("egui's letters");
             assert_eq!(runs.last().map(|r| (r.letters.end, r.glyphs.end)), Some((letters.len(), row.glyphs.len())));
             let mut at = 0;
             let mut parts: Vec<(f32, String)> = Vec::new();
@@ -555,7 +673,7 @@ mod tests {
                 let text = bidi::apart(text);
                 let g = ui.painter().layout_job(LayoutJob::simple_singleline(text.to_string(), FontId::proportional(14.0), Color32::WHITE));
                 let letters: Vec<char> = text.chars().collect();
-                let runs = match_letters(&letters, &g.rows[0].glyphs);
+                let runs = match_letters(&letters, &g.rows[0].glyphs, &[]);
                 assert_eq!(runs.and_then(|r| r.last().map(|r| r.letters.end)), Some(letters.len()), "{text}");
             }
         });
@@ -572,7 +690,7 @@ mod tests {
             let letters: Vec<char> = text.chars().collect();
             let mut at = 0;
             for row in &g.rows {
-                at += match_letters(&letters[at..], &row.glyphs).expect("egui's letters").last().map_or(0, |r| r.letters.end);
+                at += match_letters(&letters[at..], &row.glyphs, &[]).expect("egui's letters").last().map_or(0, |r| r.letters.end);
             }
             assert_eq!(at, letters.len());
         });
@@ -586,6 +704,119 @@ mod tests {
             let a = arrange(&g, true);
             for (before, now) in g.rows.iter().zip(&a.rows) {
                 assert!((now.pos.x + now.size.x - (g.rect.right() - before.pos.x + g.rect.left())).abs() < 0.01);
+            }
+        });
+    }
+
+    /// A text of several sections, each in a color of its own, and with what is drawn behind, under and
+    /// through it in others.
+    fn sections_job(parts: &[(&str, bool)], width: f32) -> LayoutJob {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = width;
+        for (i, (text, marked)) in parts.iter().enumerate() {
+            let shade = |n: u8| Color32::from_rgb(10 + i as u8, n, 200);
+            let mut f = TextFormat { color: shade(0), font_id: if *marked { crate::theme::semibold(14.0) } else { FontId::proportional(14.0) }, ..Default::default() };
+            if *marked {
+                (f.background, f.underline, f.strikethrough) = (shade(1), Stroke::new(1.0, shade(2)), Stroke::new(1.0, shade(3)));
+            }
+            job.append(&bidi::apart(text), 0.0, f);
+        }
+        job
+    }
+
+    /// Where something of a color is.
+    fn ink(row: &PlacedRow, color: Color32) -> Vec<Rangef> {
+        let quads = row.visuals.mesh.vertices.chunks(4).filter(|q| q[0].color == color);
+        quads.map(|q| Rangef::new(q.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min), q.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max))).collect()
+    }
+
+    /// Sections from left to right, as they are drawn.
+    fn drawn_sections(row: &PlacedRow, count: usize) -> Vec<usize> {
+        let color = |i: usize| Color32::from_rgb(10 + i as u8, 0, 200);
+        let mut all: Vec<(f32, usize)> = (0..count).flat_map(|i| ink(row, color(i)).into_iter().map(move |r| (r.min, i))).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Vec<usize> = all.into_iter().map(|(_, i)| i).collect();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn formatted_words_are_in_reading_order() {
+        with_fonts(|ui| {
+            for (parts, want) in [
+                (vec![("سلام ", false), ("علی رضا", true), (" خوبی", false)], vec![2, 1, 0]),
+                (vec![("با ", false), ("new server", true), (" وصل شو", false)], vec![2, 1, 0]),
+                (vec![("say ", false), ("سلام علی", true), (" to ", false), ("him", true)], vec![0, 1, 2, 3]),
+                // The mark ends inside a word, and next to a number.
+                (vec![("کتاب", true), ("ها را بیار", false)], vec![1, 0]),
+                (vec![("قسمت", false), ("۱۲", true), (" بود", false)], vec![2, 1, 0]),
+                (vec![("هه", true), ("هه", false)], vec![1, 0]),
+                (vec![("مُحَمَّد", true), ("! ", false), ("(لا)", true)], vec![2, 1, 0]),
+            ] {
+                let g = ui.painter().layout_job(sections_job(&parts, f32::INFINITY));
+                for mirrored in [false, true] {
+                    let a = arrange(&g, mirrored);
+                    let row = &a.rows[0];
+                    assert_eq!(drawn_sections(row, parts.len()), want, "{parts:?}");
+                    assert_eq!((a.num_vertices, a.num_indices), (row.visuals.mesh.vertices.len(), row.visuals.mesh.indices.len()));
+                    assert!(row.visuals.mesh.is_valid());
+                    for i in (0..parts.len()).filter(|i| parts[*i].1) {
+                        let color = |n| Color32::from_rgb(10 + i as u8, n, 200);
+                        let all = ink(row, color(0)).into_iter().reduce(|a, b| Rangef::new(a.min.min(b.min), a.max.max(b.max))).unwrap();
+                        for n in 1..=3 {
+                            // In one piece, and as wide as the words.
+                            let [line] = ink(row, color(n))[..] else { panic!("{n}: {:?} in {parts:?}", ink(row, color(n))) };
+                            assert!((line.min - all.min).abs() < 4.0 && (line.max - all.max).abs() < 4.0, "{n}: {line:?} for {all:?} in {parts:?}");
+                        }
+                        // The pointer finds it there.
+                        let at = egui::vec2(row.pos.x + all.center(), row.rect().center().y);
+                        assert_eq!(section_at(&a, true, at), Some(i), "{parts:?}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn knows_where_rows_start() {
+        with_fonts(|ui| {
+            let g = ui.painter().layout_job(sections_job(&[("مُحَمَّد لا\nبعد:\n", false), ("let x = 1;\nx + 1", true), ("\n\nتمام", false)], 500.0));
+            assert_eq!(row_sections(&g), [0, 0, 1, 1, 2, 2]);
+        });
+    }
+
+    #[test]
+    fn formats_change_no_order_on_any_line() {
+        with_fonts(|ui| {
+            let words = ["سلام", "بچه\u{200C}ها", "امشب", "ساعت", "۲۱", "بازی", "می\u{200C}کنیم", "new", "server", "جدید", "را", "امتحان", "کنید."];
+            for marked in 0..words.len() {
+                let after = words[marked + 1..].iter().map(|w| format!(" {w}")).collect::<String>();
+                let before = words[..marked].iter().map(|w| format!("{w} ")).collect::<String>();
+                let parts = [(before.as_str(), false), (words[marked], true), (after.as_str(), false)];
+                let g = ui.painter().layout_job(sections_job(&parts, 110.0));
+                assert!(g.rows.len() > 2);
+                let a = arrange(&g, true);
+                // The same as one text, line by line.
+                let letters: Vec<char> = g.job.text.chars().collect();
+                let of = sections(&g.job);
+                let mut start = 0;
+                let mut seen = 0;
+                for (old, new) in g.rows.iter().zip(&a.rows) {
+                    let runs = match_letters(&letters[start..], &old.glyphs, &of[start..]).expect("egui's letters");
+                    let count = runs.last().unwrap().letters.end;
+                    let line: String = letters[start..start + count].iter().collect();
+                    let mut x = f32::MIN;
+                    for (part, _) in bidi::order(&line, true) {
+                        for glyphs in glyphs_of(part, &runs) {
+                            let shown: Vec<f32> = new.glyphs[glyphs].iter().filter(|g| g.advance_width > 0.0).map(|g| g.pos.x).collect();
+                            assert!(shown.iter().all(|s| *s >= x - 1.0), "{line}");
+                            x = shown.into_iter().fold(x, f32::max);
+                        }
+                    }
+                    seen += ink(new, Color32::from_rgb(11, 2, 200)).len();
+                    start += count;
+                }
+                assert_eq!((start, seen), (letters.len(), 1));
             }
         });
     }

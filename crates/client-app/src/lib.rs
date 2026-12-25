@@ -6,6 +6,7 @@ mod desktop;
 mod devices;
 mod emoji;
 mod files;
+mod format;
 mod hotkeys;
 mod i18n;
 #[cfg(not(target_os = "android"))]
