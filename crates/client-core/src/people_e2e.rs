@@ -1,6 +1,5 @@
-//! Channel passwords, private messages and pokes on a real TeamSpeak server. It needs a channel named
-//! "Locked" with the password "سلام 1":
-//! `TS_TEST_ADDR=127.0.0.1:9987 DUSKHOPE_TS_IDENTITY=/tmp/id.json cargo test -p duskhope-client-core private_things -- --ignored`
+//! Channel passwords, private messages and pokes on a real TeamSpeak server, with its privilege key:
+//! `TS_TEST_ADDR=127.0.0.1:9987 TS_TEST_KEY=… DUSKHOPE_TS_IDENTITY=/tmp/id.json cargo test -p duskhope-client-core private_things -- --ignored`
 
 use super::*;
 
@@ -32,7 +31,9 @@ fn private_things() {
     // Ali has to know of Sara first.
     wait_for("sara", &ali, |e| matches!(e, Event::Snapshot { users, .. } if users.iter().any(|u| u.id == s)).then_some(()));
 
-    // The welcome may come before the channels are all listed.
+    ali.use_privilege_key(std::env::var("TS_TEST_KEY").expect("TS_TEST_KEY"));
+    wait_for("the key", &ali, |e| matches!(e, Event::PrivilegeKey(Ok(()))).then_some(()));
+    ali.manage(Manage::AddChannel(ChannelWish { name: "Locked".into(), password: Some("سلام 1".into()), ..Default::default() }));
     let locked = wait_for("channels", &sara, |e| match e {
         Event::Snapshot { channels, .. } => channels.into_iter().find(|c| c.name == "Locked"),
         _ => None,

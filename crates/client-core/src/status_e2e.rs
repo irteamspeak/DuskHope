@@ -57,7 +57,7 @@ fn status_on_teamspeak() {
     let error = |c: &Client| wait_for("error", c, |e| if let Event::ServerError(e) = e { Some(e) } else { None });
     ali.use_privilege_key(std::env::var("TS_TEST_KEY").expect("TS_TEST_KEY"));
     // "Server Admin" of a new server.
-    let admin =     status("the admin's group", &sara, a, |u| u.groups.contains(&6));
+    let admin = status("the admin's group", &sara, a, |u| u.groups.contains(&6));
 
     sara.manage(Manage::AskToSpeak(true));
     println!("asking where everyone may speak: {}", error(&sara));
