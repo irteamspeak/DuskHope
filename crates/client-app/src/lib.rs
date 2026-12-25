@@ -1,3 +1,4 @@
+mod archive;
 mod bidi;
 mod chat_ui;
 #[cfg(not(target_os = "android"))]
@@ -140,6 +141,7 @@ impl App {
                 music: music::Music::new(ctx.clone()),
                 settings,
                 unsaved: false,
+                forget_chats: false,
                 page: None,
                 devices: Default::default(),
             },
@@ -316,7 +318,8 @@ impl App {
         let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };
         self.panels.settings.apply_all(&client);
         let volumes = self.panels.settings.volumes.get(f.address.trim()).cloned().unwrap_or_default();
-        let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes);
+        let archive = client.welcome.server_uid.as_deref().map(|id| archive::Archive::open(id, self.panels.settings.save_chats));
+        let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes, archive);
         // The address may have been changed after the link was opened.
         if let Some(channel) = f.invite.filter(|i| i.leads_to(&f.address)).and_then(|i| i.channel).filter(|c| *c != session.my_channel()) {
             session.join(channel);
@@ -361,7 +364,16 @@ impl App {
         }
         self.check_invite();
         self.check_return();
+        if std::mem::take(&mut self.panels.forget_chats) {
+            if let Some(s) = &mut self.session {
+                s.forget_chats();
+            }
+            archive::delete_all();
+        }
         if let Some(s) = &mut self.session {
+            if let Some(a) = &mut s.archive {
+                a.saving = self.panels.settings.save_chats;
+            }
             s.directions = self.panels.settings.directions;
             s.pump();
             let news = std::mem::take(&mut s.news);

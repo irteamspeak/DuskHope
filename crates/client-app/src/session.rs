@@ -9,6 +9,7 @@ use std::{
 use crossbeam_channel::Receiver;
 use crate::i18n::{problem, tr, trf};
 use crate::{
+    archive::{self, Archive, Place},
     files,
     invite::Invite,
     manage::{AccountForm, ChannelForm},
@@ -51,6 +52,7 @@ pub enum News {
 pub struct Talk {
     /// `None` once they left: the server may give their id to somebody else.
     pub user: Option<UserId>,
+    uid: Option<String>,
     pub name: String,
     pub lines: Vec<ChatLine>,
     pub unread: usize,
@@ -115,6 +117,8 @@ pub struct Session {
     pub channels: Vec<ChannelNode>,
     pub users: HashMap<UserId, UserInfo>,
     pub chat: HashMap<ChannelId, Vec<ChatLine>>,
+    /// Of a server that keeps no chats itself.
+    pub archive: Option<Archive>,
     pub files: Vec<FileInfo>,
     pub transfers: Vec<Moving>,
     pub rtt_ms: Option<f32>,
@@ -160,13 +164,13 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(client: Client, title: String, address: String, nickname: String, volumes: Volumes) -> Self {
+    pub fn new(client: Client, title: String, address: String, nickname: String, volumes: Volumes, archive: Option<Archive>) -> Self {
         let w = client.welcome.clone();
         client.cue(Cue::Entered);
         let mut users: HashMap<UserId, UserInfo> = w.users.into_iter().map(|u| (u.id, u)).collect();
         // DuskHope's welcome omits our own entry; TeamSpeak's snapshot already has the real one.
         users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, ..Default::default() });
-        let s = Self {
+        let mut s = Self {
             client,
             me: w.user,
             title,
@@ -174,6 +178,7 @@ impl Session {
             channels: w.channels,
             users,
             chat: HashMap::new(),
+            archive,
             files: w.files,
             transfers: Vec::new(),
             rtt_ms: None,
@@ -202,8 +207,29 @@ impl Session {
             next_line: 0,
             started: Instant::now(),
         };
+        let old: Vec<_> = s.archive.iter().flat_map(Archive::channels).map(|(id, l)| (id, l.iter().map(from_archive).collect::<Vec<_>>())).collect();
+        for (channel, lines) in old {
+            let lines = lines.into_iter().map(|l| s.numbered(l)).collect();
+            s.chat.insert(channel, lines);
+        }
         s.apply_volumes();
         s
+    }
+
+    fn save_line(&mut self, place: Option<Place>, from: &str, text: &str, ts_ms: u64) {
+        if let (Some(archive), Some(place)) = (&mut self.archive, place) {
+            archive.add(archive::Line { place, from: from.into(), text: text.into(), ts_ms });
+        }
+    }
+
+    /// The saved chats are to be deleted, and with them those on the screen.
+    pub fn forget_chats(&mut self) {
+        if let Some(archive) = &mut self.archive {
+            archive.forget();
+            self.chat.clear();
+            self.talks.iter_mut().for_each(|t| t.lines.clear());
+            self.reply = None;
+        }
     }
 
     fn apply_volumes(&self) {
@@ -247,11 +273,18 @@ impl Session {
 
     /// The talk with somebody, a new one if there is none yet.
     pub fn talk_with(&mut self, user: UserId, name: &str) -> usize {
-        if let Some(i) = self.talks.iter().position(|t| t.user == Some(user)) {
-            self.talks[i].name = name.to_string();
+        let uid = self.users.get(&user).and_then(|u| u.uid.clone());
+        let back = |t: &Talk| t.user.is_none() && t.uid.is_some() && t.uid == uid;
+        if let Some(i) = self.talks.iter().position(|t| t.user == Some(user) || back(t)) {
+            (self.talks[i].user, self.talks[i].name) = (Some(user), name.to_string());
             return i;
         }
-        self.talks.push(Talk { user: Some(user), name: name.to_string(), lines: Vec::new(), unread: 0, input: String::new() });
+        let old: Vec<ChatLine> = match (&self.archive, &uid) {
+            (Some(archive), Some(uid)) => archive.of(&Place::Person(uid.clone())).map(from_archive).collect(),
+            _ => Vec::new(),
+        };
+        let lines = old.into_iter().map(|l| self.numbered(l)).collect();
+        self.talks.push(Talk { user: Some(user), uid, name: name.to_string(), lines, unread: 0, input: String::new() });
         self.talks.len() - 1
     }
 
@@ -433,6 +466,7 @@ impl Session {
                 }
                 let seen = self.seen.entry(channel).or_default();
                 *seen = ts_ms.max(*seen);
+                self.save_line(Some(Place::Channel(channel)), &name, &text, ts_ms);
                 self.push(channel, name, text, ts_ms, false);
             }
             Event::Private { with, name, from, text, ts_ms } => {
@@ -441,7 +475,9 @@ impl Session {
                 if theirs {
                     self.news.push(News::Message { from: name.clone(), text: message::split(&message::plain(&text)).1.to_string() });
                 }
-                self.add_to_talk(i, if theirs { name } else { self.name(self.me) }, text, ts_ms, false, theirs);
+                let from = if theirs { name } else { self.name(self.me) };
+                self.save_line(self.talks[i].uid.clone().map(Place::Person), &from, &text, ts_ms);
+                self.add_to_talk(i, from, text, ts_ms, false, theirs);
             }
             Event::Poked { from, name, text } => {
                 let i = self.talk_with(from, &name);
@@ -569,6 +605,10 @@ fn unknown(have: &[ChatLine], history: Vec<OldLine>, seen: u64) -> Vec<ChatLine>
         None => ChatLine::new(l.from, &l.text, l.ts_ms, false),
     })
     .collect()
+}
+
+fn from_archive(l: &archive::Line) -> ChatLine {
+    ChatLine::new(l.from.clone(), &l.text, l.ts_ms, false)
 }
 
 fn add_line(lines: &mut Vec<ChatLine>, line: ChatLine) {

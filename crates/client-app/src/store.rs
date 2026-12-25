@@ -87,6 +87,8 @@ pub struct Settings {
     pub language: Option<Lang>,
     pub notify_messages: bool,
     pub notify_joins: bool,
+    /// Those on TeamSpeak servers, on this device.
+    pub save_chats: bool,
     /// Closing the window leaves the app in the system tray.
     pub tray: bool,
     /// When the app opens, go back to the server that we were on when it was closed.
@@ -114,6 +116,7 @@ impl Default for Settings {
             language: None,
             notify_messages: true,
             notify_joins: true,
+            save_chats: true,
             tray: false,
             reconnect: false,
             last: None,

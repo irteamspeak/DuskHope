@@ -364,7 +364,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect() })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)) })
         .collect();
     (channels, users)
 }
@@ -596,7 +596,7 @@ async fn run(
         Ok(st) => {
             let (channels, users) = snapshot(st);
             note_me(st, &powers, &shared);
-            Welcome { user: st.own_client.0 as u32, channels, users, files: Vec::new() }
+            Welcome { user: st.own_client.0 as u32, channels, users, files: Vec::new(), server_uid: Some(crate::tls::hex(&st.server.public_key.get_uid_no_base64())) }
         }
         Err(e) => {
             let _ = ready.send(Err(format!("{e}")));

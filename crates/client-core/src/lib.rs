@@ -65,6 +65,8 @@ pub struct UserInfo {
     pub role: Role,
     /// Ids of their server groups on TeamSpeak.
     pub groups: Vec<u64>,
+    /// Their TeamSpeak identity: the same whenever they come, whatever their name.
+    pub uid: Option<String>,
 }
 
 impl From<duskhope_protocol::UserInfo> for UserInfo {
@@ -155,6 +157,8 @@ pub struct Welcome {
     pub channels: Vec<ChannelNode>,
     pub users: Vec<UserInfo>,
     pub files: Vec<FileInfo>,
+    /// The TeamSpeak server's identity, whatever its address.
+    pub server_uid: Option<String>,
 }
 
 #[derive(Debug, Clone)]

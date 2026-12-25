@@ -206,6 +206,8 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 }
             });
             toggle(ui, &mut settings.reconnect, tr("Reconnect to the last server"), tr("When the app opens, unless you had left that server yourself."));
+            toggle(ui, &mut settings.save_chats, tr("Save chats on this device"), tr("On TeamSpeak servers, up to 1,000 messages of every channel and person. DuskHope servers keep their own."));
+            card(ui, |ui| panels.forget_chats |= delete_chats(ui));
             #[cfg(not(target_os = "android"))]
             {
                 toggle(ui, &mut settings.autostart, tr("Start with the computer"), tr("In the background."));
@@ -239,6 +241,39 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
             });
         }
     }
+}
+
+/// Asks once more. True when it is to be done.
+fn delete_chats(ui: &mut Ui) -> bool {
+    #[derive(Clone, Copy, Default, PartialEq)]
+    enum Step {
+        #[default]
+        Offer,
+        Ask,
+        Done,
+    }
+    let id = ui.scope_id().with("delete chats");
+    let step: Step = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut next = step;
+    let button = |ui: &mut Ui, text, color| ui.add(egui::Button::new(theme::with_icon(icon::TRASH, text, 14.0, color)).fill(CARD)).clicked();
+    ui.horizontal_wrapped(|ui| match step {
+        Step::Offer if button(ui, tr("Delete saved chats"), TEXT) => next = Step::Ask,
+        Step::Ask => {
+            if button(ui, tr("Delete them all, of every server"), DANGER) {
+                next = Step::Done;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                next = Step::Offer;
+            }
+        }
+        Step::Done => hint(ui, tr("The saved chats are deleted.")),
+        Step::Offer => {}
+    });
+    if next != step {
+        ui.data_mut(|d| d.insert_temp(id, next));
+        ui.ctx().request_repaint();
+    }
+    next != step && next == Step::Done
 }
 
 fn heading(ui: &mut Ui, text: &str) {

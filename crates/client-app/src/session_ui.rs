@@ -52,6 +52,8 @@ pub struct Panels {
     pub settings: Settings,
     /// Settings were changed, but not saved yet.
     pub unsaved: bool,
+    /// The user wants the saved chats deleted.
+    pub forget_chats: bool,
     /// The settings are open, at this section.
     pub page: Option<Section>,
     pub devices: Devices,

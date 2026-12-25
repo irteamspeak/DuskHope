@@ -148,6 +148,7 @@ impl Door {
                     channels: channels.into_iter().map(plain).collect(),
                     users: users.into_iter().map(Into::into).collect(),
                     files,
+                    server_uid: None,
                 };
                 let voice = Voice::new(user, &voice_key, server)?;
                 Ok(Entered { welcome, place: Place { server, file_token }, resumed, voice, rd, wr })
@@ -253,7 +254,7 @@ impl Line {
             self.level.store(0, Ordering::Relaxed);
             (rd, wr) = (entered.rd, entered.wr);
 
-            let Welcome { user, channels, mut users, files } = entered.welcome;
+            let Welcome { user, channels, mut users, files, .. } = entered.welcome;
             me.id = user;
             if entered.resumed {
                 me.known = Some(me.channel);
