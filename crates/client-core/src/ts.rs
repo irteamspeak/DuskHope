@@ -27,6 +27,7 @@ use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, OutAudio,
 
 use crate::{
     mixer::Mixer,
+    status::Status,
     ts_files::{self, Files},
     ts_link, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
 };
@@ -50,6 +51,9 @@ pub enum TsCmd {
     UseKey(String),
     Manage(Manage),
     Files(ts_files::Ask),
+    /// Anything, for tests.
+    #[cfg(test)]
+    Raw(&'static str, Vec<(&'static str, String)>),
 }
 
 pub fn identity_path() -> PathBuf {
@@ -177,6 +181,7 @@ fn reason(e: TsError) -> String {
     match e {
         TsError::PermissionsClientInsufficient | TsError::Permissions => "you are not allowed to do that".into(),
         TsError::ChannelNameInuse => "there is already a channel with this name".into(),
+        TsError::ClientIsFlooding => "you are sending too fast".into(),
         TsError::ClientInvalidId => "they are not connected".into(),
         e => e.to_string(),
     }
@@ -250,6 +255,8 @@ impl Powers {
             // It does not tell this. Whoever looks after channels or people mostly can.
             people: ban || edit_channels || drop_channels || !groups.is_empty(),
             ban,
+            ask_to_speak: self.may("b_client_request_talker"),
+            let_speak: self.may("b_client_set_flag_talker"),
             roles: false,
             groups: groups.into_iter().map(|g| Group { id: g.id.0, name: g.name.clone() }).collect(),
         }
@@ -317,6 +324,18 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             };
             ("could not change their role", cmd)
         }
+        Manage::AskToSpeak(ask) => {
+            let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientupdate");
+            cmd.write_arg("client_talk_request", &u8::from(ask));
+            cmd.write_arg("client_talk_request_msg", &"");
+            (if ask { "could not ask to speak" } else { "could not take it back" }, cmd)
+        }
+        Manage::LetSpeak { user, speak } => {
+            let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientedit");
+            cmd.write_arg("clid", &user);
+            cmd.write_arg("client_is_talker", &u8::from(speak));
+            ("could not change who may speak", cmd)
+        }
         Manage::Unban(_) | Manage::SetRole { .. } | Manage::DropAccount(_) | Manage::People => return None,
     })
 }
@@ -372,14 +391,14 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)) })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)), status: Status::of(st, c) })
         .collect();
     (channels, users)
 }
 
 /// Without a microphone they are as good as muted.
 fn muted(c: &tsclientlib::data::Client) -> Muted {
-    Muted { microphone: c.input_muted || !c.input_hardware_enabled, speakers: c.output_muted }
+    Muted { microphone: c.input_muted || !c.input_hardware_enabled, speakers: c.output_muted || !c.output_hardware_enabled }
 }
 
 /// Telling the server whether we are muted. It refuses changes that come too fast, so this goes on until it
@@ -777,6 +796,12 @@ async fn run(
                     },
                     None => emit(Event::ServerError("they are not connected".into())),
                 }
+            }
+            #[cfg(test)]
+            Next::Cmd(Some(TsCmd::Raw(name, args))) => {
+                let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, name);
+                args.iter().for_each(|(k, v)| cmd.write_arg(k, v));
+                pending.insert(cmd.send_with_result(&mut con).unwrap(), (Instant::now(), Pending::Manage(name)));
             }
             Next::Item(None) => {
                 emit(Event::Disconnected("connection closed".into()));

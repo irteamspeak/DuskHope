@@ -26,6 +26,7 @@ mod pictures;
 mod session;
 mod session_ui;
 mod settings;
+mod signs;
 mod site;
 mod site_sounds;
 mod sounds;

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, Muted, ServerKind, TlsTrust, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, Muted, Rights, ServerKind, TlsTrust, UserId, UserInfo};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 
@@ -19,6 +19,7 @@ use crate::{
     devices::Devices,
     settings::{self, Section},
     session::{channel_look, Align, ChannelLook, Question, Session, SAVED},
+    signs,
     sounds::{Ask, Sounds},
     store::Settings,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
@@ -145,7 +146,13 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         leave = server_header(ui, s);
         let foot = Frame::new().inner_margin(Margin::same(8));
-        egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| to_settings = voice_card(ui, s));
+        egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
+            if signs::silent(s) {
+                signs::cant_speak(ui, s);
+                ui.add_space(6.0);
+            }
+            to_settings = voice_card(ui, s);
+        });
         if narrow {
             let foot = Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 });
             egui::Panel::bottom("to-chat").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
@@ -188,6 +195,11 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         None => channel_header(ui, s, my_ch, panels, narrow),
     }
     chat_ui::composer(ui, s);
+    // The voice controls are out of sight.
+    if narrow && signs::silent(s) {
+        let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
+        egui::Panel::bottom("cant-speak").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| signs::cant_speak(ui, s));
+    }
     if !s.transfers.is_empty() {
         let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
         egui::Panel::bottom("transfers").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| transfers(ui, s));
@@ -266,7 +278,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
     let rights = s.client.rights();
     let my_role = s.my_role();
     let speaking = s.client.speaking();
-    let transmitting = s.client.transmitting();
+    let transmitting = s.client.transmitting() && !signs::silent(s);
     let my_ch = s.my_channel();
     let mut members: HashMap<ChannelId, Vec<&UserInfo>> = HashMap::new();
     for u in s.users.values() {
@@ -395,11 +407,16 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 let loud = s.volume(&u.name);
                 // Our own at once, and also where the server does not pass it on.
                 let muted = if u.id == s.me { Muted { microphone: s.client.muted(), speakers: s.client.deafened() } } else { u.muted };
-                if u.id != s.me {
-                    let hit = r.shrink2(egui::vec2(8.0, 1.0));
+                let off = signs::words(u, muted);
+                let hit = r.shrink2(egui::vec2(8.0, 1.0));
+                if u.id == s.me {
+                    if !off.is_empty() {
+                        let resp = ui.interact(hit, ui.scope_id().with(("user", u.id)), Sense::hover());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} · {off}", u.name)));
+                        resp.on_hover_text(off);
+                    }
+                } else {
                     let resp = ui.interact(hit, ui.scope_id().with(("user", u.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let off: Vec<&str> = [(muted.microphone, tr("Muted")), (muted.speakers, tr("Deafened"))].into_iter().filter(|o| o.0).map(|o| o.1).collect();
-                    let off = off.join(" · ");
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if off.is_empty() { u.name.clone() } else { format!("{} · {off}", u.name) }));
                     if resp.hovered() {
                         ui.painter().rect_filled(hit, CornerRadius::same(8), CARD);
@@ -407,7 +424,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     let resp = if off.is_empty() { resp } else { resp.on_hover_text(off) };
                     let menu = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(230.0);
                     menu.frame(theme::menu_frame()).show(|ui| {
-                        let person = person_menu(ui, u, loud, s.client.supports_private());
+                        let person = person_menu(ui, u, loud, s.client.supports_private(), &rights);
                         let powers = manage::Powers::over(s.client.kind, &rights, my_role, u);
                         if manage::person(ui, u, &powers, &rights, &mut manage, &mut ask) {
                             ui.close();
@@ -422,27 +439,13 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                         }
                     });
                 }
+                let x = r.left() + 40.0 + indent;
                 let mut right = r.right() - 18.0;
-                if loud != 1.0 {
-                    let symbol = if loud == 0.0 { icon::SPEAKER_SLASH } else if loud < 1.0 { icon::SPEAKER_LOW } else { icon::SPEAKER_HIGH };
-                    ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(13.0), if loud == 0.0 { DANGER } else { MUTED });
-                    right -= 19.0;
-                }
-                for (off, symbol) in [(muted.speakers, icon::EAR_SLASH), (muted.microphone, icon::MICROPHONE_SLASH)] {
-                    if off {
-                        ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(14.0), DANGER);
-                        right -= 19.0;
-                    }
-                }
-                if u.away.is_some() {
-                    ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, icon::MOON, theme::icons(13.0), theme::AMBER);
-                    right -= 19.0;
-                }
+                right = signs::paint(ui, Pos2::new(right, r.center().y), right - x - 35.0, u, muted, loud);
                 if let Some(symbol) = manage::role_icon(u.role) {
                     ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(14.0), ACCENT);
                     right -= 20.0;
                 }
-                let x = r.left() + 40.0 + indent;
                 let avatar = Rect::from_center_size(Pos2::new(x + 11.0, r.center().y), egui::Vec2::splat(22.0));
                 theme::paint_avatar(ui, avatar, &u.name, talking);
                 let font = if u.id == s.me { theme::semibold(13.5) } else { theme::regular(13.5) };
@@ -501,7 +504,7 @@ enum Person {
     Poke,
 }
 
-fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool) -> Option<Person> {
+fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, rights: &Rights) -> Option<Person> {
     let mut out = None;
     ui.set_width(202.0);
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -514,6 +517,7 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool) -> Option<
             ui.add(egui::Label::new(RichText::new(why).size(12.5).color(SUBTLE)).wrap());
         });
     }
+    signs::details(ui, u, rights);
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(MUTED));
         let mut percent = volume * 100.0;
@@ -617,6 +621,7 @@ fn question(ctx: &egui::Context, s: &mut Session) {
 fn voice_card(ui: &mut Ui, s: &mut Session) -> bool {
     let mut settings = false;
     let mut away = None;
+    let silent = signs::silent(s);
     let mut away_text = std::mem::take(&mut s.away_text);
     let c = &s.client;
     let errors = c.audio_errors();
@@ -636,14 +641,14 @@ fn voice_card(ui: &mut Ui, s: &mut Session) -> bool {
         if down {
             c.set_ptt(true);
         }
-        let on = c.transmitting();
+        let on = c.transmitting() && !silent;
         ui.painter().rect_filled(r, CornerRadius::same(9), if on { GREEN.gamma_multiply(0.25) } else if resp.hovered() { CARD_HOVER } else { CARD });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, if cfg!(target_os = "android") { tr("Hold to talk") } else { tr("Hold to talk, or hold the ` key") }, theme::regular(12.5), if on { GREEN } else { SUBTLE });
         ui.add_space(6.0);
     }
     Frame::new().fill(BG).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let (muted, deaf, talking) = (c.muted(), c.deafened(), c.transmitting());
+            let (muted, deaf, talking) = (c.muted(), c.deafened(), c.transmitting() && !silent);
             let name = s.name(s.me);
             let w = ui.available_width() - 3.0 * 32.0;
             let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 36.0), if c.supports_away() { Sense::click() } else { Sense::hover() });

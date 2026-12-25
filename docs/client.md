@@ -33,6 +33,17 @@ A crossed out microphone next to a name shows who has muted theirs, and a crosse
 Sounds from the soundboard still go out while you are muted; on TeamSpeak you count as not muted while one
 plays and for a few seconds after, because its server drops all sound of those who are muted.
 
+On TeamSpeak servers there are more signs, all of them in words in the menu of the person:
+
+- a red dot: they are recording. The chat also says so when somebody in your channel starts, or when you
+  come in while they do.
+- a crossed out circle: they can't speak here, because the channel needs more talk power than they have. A
+  hand: they asked for it. A microphone: somebody let them speak.
+- a megaphone for priority speakers, a star for channel commanders.
+
+Where you can't speak yourself, a notice above your voice controls says so, with a button to ask. Those who
+may let others speak see the request in the chat, and do it from the menu of the person.
+
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
 
 You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves

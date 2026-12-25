@@ -18,7 +18,7 @@ pub fn possible() -> bool {
 /// Who is talking in our channel, by name.
 fn talking(s: &Session) -> Vec<String> {
     let mut ids: Vec<UserId> = s.client.speaking();
-    if s.client.transmitting() && !ids.contains(&s.me) {
+    if s.client.transmitting() && !crate::signs::silent(s) && !ids.contains(&s.me) {
         ids.push(s.me);
     }
     let mut names: Vec<String> = ids.into_iter().filter(|id| s.users.contains_key(id)).map(|id| s.name(id)).collect();

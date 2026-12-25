@@ -19,6 +19,9 @@ mod people_e2e;
 mod reconnect_e2e;
 #[cfg(test)]
 mod soundboard_e2e;
+#[cfg(test)]
+mod status_e2e;
+mod status;
 mod tls;
 mod transfer;
 mod ts;
@@ -74,6 +77,8 @@ pub struct UserInfo {
     pub groups: Vec<u64>,
     /// Their TeamSpeak identity: the same whenever they come, whatever their name.
     pub uid: Option<String>,
+    /// The other signs of TeamSpeak.
+    pub status: Status,
 }
 
 impl From<duskhope_protocol::UserInfo> for UserInfo {
@@ -83,6 +88,7 @@ impl From<duskhope_protocol::UserInfo> for UserInfo {
 }
 
 use mixer::Mixer;
+pub use status::Status;
 use transfer::Report;
 
 /// A channel in display order; `depth` is its nesting level (TeamSpeak has sub-channels).
@@ -115,6 +121,10 @@ pub struct Rights {
     /// Move and kick people.
     pub people: bool,
     pub ban: bool,
+    /// Ask to speak where not everyone may (TeamSpeak).
+    pub ask_to_speak: bool,
+    /// Let others speak there (TeamSpeak).
+    pub let_speak: bool,
     /// Change who has which role, and who may enter which channel (DuskHope).
     pub roles: bool,
     /// Those that we may give and take (TeamSpeak).
@@ -145,6 +155,10 @@ pub enum Manage {
     Ban { user: UserId, reason: String, minutes: Option<u32> },
     /// Put into a server group, or take out (TeamSpeak).
     Group { user: UserId, group: u64, member: bool },
+    /// Ask to speak in our channel, or take that back (TeamSpeak).
+    AskToSpeak(bool),
+    /// Let somebody speak in their channel, or no longer (TeamSpeak).
+    LetSpeak { user: UserId, speak: bool },
     // The rest is for DuskHope.
     Unban(u32),
     SetRole { account: String, role: Role },
@@ -688,7 +702,7 @@ impl Client {
             Net::Dusk(_) => {
                 let role = *self.shared.role.lock();
                 let (admin, staff) = (role == Role::Admin, role >= Role::Moderator);
-                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, roles: admin, groups: Vec::new() }
+                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, roles: admin, ..Default::default() }
             }
             Net::Ts(_) => self.shared.rights.lock().clone(),
         }
@@ -713,7 +727,7 @@ impl Client {
             Manage::SetRole { account, role } => ClientMsg::SetRole { account, role },
             Manage::DropAccount(account) => ClientMsg::DropAccount(account),
             Manage::People => ClientMsg::People,
-            Manage::Group { .. } => return,
+            Manage::Group { .. } | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
         });
     }
 

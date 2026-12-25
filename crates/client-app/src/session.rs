@@ -603,6 +603,7 @@ impl Session {
                 notes.push((u.channel, trf("{} disconnected", &[&u.name])));
             }
         }
+        notes.extend(crate::signs::notes(&self.users, &new, self.me, self.client.rights().let_speak));
         for t in &mut self.talks {
             // Some, like the server's bots, never show up in the list.
             if t.user.is_some_and(|id| self.users.contains_key(&id) && !new.contains_key(&id)) {

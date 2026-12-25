@@ -56,6 +56,14 @@ impl Powers {
 /// The part of a person's menu for those who manage. Returns true when the menu is done.
 pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: &mut Vec<Manage>, ask: &mut Option<Question>) -> bool {
     let mut done = false;
+    if rights.let_speak && (u.status.silent || u.status.granted) {
+        let speak = u.status.silent;
+        let (symbol, text) = if speak { (icon::MICROPHONE, tr("Let them speak")) } else { (icon::MICROPHONE_SLASH, tr("Stop letting them speak")) };
+        if ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, TEXT))).clicked() {
+            out.push(Manage::LetSpeak { user: u.id, speak });
+            done = true;
+        }
+    }
     let mut button = |ui: &mut Ui, symbol, text, color, what| {
         if ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, color))).clicked() {
             *ask = Some(what);
