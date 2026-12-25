@@ -801,7 +801,6 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
         let r = ui.max_rect();
         theme::hline(ui, r.x_range().expand(16.0), r.bottom() - 0.5);
         ui.horizontal_centered(|ui| {
-            let name = s.channels.iter().find(|c| c.id == my_ch).map_or("", |c| c.name.as_str());
             let people = s.users.values().filter(|u| u.channel == my_ch).count();
             if !narrow {
                 ui.label(RichText::new(icon::SPEAKER_SIMPLE_HIGH).font(theme::icons(19.0)).color(MUTED));
@@ -809,9 +808,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 panels.chat = false;
             }
             let dock = &mut panels.dock;
-            let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - if narrow { 220.0 } else { 300.0 } - if s.files.iter().any(|f| f.channel == my_ch) { 40.0 } else { 0.0 });
-            ui.label(title);
-            ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text(tr("People in this channel"));
+            // The buttons come first; the name gets what they leave.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut toggle = |ui: &mut Ui, i: &str, tip: &str, d: Dock| {
                     let on = *dock == Some(d);
@@ -831,28 +828,34 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 let files: Vec<&FileInfo> = s.files.iter().filter(|f| f.channel == my_ch).collect();
                 // TeamSpeak doesn't tell of new ones, so there it is also for looking.
                 let look = s.client.kind == ServerKind::TeamSpeak;
-                if files.is_empty() && !look {
-                    return;
-                }
-                let count = if files.is_empty() { String::new() } else { files.len().to_string() };
-                let b = ui.button(theme::with_icon(icon::FILE, &count, 13.0, TEXT)).on_hover_text(tr("Files shared here"));
-                if look && b.clicked() {
-                    s.client.look_for_files();
-                }
-                egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(320.0).show(|ui| {
-                    if files.is_empty() {
-                        let text = s.no_files.as_deref().map_or_else(|| tr("No files yet").to_string(), problem);
-                        ui.label(RichText::new(text).color(MUTED));
+                if look || !files.is_empty() {
+                    let count = if files.is_empty() { String::new() } else { files.len().to_string() };
+                    let b = ui.button(theme::with_icon(icon::FILE, &count, 13.0, TEXT)).on_hover_text(tr("Files shared here"));
+                    if look && b.clicked() {
+                        s.client.look_for_files();
                     }
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        for f in files.iter().rev() {
-                            let from = if look { String::new() } else { s.name(f.from) };
-                            if file_row(ui, f, &from, 308.0, Color32::TRANSPARENT).clicked() {
-                                download = Some((*f).clone());
-                                ui.close();
-                            }
+                    egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(320.0).show(|ui| {
+                        if files.is_empty() {
+                            let text = s.no_files.as_deref().map_or_else(|| tr("No files yet").to_string(), problem);
+                            ui.label(RichText::new(text).color(MUTED));
                         }
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            for f in files.iter().rev() {
+                                let from = if look { String::new() } else { s.name(f.from) };
+                                if file_row(ui, f, &from, 308.0, Color32::TRANSPARENT).clicked() {
+                                    download = Some((*f).clone());
+                                    ui.close();
+                                }
+                            }
+                        });
                     });
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let name = s.channels.iter().find(|c| c.id == my_ch).map_or("", |c| c.name.as_str());
+                    let title = theme::line(ui, name, theme::semibold(16.0), TEXT, (ui.available_width() - 48.0).max(0.0));
+                    ui.label(title);
+                    ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text(tr("People in this channel"));
                 });
             });
         });
