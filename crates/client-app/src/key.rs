@@ -15,8 +15,8 @@ pub struct KeyForm {
     answer: Option<Result<(), String>>,
     /// Put the cursor in the box, so that pasting works at once.
     focus: bool,
-    /// Looked up when the popup opens.
-    identity: Option<String>,
+    /// The identity that gets the group is not on disk. Looked up when the popup opens.
+    unsaved: bool,
 }
 
 impl KeyForm {
@@ -36,7 +36,7 @@ pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) {
     let field = egui::Id::unique("privilege-key");
     if b.clicked() {
         form.answer = None;
-        form.identity = duskhope_client_core::saved_identity().map(|p| p.display().to_string());
+        form.unsaved = duskhope_client_core::saved_identity().is_none();
         form.focus = true;
     }
     let open = egui::Popup::menu(&b)
@@ -60,7 +60,7 @@ fn forget(ui: &Ui, form: &mut KeyForm, field: egui::Id) {
 fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
     ui.set_width(292.0);
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(RichText::new(tr("Admin (privilege) key")).font(theme::semibold(13.5)));
+    ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
     let r = theme::text_box(ui, Some(field), &mut form.input, true, |edit| {
         edit.hint_text(tr("Paste the key here")).margin(egui::vec2(8.0, 8.0)).desired_width(f32::INFINITY)
     });
@@ -88,14 +88,9 @@ fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm, field: egui::Id) {
     };
     let groups = client.server_groups();
     if !groups.is_empty() {
-        ui.label(RichText::new(trf("Your server groups: {}", &[&groups.join(", ")])).size(12.0).color(TEXT));
+        ui.label(RichText::new(trf("Your groups: {}", &[&groups.join(", ")])).size(12.0).color(MUTED));
     }
-    match &form.identity {
-        Some(path) => ui.label(
-            RichText::new(trf("The group belongs to this device's TeamSpeak identity. Keep this file, or you will need a new key:\n{}", &[path]))
-                .size(12.0)
-                .color(MUTED),
-        ),
-        None => ui.label(RichText::new(tr("Your TeamSpeak identity could not be saved: the group will be lost when you close DuskHope.")).size(12.0).color(DANGER)),
-    };
+    if form.unsaved {
+        ui.label(RichText::new(tr("Not saved on this device: the group is lost when you close DuskHope.")).size(12.0).color(DANGER));
+    }
 }

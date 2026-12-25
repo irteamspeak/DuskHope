@@ -284,20 +284,12 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     // The admin key
     ("Admin key", "کلید ادمین"),
     ("Enter a privilege key for this server", "کلید ادمین این سرور را وارد کن"),
-    ("Admin (privilege) key", "کلید ادمین (Privilege Key)"),
     ("Paste the key here", "کلید را اینجا بچسبان"),
     ("Waiting for the server…", "در انتظار جواب سرور…"),
     ("Use key", "استفاده از کلید"),
     ("Key accepted.", "کلید پذیرفته شد."),
-    ("Your server groups: {}", "گروه‌های تو در سرور: {}"),
-    (
-        "The group belongs to this device's TeamSpeak identity. Keep this file, or you will need a new key:\n{}",
-        "این گروه به هویت TeamSpeak همین دستگاه داده شده است. این فایل را نگه دار، وگرنه کلید تازه لازم داری:\n{}",
-    ),
-    (
-        "Your TeamSpeak identity could not be saved: the group will be lost when you close DuskHope.",
-        "هویت TeamSpeak تو ذخیره نشد: با بستن DuskHope این گروه از دست می‌رود.",
-    ),
+    ("Your groups: {}", "گروه‌های تو: {}"),
+    ("Not saved on this device: the group is lost when you close DuskHope.", "روی این دستگاه ذخیره نشد: با بستن DuskHope گروه از دست می‌رود."),
     // The soundboard
     ("soundboard not saved: {}", "ساندبورد ذخیره نشد: {}"),
     ("{} is used by another app or not available here", "{} را برنامهٔ دیگری گرفته یا اینجا در دسترس نیست"),
