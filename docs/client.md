@@ -96,7 +96,8 @@ chat and voice work; file sharing is not available there. It uses the unofficial
 break it.
 
 - **Private messages and pokes**: click a person. A poke is a short message (100 characters at most) that
-  makes a sound on their side. Private chats are listed above the channels and are gone when you disconnect.
+  makes a sound on their side. Private chats are listed above the channels. Write to somebody again to
+  see your earlier messages.
 - **Channels with a password** have a lock. The app asks for the password and remembers it until you
   disconnect.
 
@@ -119,7 +120,9 @@ upgraded.
 - **Pictures** shared on a DuskHope server show up in the chat. For a link to a picture there is a button,
   because the site it is on sees your internet address once the picture is loaded.
 - **History**: a DuskHope server gives you the last messages of a channel when you enter it. TeamSpeak
-  servers keep none.
+  servers keep none, so the app saves what it sees there on your device: up to 1,000 messages of every
+  channel and person, not encrypted. What was written while you were away is not in it. Under *Settings →
+  App* you can turn this off and delete everything saved.
 - **Away**: click your own name to tell the others that you are away, and why. It also mutes you until you
   are back.
 

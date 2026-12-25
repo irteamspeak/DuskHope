@@ -578,6 +578,9 @@ impl Session {
             if t.user.is_some_and(|id| self.users.contains_key(&id) && !new.contains_key(&id)) {
                 t.user = None;
             }
+            if t.user.is_none() && t.uid.is_some() {
+                t.user = new.values().find(|u| u.uid == t.uid).map(|u| u.id);
+            }
         }
         self.users = new;
         self.channels = channels;
