@@ -468,6 +468,7 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("Voice and sound", "صدا"),
     ("App", "برنامه"),
     ("About", "دربارهٔ برنامه"),
+    ("DuskHope on GitHub", "صفحهٔ DuskHope در گیت‌هاب"),
     ("Pokes too.", "پوک‌ها هم همین‌طور."),
     ("In the background.", "در پس‌زمینه."),
     ("When the app opens, unless you had left that server yourself.", "وقتی برنامه باز می‌شود، مگر این که خودت از آن سرور بیرون آمده باشی."),

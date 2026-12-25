@@ -20,6 +20,9 @@ use crate::{
 pub const ENGLISH: &str = "English";
 pub const PERSIAN: &str = "فارسی";
 
+/// Where the app is made.
+const SOURCE: &str = "https://github.com/irteamspeak/DuskHope";
+
 /// Lines longer than this are hard to read, and put the switches far from their texts.
 const WIDTH: f32 = 620.0;
 /// Android moves the sound to a headset by itself, and cpal crashes when asked for its devices.
@@ -228,6 +231,10 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                         }
                     }
                     None => hint(ui, tr("The app looks for a new version when it starts, and tells you here and on the connect screen.")),
+                }
+                let text = theme::with_icon(icon::GITHUB_LOGO, tr("DuskHope on GitHub"), 14.0, ACCENT);
+                if ui.add(egui::Button::new(text).frame(false)).on_hover_text(SOURCE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(SOURCE));
                 }
             });
         }
