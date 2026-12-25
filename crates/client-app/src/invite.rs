@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use duskhope_client_core::ChannelId;
 
 pub const SCHEME: &str = "duskhope";
-const PAGE: &str = "voiceteam.ir/join";
+const PAGE: &str = "voiceteam.ir/open";
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Invite {
@@ -128,8 +128,8 @@ mod tests {
             assert_eq!(Invite::parse(&link), Some(invite), "{link}");
         }
         let link = Invite { address: "example.com".into(), channel: Some(5), name: "My server".into(), ..Default::default() }.link();
-        assert_eq!(link, "https://voiceteam.ir/join#address=example.com&channel=5&name=My%20server");
-        assert_eq!(Invite::parse("https://www.voiceteam.ir/join/#address=a").unwrap().address, "a");
+        assert_eq!(link, "https://voiceteam.ir/open#address=example.com&channel=5&name=My%20server");
+        assert_eq!(Invite::parse("https://www.voiceteam.ir/open/#address=a").unwrap().address, "a");
         assert_eq!(Invite::parse("duskhope://join?address=a&channel=5").unwrap().channel, Some(5));
         let secret = Invite { address: "a".into(), password: "secret".into(), ..Default::default() };
         assert!(!secret.link().contains("secret"));
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn refuses_what_is_no_invite() {
-        for link in ["", "example.com", "https://example.com", "https://voiceteam.ir/join", "https://voiceteam.ir/joining#address=a", "http://voiceteam.ir/join#address=a", "https://evil.com/voiceteam.ir/join#address=a", "duskhope://join", "duskhope://join?address=", "duskhope://join?address=a%20b", "ts3server://"] {
+        for link in ["", "example.com", "https://example.com", "https://voiceteam.ir/open", "https://voiceteam.ir/opening#address=a", "http://voiceteam.ir/open#address=a", "https://evil.com/voiceteam.ir/open#address=a", "duskhope://join", "duskhope://join?address=", "duskhope://join?address=a%20b", "ts3server://"] {
             assert_eq!(Invite::parse(link), None, "{link}");
         }
         // Broken or hostile, but harmless.

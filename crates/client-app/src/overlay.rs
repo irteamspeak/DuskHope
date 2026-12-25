@@ -29,7 +29,9 @@ fn talking(s: &Session) -> Vec<String> {
 
 /// Has to be called in every frame that it is to stay.
 pub fn show(ctx: &egui::Context, s: &Session) {
-    let names = talking(s);
+    // Empty over DuskHope itself, but not gone: a minimized window is only drawn, and with it this one,
+    // as long as there is another.
+    let names = if ctx.input(|i| i.viewport().focused == Some(true)) { Vec::new() } else { talking(s) };
     let window = ViewportBuilder::default()
         .with_title("DuskHope overlay")
         .with_position([12.0, 12.0])
@@ -42,6 +44,8 @@ pub fn show(ctx: &egui::Context, s: &Session) {
         .with_mouse_passthrough(true)
         .with_taskbar(false)
         .with_active(false)
+        // Or X11 would give it the keyboard, and a game that loses that may minimise itself.
+        .with_override_redirect(true)
         .with_window_type(egui::X11WindowType::Notification);
     ctx.show_viewport_immediate(ViewportId::from_hash_of("overlay"), window, |ui, _| {
         for (i, name) in names.iter().enumerate() {
