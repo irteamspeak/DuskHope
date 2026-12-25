@@ -494,7 +494,7 @@ fn accounts_keep_their_name_and_the_admin_key_works_once() {
     register(&mut sara, "battery staple");
     assert!(use_key(&mut sara, &key).is_err(), "every key works once");
 
-    let refused = |name: &str, login: &Login| enter(port, name, login).err().expect("let in");
+    let refused = |name: &str, login: &Login| enter(port, name, login).map(|_| ()).expect_err("let in");
     assert_eq!(refused("ali", &Login::default()), "this name belongs to an account");
     assert_eq!(refused(" ALI ", &with_secret("battery staple")), "wrong account password");
     let ServerMsg::Error(_) = ({
