@@ -56,8 +56,8 @@ fn status_on_teamspeak() {
     let (a, s) = (ali.welcome.user, sara.welcome.user);
     let error = |c: &Client| wait_for("error", c, |e| if let Event::ServerError(e) = e { Some(e) } else { None });
     ali.use_privilege_key(std::env::var("TS_TEST_KEY").expect("TS_TEST_KEY"));
-    let admin = status("the admin's group", &sara, a, |u| !u.status.groups.is_empty());
-    println!("groups: {:?}", admin.status.groups);
+    // "Server Admin" of a new server.
+    let admin =     status("the admin's group", &sara, a, |u| u.groups.contains(&6));
 
     sara.manage(Manage::AskToSpeak(true));
     println!("asking where everyone may speak: {}", error(&sara));
@@ -116,7 +116,7 @@ fn status_on_teamspeak() {
     status("no longer recording", &ali, s, |u| !u.status.recording);
     raw(&ali, "clientupdate", &[("client_is_channel_commander", "1")]);
     status("commander", &sara, a, |u| u.status.commander);
-    raw(&ali, "servergroupaddperm", &[("sgid", &ali.rights().groups.iter().find(|g| admin.status.groups.contains(&g.name)).unwrap().id.to_string()), ("permsid", "b_client_is_priority_speaker"), ("permvalue", "1"), ("permnegated", "0"), ("permskip", "0")]);
+    raw(&ali, "servergroupaddperm", &[("sgid", "6"), ("permsid", "b_client_is_priority_speaker"), ("permvalue", "1"), ("permnegated", "0"), ("permskip", "0")]);
     status("priority", &sara, a, |u| u.status.priority && u.status.commander);
     // Those who come later see it all too.
     let late = connect("late");

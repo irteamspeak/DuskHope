@@ -29,11 +29,15 @@ mod ts_files;
 #[cfg(test)]
 mod ts_files_e2e;
 mod ts_link;
+mod ts_looks;
+#[cfg(test)]
+mod ts_looks_e2e;
 
 pub use audio::{devices, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
 pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
 pub use ts_link::{clean_name, shared_files};
+pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
 
 use std::{
@@ -79,6 +83,11 @@ pub struct UserInfo {
     pub uid: Option<String>,
     /// The other signs of TeamSpeak.
     pub status: Status,
+    /// On TeamSpeak: changes with their picture, and is empty if they have none.
+    pub avatar: String,
+    pub channel_group: u64,
+    /// The number of an icon of their own, or 0.
+    pub icon: u32,
 }
 
 impl From<duskhope_protocol::UserInfo> for UserInfo {
@@ -103,6 +112,8 @@ pub struct ChannelNode {
     pub open: bool,
     /// Who may enter, if we are an admin on a DuskHope server.
     pub access: Option<Access>,
+    /// The number of its icon on TeamSpeak, or 0.
+    pub icon: u32,
 }
 
 /// A server group on TeamSpeak.
@@ -289,6 +300,7 @@ struct Shared {
     role: Mutex<Role>,
     /// On TeamSpeak.
     rights: Mutex<Rights>,
+    looks: Mutex<Arc<Looks>>,
     stop: AtomicBool,
     /// Soundboard clips going out with our voice.
     sounds: Mutex<sound::Player>,
@@ -337,6 +349,7 @@ fn new_shared() -> Arc<Shared> {
         groups: Mutex::default(),
         role: Mutex::default(),
         rights: Mutex::default(),
+        looks: Mutex::default(),
         stop: AtomicBool::new(false),
         sounds: Mutex::default(),
         audio: Mutex::default(),
@@ -1099,6 +1112,19 @@ pub fn config_dir() -> std::path::PathBuf {
         .or_else(dirs::config_dir)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("DuskHope")
+}
+
+/// For what can be downloaded again.
+pub fn cache_dir() -> std::path::PathBuf {
+    let config = config_dir();
+    if cfg!(target_os = "android") {
+        // The app's own folder for this, next to the one with its files.
+        if let Some(app) = config.ancestors().find(|p| p.ends_with("files")).and_then(|p| p.parent()) {
+            return app.join("cache").join("DuskHope");
+        }
+    }
+    let system = dirs::cache_dir().filter(|_| std::env::var_os("DUSKHOPE_CONFIG_DIR").is_none());
+    system.map_or(config.join("cache"), |d| d.join("DuskHope"))
 }
 
 #[cfg(test)]

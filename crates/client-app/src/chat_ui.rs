@@ -9,7 +9,9 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 
 use crate::{
-    bidi, emoji, files,
+    bidi, emoji,
+    faces::Faces,
+    files,
     format::Look as Style,
     human,
     i18n::{tr, trf},
@@ -152,7 +154,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         theme::empty_state(ui, icon::CHATS_CIRCLE, title, hint);
         return;
     }
-    let (pictures, client) = (&mut s.pictures, &s.client);
+    let (pictures, client, faces) = (&mut s.pictures, &s.client, &s.faces);
     pictures.poll(ui.ctx());
     let mut act = None;
     // Every chat has its own place to scroll to.
@@ -164,7 +166,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         ui.add_space(10.0);
         for i in 0..lines.len() {
             let first = match i.checked_sub(1).map(|p| &lines[p]) {
-                Some(p) => p.system || p.from != lines[i].from || lines[i].ts_ms.saturating_sub(p.ts_ms) > GROUP_MS || lines[i].quote.is_some(),
+                Some(p) => p.system || p.from != lines[i].from || p.uid != lines[i].uid || lines[i].ts_ms.saturating_sub(p.ts_ms) > GROUP_MS || lines[i].quote.is_some(),
                 None => true,
             };
             let l = &mut lines[i];
@@ -180,7 +182,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
                     let whole = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
                     ui.interact(whole, ui.scope_id().with("whole"), Sense::click()).context_menu(|ui| menu(ui, l, &mut act));
                 }
-                message(ui, l, first, pictures, client, &mut act);
+                message(ui, l, first, pictures, client, faces, &mut act);
             });
             let r = r.response.rect;
             l.height = Some(r.height());
@@ -237,7 +239,7 @@ fn menu(ui: &mut Ui, l: &ChatLine, act: &mut Option<Act>) {
     }
 }
 
-fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, client: &Client, act: &mut Option<Act>) {
+fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, client: &Client, faces: &Faces, act: &mut Option<Act>) {
     let (left, width) = (ui.cursor().left(), ui.available_width());
     let text_width = width - TEXT_X - 20.0;
     let mut body = |ui: &mut Ui, top: f32, size: f32, color: Color32| {
@@ -264,7 +266,7 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
     if first {
         ui.add_space(12.0);
         let (r, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::hover());
-        theme::paint_avatar(ui, Rect::from_min_size(Pos2::new(left + 16.0, r.top() + 1.0), egui::Vec2::splat(36.0)), &l.from, false);
+        faces.avatar(ui, Rect::from_min_size(Pos2::new(left + 16.0, r.top() + 1.0), egui::Vec2::splat(36.0)), l.uid.as_deref(), &l.from, false);
         let x = theme::paint_line(ui, Pos2::new(left + TEXT_X, r.center().y), &l.from, theme::semibold(14.0), theme::color_for(&l.from), text_width - 120.0);
         theme::paint_line(ui, Pos2::new(x + 8.0, r.center().y + 0.5), &clock(l.ts_ms), theme::regular(11.5), MUTED, 120.0);
     }
@@ -444,6 +446,7 @@ pub fn viewer(ctx: &egui::Context, s: &mut Session) {
     let Some((source, file)) = s.viewing.clone() else { return };
     let room = ctx.content_rect().size() - egui::vec2(60.0, 130.0);
     let mut close = false;
+    s.pictures.poll(ctx);
     let modal = egui::Modal::new(egui::Id::unique("picture")).frame(theme::menu_frame()).show(ctx, |ui| {
         match s.pictures.look(ctx, &s.client, &source, file.as_ref()) {
             Look::Ready(texture) => {

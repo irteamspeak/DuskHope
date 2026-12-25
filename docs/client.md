@@ -111,6 +111,9 @@ break it.
   see your earlier messages.
 - **Channels with a password** have a lock. The app asks for the password and remembers it until you
   disconnect.
+- **Pictures and icons**: people's pictures and the icons of groups, channels and the server are shown; click
+  a person for all their groups, and the picture there to see it large. They are loaded as they come into
+  view and kept in the cache folder (50 MB at most). Your own picture has to be set in TeamSpeak's client.
 
 - **Managing**: the same menus add, change and delete channels, move, kick and ban people, and give groups.
   You see what your permissions allow, as far as the server tells; for the rest it answers with a refusal. A

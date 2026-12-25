@@ -108,7 +108,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 pub fn node(c: duskhope_protocol::Channel) -> ChannelNode {
-    ChannelNode { id: c.id, name: c.name, depth: 0, locked: c.closed, open: c.open_to_us, access: c.access }
+    ChannelNode { id: c.id, name: c.name, depth: 0, locked: c.closed, open: c.open_to_us, access: c.access, icon: 0 }
 }
 
 impl Door {

@@ -6,16 +6,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, Muted, Rights, ServerKind, TlsTrust, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, FileInfo, Manage, MicMode, Muted, ServerKind, TlsTrust, UserId, UserInfo};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
-    chat_ui, human,
+    chat_ui,
+    faces::Faces,
+    human,
     i18n::{problem, tr, trf},
     manage,
     music::{is_bot, Here, Music},
     files::{self, Chosen},
+    pictures::Source,
     devices::Devices,
     settings::{self, Section},
     session::{channel_look, Align, ChannelLook, Question, Session, SAVED},
@@ -110,6 +113,7 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
 /// Draw the session. Returns true when the user wants to leave.
 pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
+    s.faces.poll(&ctx, &s.client, s.users.get(&s.me).map_or(&[], |u| &u.groups));
     question(&ctx, s);
     chat_ui::viewer(&ctx, s);
     for c in files::take() {
@@ -248,7 +252,8 @@ fn server_header(ui: &mut Ui, s: &mut Session) -> bool {
     }
     let x = rect.left() + 16.0;
     let w = rect.width() - 98.0;
-    theme::paint_line(ui, Pos2::new(x, rect.center().y - 9.0), &s.title, theme::semibold(15.0), TEXT, w);
+    let end = theme::paint_line(ui, Pos2::new(x, rect.center().y - 9.0), &s.title, theme::semibold(15.0), TEXT, w);
+    s.faces.behind(ui, s.client.looks().icon, end + 6.0, x + w, rect.center().y - 9.0);
     ui.painter().circle_filled(Pos2::new(x + 3.5, rect.center().y + 10.5), 3.5, color);
     theme::paint_line(ui, Pos2::new(x + 13.0, rect.center().y + 10.0), &status, theme::regular(12.0), MUTED, w - 13.0);
     ui.interact(rect.with_max_x(rect.right() - 82.0), ui.scope_id().with("server"), Sense::hover()).on_hover_text(tip);
@@ -309,7 +314,11 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
             }
             let y = r.center().y;
             let unread = t.unread > 0;
-            ui.painter().text(Pos2::new(resp.rect.left() + 10.0, y), Align2::LEFT_CENTER, icon::CHAT_CIRCLE, theme::icons(16.0), if unread { ACCENT } else { MUTED });
+            if s.faces.large(ui.ctx(), t.uid.as_deref()).is_some() {
+                s.faces.avatar(ui, Rect::from_center_size(Pos2::new(resp.rect.left() + 18.0, y), egui::Vec2::splat(22.0)), t.uid.as_deref(), &t.name, false);
+            } else {
+                ui.painter().text(Pos2::new(resp.rect.left() + 10.0, y), Align2::LEFT_CENTER, icon::CHAT_CIRCLE, theme::icons(16.0), if unread { ACCENT } else { MUTED });
+            }
             let (font, color) = if unread { (theme::semibold(14.0), TEXT) } else { (theme::regular(14.0), SUBTLE) };
             theme::paint_line(ui, Pos2::new(resp.rect.left() + 34.0, y), &t.name, font, color, resp.rect.width() - 90.0);
             if unread {
@@ -390,7 +399,8 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                         }
                         let font = if here { theme::semibold(14.0) } else { theme::regular(14.0) };
                         let color = if !ch.open { MUTED } else if strong { TEXT } else { SUBTLE };
-                        theme::paint_line(ui, Pos2::new(x + 24.0, y), &ch.name, font, color, right - x - 32.0);
+                        let end = theme::paint_line(ui, Pos2::new(x + 24.0, y), &ch.name, font, color, right - x - 32.0);
+                        s.faces.behind(ui, ch.icon, end + 6.0, right - 4.0, y);
                         if here {
                             open |= resp.clicked();
                         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -424,7 +434,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     let resp = if off.is_empty() { resp } else { resp.on_hover_text(off) };
                     let menu = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(230.0);
                     menu.frame(theme::menu_frame()).show(|ui| {
-                        let person = person_menu(ui, u, loud, s.client.supports_private(), &rights);
+                        let person = person_menu(ui, u, loud, s.client.supports_private(), &s.faces);
                         let powers = manage::Powers::over(s.client.kind, &rights, my_role, u);
                         if manage::person(ui, u, &powers, &rights, &mut manage, &mut ask) {
                             ui.close();
@@ -447,10 +457,11 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     right -= 20.0;
                 }
                 let avatar = Rect::from_center_size(Pos2::new(x + 11.0, r.center().y), egui::Vec2::splat(22.0));
-                theme::paint_avatar(ui, avatar, &u.name, talking);
+                s.faces.avatar(ui, avatar, u.uid.as_deref(), &u.name, talking);
                 let font = if u.id == s.me { theme::semibold(13.5) } else { theme::regular(13.5) };
                 let color = if talking { TEXT } else if u.away.is_some() { MUTED } else { SUBTLE };
-                theme::paint_line(ui, Pos2::new(x + 31.0, r.center().y), &u.name, font, color, right - x - 35.0);
+                let end = theme::paint_line(ui, Pos2::new(x + 31.0, r.center().y), &u.name, font, color, right - x - 35.0);
+                s.faces.badges(ui, u, end + 6.0, right - 4.0, r.center().y);
             }
         }
         if rights.add_channels {
@@ -485,6 +496,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
     match to {
         Some((id, name, Person::Write)) => talk = Some(s.talk_with(id, &name)),
         Some((user, _, Person::Poke)) => s.ask(Question::Poke { user }),
+        Some((.., Person::Picture(p))) => s.view(p),
         _ => {}
     }
     if let Some(i) = talk {
@@ -502,14 +514,15 @@ enum Person {
     Volume(f32, bool),
     Write,
     Poke,
+    /// See it large.
+    Picture(Source),
 }
 
-fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, rights: &Rights) -> Option<Person> {
+fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, faces: &Faces) -> Option<Person> {
     let mut out = None;
     ui.set_width(202.0);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let (r, _) = ui.allocate_exact_size(egui::vec2(202.0, 20.0), Sense::hover());
-    theme::paint_line(ui, Pos2::new(r.left(), r.center().y), &u.name, theme::semibold(14.0), TEXT, r.width());
+    out = faces.card(ui, u, 202.0).map(Person::Picture).or(out);
     if let Some(why) = &u.away {
         ui.horizontal_top(|ui| {
             ui.label(RichText::new(icon::MOON).font(theme::icons(15.0)).color(theme::AMBER));
@@ -517,7 +530,7 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, rights: &R
             ui.add(egui::Label::new(RichText::new(why).size(12.5).color(SUBTLE)).wrap());
         });
     }
-    signs::details(ui, u, rights);
+    signs::details(ui, u);
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(MUTED));
         let mut percent = volume * 100.0;
@@ -622,6 +635,7 @@ fn voice_card(ui: &mut Ui, s: &mut Session) -> bool {
     let mut settings = false;
     let mut away = None;
     let silent = signs::silent(s);
+    let mut view = None;
     let mut away_text = std::mem::take(&mut s.away_text);
     let c = &s.client;
     let errors = c.audio_errors();
@@ -664,9 +678,18 @@ fn voice_card(ui: &mut Ui, s: &mut Session) -> bool {
                     .gap(12.0)
                     .width(230.0)
                     .frame(theme::menu_frame())
-                    .show(|ui| away = away_menu(ui, s.away().is_some(), &mut away_text));
+                    .show(|ui| {
+                        if let Some(me) = s.users.get(&s.me).filter(|me| me.uid.is_some()) {
+                            view = s.faces.card(ui, me, 202.0);
+                            if view.is_some() {
+                                ui.close();
+                            }
+                        }
+                        away = away_menu(ui, s.away().is_some(), &mut away_text);
+                    });
             }
-            theme::paint_avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 17.0, r.center().y), egui::Vec2::splat(32.0)), &name, talking);
+            let me = s.users.get(&s.me).and_then(|me| me.uid.as_deref());
+            s.faces.avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 17.0, r.center().y), egui::Vec2::splat(32.0)), me, &name, talking);
             let (status, color) = match (deaf, muted, talking) {
                 _ if s.away().is_some() => (tr("Away"), theme::AMBER),
                 (true, ..) => (tr("Deafened"), DANGER),
@@ -691,6 +714,9 @@ fn voice_card(ui: &mut Ui, s: &mut Session) -> bool {
         });
     });
     s.away_text = away_text;
+    if let Some(picture) = view {
+        s.view(picture);
+    }
     match away {
         Some(true) => s.go_away(),
         Some(false) => s.come_back(),
@@ -744,6 +770,8 @@ fn talk_header(ui: &mut Ui, s: &mut Session, i: usize, panels: &mut Panels, narr
             if theme::icon_button(ui, icon::ARROW_LEFT, if narrow { tr("Channels") } else { tr("Back to the channel") }, TEXT).clicked() {
                 (panels.chat, s.talk) = (false, None);
             }
+            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(28.0), Sense::hover());
+            s.faces.avatar(ui, r, s.talks[i].uid.as_deref(), &s.talks[i].name, false);
             let title = theme::line(ui, &s.talks[i].name, theme::semibold(16.0), TEXT, ui.available_width() - 130.0);
             ui.label(title);
             ui.label(RichText::new(tr("Private")).size(12.0).color(MUTED));

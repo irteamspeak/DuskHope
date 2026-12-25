@@ -27,6 +27,9 @@ pub struct Line {
     pub from: String,
     pub text: String,
     pub ts_ms: u64,
+    /// The TeamSpeak identity of who wrote it. Older lines don't have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
 }
 
 pub struct Archive {
@@ -155,7 +158,14 @@ mod tests {
     use super::*;
 
     fn line(place: Place, n: usize) -> Line {
-        Line { place, from: "علی".into(), text: format!("خط\n**{n}**"), ts_ms: n as u64 }
+        Line { place, from: "علی".into(), text: format!("خط\n**{n}**"), ts_ms: n as u64, uid: (n % 2 == 0).then(|| "ab12".into()) }
+    }
+
+    #[test]
+    fn older_lines_can_be_read() {
+        let old = r#"{"place":{"Channel":5},"from":"علی","text":"خط\n**1**","ts_ms":1}"#;
+        assert_eq!(serde_json::from_str::<Line>(old).unwrap(), line(Place::Channel(5), 1));
+        assert_eq!(serde_json::to_string(&line(Place::Channel(5), 1)).unwrap(), old);
     }
 
     #[test]

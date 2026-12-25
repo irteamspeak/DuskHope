@@ -29,7 +29,7 @@ use crate::{
     mixer::Mixer,
     status::Status,
     ts_files::{self, Files},
-    ts_link, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
+    ts_link, ts_looks::Looks, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
 };
 
 pub struct TsParams {
@@ -102,6 +102,10 @@ pub fn saved_identity() -> Option<PathBuf> {
 /// Our own user-visible state that only the server knows.
 fn note_me(st: &data::Connection, powers: &Powers, shared: &Shared) {
     *shared.rights.lock() = powers.rights(st);
+    let looks = Looks::of(st);
+    if **shared.looks.lock() != looks {
+        *shared.looks.lock() = Arc::new(looks);
+    }
     let Some(me) = st.clients.get(&st.own_client) else { return };
     let mut groups: Vec<String> = me.server_groups.iter().filter_map(|g| st.server_groups.get(g)).map(|g| g.name.clone()).collect();
     groups.sort_unstable();
@@ -378,7 +382,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         }
         sorted.extend(kids); // anything the list walk missed
         for c in sorted {
-            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false), open: true, access: None });
+            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false), open: true, access: None, icon: c.icon.map_or(0, |i| i.0) });
             if depth < 8 {
                 walk(st, c.id, depth + 1, out);
             }
@@ -391,7 +395,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)), status: Status::of(st, c) })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)), avatar: c.avatar_hash.clone(), channel_group: c.channel_group.0, icon: c.icon.0, status: Status::of(st, c) })
         .collect();
     (channels, users)
 }

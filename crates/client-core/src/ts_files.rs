@@ -42,9 +42,14 @@ const SLOW_DOWN: Duration = Duration::from_secs(3);
 pub enum Ask {
     Upload { path: PathBuf, report: Report },
     Download { spot: Spot, dest: PathBuf, limit: u64, report: Report },
+    /// A picture of somebody or a group. Everything else goes first.
+    Look { path: String, dest: PathBuf, limit: u64, report: Report },
     /// Look for new files in our channel.
     List,
 }
+
+pub const NOT_ALLOWED: &str = "you are not allowed to get files here";
+pub const LIMIT: &str = "the server's limit for files is reached";
 
 /// Something that a task has to say.
 pub enum Note {
@@ -71,11 +76,13 @@ struct Job {
     sent: Option<Report>,
     /// How often it was too fast for the server.
     refused: u32,
+    /// Nobody waits for it, so the others go first.
+    quiet: bool,
 }
 
 impl Job {
     fn new(what: What, channel: ChannelId, path: String) -> Self {
-        Self { what, channel, path, since: Instant::now(), asked: None, verdict: None, sent: None, refused: 0 }
+        Self { what, channel, path, since: Instant::now(), asked: None, verdict: None, sent: None, refused: 0, quiet: false }
     }
 
     fn end(self, result: Result<(), String>) {
@@ -132,13 +139,13 @@ fn why(e: TsError, upload: bool) -> String {
     use TsError::*;
     match e {
         PermissionsClientInsufficient | Permissions if upload => "you are not allowed to send files here",
-        PermissionsClientInsufficient | Permissions => "you are not allowed to get files here",
+        PermissionsClientInsufficient | Permissions => NOT_ALLOWED,
         ChannelInvalidPassword => "the channel needs its password: enter it first",
         ChannelInvalidId => "the channel is gone",
         FileInvalidName | FileInvalidPath | FileAlreadyExists | FileAlreadyInUse if upload => "the server does not take a file with this name",
         FileAlreadyInUse => "the file is still on its way to the server",
         FileNotFound | FileNoFilesAvailable | FileInvalidName | FileInvalidPath => "the file is no longer there",
-        FileTransferServerQuotaExceeded | FileTransferClientQuotaExceeded | FileTransferLimitReached => "the server's limit for files is reached",
+        FileTransferServerQuotaExceeded | FileTransferClientQuotaExceeded | FileTransferLimitReached => LIMIT,
         FileNoSpaceLeftOnDevice | FileExceedsFileSystemMaximumSize => "the server has no room for this file",
         FileCouldNotOpenConnection | FileTransferConnectionTimeout => UNREACHABLE,
         FileConnectionLost | FileTransferInterrupted | FileTransferCanceled | FileTransferReset => LOST,
@@ -196,6 +203,9 @@ impl Files {
                     }
                 });
             }
+            Ask::Look { path, dest, limit, report } => {
+                self.waiting.push_back(Job { quiet: true, ..Job::new(What::Download { dest, limit, report }, 0, path) });
+            }
             Ask::Download { spot, dest, limit, report } => {
                 let ours = |st: &data::Connection| spot.server.as_ref().is_none_or(|s| *s == st.server.public_key.get_uid());
                 if !con.get_state().is_ok_and(ours) {
@@ -209,7 +219,8 @@ impl Files {
 
     /// Ask the server for the next one.
     fn start(&mut self, con: &mut Connection) {
-        let Some(mut job) = self.waiting.pop_front() else { return };
+        let next = self.waiting.iter().position(|j| !j.quiet).unwrap_or(0);
+        let Some(mut job) = self.waiting.remove(next) else { return };
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         let (channel_id, channel_password) = (TsChannelId(job.channel.into()), self.password(job.channel).into());

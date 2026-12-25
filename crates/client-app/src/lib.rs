@@ -5,6 +5,7 @@ mod chat_ui;
 mod desktop;
 mod devices;
 mod emoji;
+mod faces;
 mod files;
 mod format;
 mod hotkeys;

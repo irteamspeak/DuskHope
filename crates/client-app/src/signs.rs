@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use duskhope_client_core::{ChannelId, Manage, Muted, Rights, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, Manage, Muted, UserId, UserInfo};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, RichText, Ui};
 use egui_phosphor::regular as icon;
 
@@ -75,8 +75,8 @@ pub fn paint(ui: &Ui, mut right: Pos2, room: f32, u: &UserInfo, muted: Muted, vo
     right.x
 }
 
-/// The same in the menu of a person, and which groups they are in.
-pub fn details(ui: &mut Ui, u: &UserInfo, rights: &Rights) {
+/// The same in the menu of a person.
+pub fn details(ui: &mut Ui, u: &UserInfo) {
     let mut line = |symbol, color, text: &str| {
         ui.horizontal_top(|ui| {
             ui.label(RichText::new(symbol).font(theme::icons(15.0)).color(color));
@@ -89,11 +89,6 @@ pub fn details(ui: &mut Ui, u: &UserInfo, rights: &Rights) {
             Some(why) => line(s.symbol, s.color, &trf("Asks to speak: {}", &[why])),
             None => line(s.symbol, s.color, s.text),
         }
-    }
-    // Those that we may change are listed below, with a tick.
-    let groups: Vec<&str> = u.status.groups.iter().filter(|g| rights.groups.iter().all(|r| r.name != **g)).map(|g| g.as_str()).collect();
-    if !groups.is_empty() {
-        line(icon::IDENTIFICATION_BADGE, MUTED, &groups.join(" · "));
     }
 }
 

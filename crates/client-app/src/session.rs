@@ -10,6 +10,7 @@ use crossbeam_channel::Receiver;
 use crate::i18n::{problem, tr, trf};
 use crate::{
     archive::{self, Archive, Place},
+    faces::Faces,
     files,
     format::{self, Span, Text},
     invite::Invite,
@@ -28,6 +29,8 @@ pub const SAVED: Duration = Duration::from_secs(5);
 pub struct ChatLine {
     pub id: u64,
     pub from: String,
+    /// The TeamSpeak identity of who wrote it, if that is certain: anybody can take a name.
+    pub uid: Option<String>,
     /// Without marks; `spans` tells what they did.
     pub text: String,
     pub spans: Vec<Span>,
@@ -59,7 +62,7 @@ pub enum News {
 pub struct Talk {
     /// `None` once they left: the server may give their id to somebody else.
     pub user: Option<UserId>,
-    uid: Option<String>,
+    pub uid: Option<String>,
     pub name: String,
     pub lines: Vec<ChatLine>,
     pub unread: usize,
@@ -107,7 +110,7 @@ impl ChatLine {
         };
         let mut files = files.into_iter();
         let link = message::link(&text).filter(|_| !system).map(str::to_string);
-        Self { id: 0, from, text, spans, ts_ms, system, quote, link, file: files.next(), more: files.collect(), height: None }
+        Self { id: 0, from, uid: None, text, spans, ts_ms, system, quote, link, file: files.next(), more: files.collect(), height: None }
     }
 
     fn of_file(from: String, file: FileInfo, ts_ms: u64) -> Self {
@@ -158,6 +161,7 @@ pub struct Session {
     /// The next message answers this one.
     pub reply: Option<Quote>,
     pub pictures: Pictures,
+    pub faces: Faces,
     /// Shown large.
     pub viewing: Option<(Source, Option<FileInfo>)>,
     /// What to say about being away.
@@ -188,7 +192,10 @@ impl Session {
         let mut users: HashMap<UserId, UserInfo> = w.users.into_iter().map(|u| (u.id, u)).collect();
         // DuskHope's welcome omits our own entry; TeamSpeak's snapshot already has the real one.
         users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, ..Default::default() });
+        let faces = Faces::new(w.server_uid);
+        faces.note(&users);
         let mut s = Self {
+            faces,
             client,
             me: w.user,
             title,
@@ -235,9 +242,9 @@ impl Session {
         s
     }
 
-    fn save_line(&mut self, place: Option<Place>, from: &str, text: &str, ts_ms: u64) {
+    fn save_line(&mut self, place: Option<Place>, from: &str, uid: &Option<String>, text: &str, ts_ms: u64) {
         if let (Some(archive), Some(place)) = (&mut self.archive, place) {
-            archive.add(archive::Line { place, from: from.into(), text: text.into(), ts_ms });
+            archive.add(archive::Line { place, from: from.into(), text: text.into(), ts_ms, uid: uid.clone() });
         }
     }
 
@@ -288,6 +295,12 @@ impl Session {
             Question::Poke { user } => self.client.poke(user, ask.input.trim().to_string()),
             _ => {}
         }
+    }
+
+    /// Show somebody's picture large.
+    pub fn view(&mut self, picture: Source) {
+        self.pictures.ask(picture.clone());
+        self.viewing = Some((picture, None));
     }
 
     /// The talk with somebody, a new one if there is none yet.
@@ -349,8 +362,8 @@ impl Session {
         };
     }
 
-    fn add_to_talk(&mut self, i: usize, from: String, text: String, ts_ms: u64, system: bool, theirs: bool) {
-        let line = self.numbered(ChatLine::new(from, &text, ts_ms, system));
+    fn add_to_talk(&mut self, i: usize, line: ChatLine, theirs: bool) {
+        let line = self.numbered(line);
         add_line(&mut self.talks[i].lines, line);
         if theirs {
             self.client.cue(Cue::Called);
@@ -457,6 +470,7 @@ impl Session {
                 self.started = Instant::now();
                 self.talks.iter_mut().for_each(|t| t.user = None);
                 self.client.cue(Cue::Entered);
+                self.faces.reconnected();
                 self.system(self.my_channel(), tr("Connected again").into());
             }
             Event::UserJoined(u) => {
@@ -495,8 +509,9 @@ impl Session {
                 }
                 let seen = self.seen.entry(channel).or_default();
                 *seen = ts_ms.max(*seen);
-                self.save_line(Some(Place::Channel(channel)), &name, &text, ts_ms);
-                self.push(channel, name, text, ts_ms, false);
+                let uid = self.users.get(&from).and_then(|u| u.uid.clone());
+                self.save_line(Some(Place::Channel(channel)), &name, &uid, &text, ts_ms);
+                self.push_line(channel, ChatLine { uid, ..ChatLine::new(name, &text, ts_ms, false) });
             }
             Event::Private { with, name, from, text, ts_ms } => {
                 let i = self.talk_with(with, &name);
@@ -504,15 +519,16 @@ impl Session {
                 if theirs {
                     self.news.push(News::Message { from: name.clone(), text: gist(&text) });
                 }
+                let uid = self.users.get(&from).and_then(|u| u.uid.clone());
                 let from = if theirs { name } else { self.name(self.me) };
-                self.save_line(self.talks[i].uid.clone().map(Place::Person), &from, &text, ts_ms);
-                self.add_to_talk(i, from, text, ts_ms, false, theirs);
+                self.save_line(self.talks[i].uid.clone().map(Place::Person), &from, &uid, &text, ts_ms);
+                self.add_to_talk(i, ChatLine { uid, ..ChatLine::new(from, &text, ts_ms, false) }, theirs);
             }
             Event::Poked { from, name, text } => {
                 let i = self.talk_with(from, &name);
                 self.news.push(News::Poked { from: name.clone(), text: text.clone() });
                 let line = if text.is_empty() { trf("{} poked you", &[&name]) } else { trf("{} poked you: {}", &[&name, &text]) };
-                self.add_to_talk(i, String::new(), line, now_ms(), true, true);
+                self.add_to_talk(i, ChatLine::new(String::new(), &line, now_ms(), true), true);
             }
             Event::PasswordNeeded { channel, wrong } => {
                 self.passwords.remove(&channel);
@@ -613,6 +629,7 @@ impl Session {
                 t.user = new.values().find(|u| u.uid == t.uid).map(|u| u.id);
             }
         }
+        self.faces.note(&new);
         self.users = new;
         self.channels = channels;
         for (ch, text) in notes {
@@ -642,7 +659,7 @@ fn unknown(have: &[ChatLine], history: Vec<OldLine>, seen: u64) -> Vec<ChatLine>
 }
 
 fn from_archive(l: &archive::Line) -> ChatLine {
-    ChatLine::new(l.from.clone(), &l.text, l.ts_ms, false)
+    ChatLine { uid: l.uid.clone(), ..ChatLine::new(l.from.clone(), &l.text, l.ts_ms, false) }
 }
 
 fn add_line(lines: &mut Vec<ChatLine>, line: ChatLine) {

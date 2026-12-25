@@ -27,6 +27,8 @@ const MAX_KEPT: usize = 20;
 pub enum Source {
     File(FileId),
     Link(String),
+    /// Somebody's own, which is on this device.
+    Kept(PathBuf),
 }
 
 enum State {
@@ -143,6 +145,10 @@ impl Pictures {
                     Ok(bytes?)
                 })
             }
+            (Source::Kept(path), _) => {
+                let path = path.clone();
+                Box::new(move || Ok(std::fs::read(&path)?))
+            }
             (Source::File(_), None) => return,
         };
         std::thread::spawn(move || {
@@ -167,12 +173,17 @@ fn fetch(link: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 fn decode(bytes: &[u8]) -> anyhow::Result<ColorImage> {
+    decode_within(bytes, 12_000)
+}
+
+/// Nothing with a longer side than that.
+pub fn decode_within(bytes: &[u8], side: u32) -> anyhow::Result<ColorImage> {
     use image::ImageDecoder;
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     // A small file can claim to be a huge picture.
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(12_000);
-    limits.max_image_height = Some(12_000);
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
     limits.max_alloc = Some(400 << 20);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
