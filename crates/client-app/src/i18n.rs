@@ -70,15 +70,18 @@ pub fn trf(text: &'static str, values: &[&str]) -> String {
 
 fn fill(text: &str, values: &[&str], rtl: bool) -> String {
     let mut out = String::new();
-    if rtl {
-        out.push('\u{200F}'); // also when it starts with an English name
+    // Persian in an English sentence, or the other way around. A sentence has its direction also when it
+    // starts with a name.
+    let mixed = rtl || values.iter().any(|v| bidi::has_rtl(v));
+    if mixed {
+        out.push(if rtl { '\u{200F}' } else { '\u{200E}' });
     }
     let mut values = values.iter();
     for (i, piece) in text.split("{}").enumerate() {
         if i > 0 {
             let value = values.next().copied().unwrap_or_default();
             // A name keeps its own direction, whatever is around it.
-            if rtl {
+            if mixed {
                 out.push('\u{2068}');
                 out.push_str(value);
                 out.push('\u{2069}');
@@ -675,6 +678,7 @@ mod tests {
     #[test]
     fn fills_in_names() {
         assert_eq!(fill("{} joined {}", &["Ali", "Lobby"], false), "Ali joined Lobby");
+        assert_eq!(fill("{} joined", &["علی"], false), "\u{200E}\u{2068}علی\u{2069} joined");
         assert_eq!(fill("{} آمد", &["Ali"], true), "\u{200F}\u{2068}Ali\u{2069} آمد");
     }
 
