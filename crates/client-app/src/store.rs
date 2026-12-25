@@ -8,6 +8,8 @@ use duskhope_client_core::{AudioSettings, ServerKind};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{trf, Lang};
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Kind {
     #[default]
@@ -71,6 +73,8 @@ pub type Volumes = BTreeMap<String, f32>;
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
+    /// The system's, unless the user chose one.
+    pub language: Option<Lang>,
     pub notify_messages: bool,
     pub notify_joins: bool,
     pub audio: AudioSettings,
@@ -80,7 +84,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { notify_messages: true, notify_joins: true, audio: Default::default(), volumes: Default::default() }
+        Self { language: None, notify_messages: true, notify_joins: true, audio: Default::default(), volumes: Default::default() }
     }
 }
 
@@ -171,7 +175,7 @@ impl Keychain {
                 match load_password(&id) {
                     Ok(Some(pw)) => send(KeyMsg::Loaded(id, pw)),
                     Ok(None) => {}
-                    Err(e) => return send(KeyMsg::Failed(format!("Saved passwords are unavailable: {e}"))),
+                    Err(e) => return send(KeyMsg::Failed(trf("Saved passwords are unavailable: {}", &[&e]))),
                 }
             }
         });
@@ -181,7 +185,7 @@ impl Keychain {
     pub fn set(&self, id: String, password: String) {
         self.run(move |send| {
             if let Err(e) = save_password(&id, &password) {
-                send(KeyMsg::Failed(format!("Password not saved: {e}")));
+                send(KeyMsg::Failed(trf("Password not saved: {}", &[&e])));
             }
         });
     }

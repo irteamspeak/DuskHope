@@ -4,8 +4,9 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Sense, Stroke,
 use egui_phosphor::regular as icon;
 
 use crate::{
-    session_ui::NARROW,
-    store::Profile,
+    i18n::{problem, tr, trf, Lang},
+    session_ui::{speak, ENGLISH, NARROW, PERSIAN},
+    store::{Profile, Settings},
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
     update, App,
 };
@@ -56,16 +57,16 @@ impl App {
 
     /// Everything in one column, for a phone held upright.
     fn phone_ui(&mut self, ui: &mut Ui, pick: &mut Option<Pick>) -> bool {
-        brand(ui);
+        brand(ui, &mut self.panels.settings);
         ui.add_space(14.0);
         if !self.profiles.is_empty() {
-            ui.label(RichText::new("Saved connections").size(12.0).color(MUTED));
+            ui.label(RichText::new(tr("Saved connections")).size(12.0).color(MUTED));
             for (i, p) in self.profiles.iter().enumerate() {
                 if let Some(p) = profile_row(ui, i, p, self.selected == Some(i), true) {
                     *pick = Some(p);
                 }
             }
-            let text = theme::with_icon(icon::PLUS, "New connection", 14.0, TEXT);
+            let text = theme::with_icon(icon::PLUS, tr("New connection"), 14.0, TEXT);
             if self.selected.is_some() && ui.add_sized([ui.available_width(), 40.0], egui::Button::new(text)).clicked() {
                 *pick = Some(Pick::New);
             }
@@ -77,11 +78,11 @@ impl App {
     }
 
     fn profiles_ui(&mut self, ui: &mut Ui, pick: &mut Option<Pick>) {
-        brand(ui);
+        brand(ui, &mut self.panels.settings);
         ui.add_space(12.0);
-        ui.label(RichText::new("Saved connections").size(12.0).color(MUTED));
+        ui.label(RichText::new(tr("Saved connections")).size(12.0).color(MUTED));
         egui::Panel::bottom("new").show_separator_line(false).frame(egui::Frame::new()).show(ui, |ui| {
-            let text = theme::with_icon(icon::PLUS, "New connection", 14.0, TEXT);
+            let text = theme::with_icon(icon::PLUS, tr("New connection"), 14.0, TEXT);
             if ui.add_sized([ui.available_width(), 36.0], egui::Button::new(text)).clicked() {
                 *pick = Some(Pick::New);
             }
@@ -89,7 +90,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if self.profiles.is_empty() {
-                ui.label(RichText::new("Servers you connect to will show up here.").size(13.0).color(MUTED));
+                ui.label(RichText::new(tr("Servers you connect to will show up here.")).size(13.0).color(MUTED));
             }
             for (i, p) in self.profiles.iter().enumerate() {
                 if let Some(p) = profile_row(ui, i, p, self.selected == Some(i), false) {
@@ -120,20 +121,20 @@ impl App {
     fn fields_ui(&mut self, ui: &mut Ui, width: f32) -> bool {
         let busy = self.pending.is_some();
         let mut connect = false;
-        let title = self.selected.map_or("New connection", |i| self.profiles[i].title()).to_string();
+        let title = self.selected.map_or(tr("New connection"), |i| self.profiles[i].title()).to_string();
         let title = theme::line(ui, &title, theme::semibold(24.0), TEXT, width);
         ui.label(title);
-        ui.label(RichText::new("Join a TeamSpeak or DuskHope server.").color(MUTED));
+        ui.label(RichText::new(tr("Join a TeamSpeak or DuskHope server.")).color(MUTED));
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
             let mut enter = false;
             enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false, self.show_missing);
-            enter |= field(ui, NICKNAME, "How others see you", &mut self.form.nickname, false, self.show_missing);
-            enter |= field(ui, "Server password", "Leave empty if there is none", &mut self.form.password, true, false);
-            enter |= field(ui, "Connection name", "Optional", &mut self.form.name, false, false);
-            ui.checkbox(&mut self.form.save, RichText::new("Save this connection").color(SUBTLE));
+            enter |= field(ui, NICKNAME, tr("How others see you"), &mut self.form.nickname, false, self.show_missing);
+            enter |= field(ui, "Server password", tr("Leave empty if there is none"), &mut self.form.password, true, false);
+            enter |= field(ui, "Connection name", tr("Optional"), &mut self.form.name, false, false);
+            ui.checkbox(&mut self.form.save, RichText::new(tr("Save this connection")).color(SUBTLE));
             ui.add_space(6.0);
-            let text = if busy { "Connecting…" } else { "Connect" };
+            let text = if busy { tr("Connecting…") } else { tr("Connect") };
             connect = theme::primary_button(ui, text, egui::vec2(width, 42.0), !busy).clicked() || enter;
             let first_empty = [(ADDRESS, &self.form.address), (NICKNAME, &self.form.nickname)].into_iter().find(|(_, v)| v.trim().is_empty());
             if let (true, Some((label, _))) = (connect, first_empty) {
@@ -150,7 +151,7 @@ impl App {
         }
         if let Some(v) = self.newer.get() {
             ui.add_space(6.0);
-            let text = theme::with_icon(icon::ARROW_CIRCLE_UP, &format!("Version {v} is out. Download it"), 13.0, ACCENT);
+            let text = theme::with_icon(icon::ARROW_CIRCLE_UP, &trf("Version {} is out. Download it", &[v]), 13.0, ACCENT);
             let button = egui::Button::new(text).frame(false);
             if ui.add(button).on_hover_text(update::PAGE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
@@ -167,12 +168,20 @@ fn field_id(label: &str) -> egui::Id {
     egui::Id::unique(("connect form", label))
 }
 
-fn brand(ui: &mut Ui) {
+fn brand(ui: &mut Ui, settings: &mut Settings) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
         theme::paint_logo(ui, r);
         ui.label(RichText::new("DuskHope").font(theme::semibold(18.0)));
         ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (other, name) = if Lang::now() == Lang::Persian { (Lang::English, ENGLISH) } else { (Lang::Persian, PERSIAN) };
+            let text = theme::with_icon(icon::GLOBE_SIMPLE, name, 13.0, SUBTLE);
+            if ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                speak(ui.ctx(), settings, other);
+                settings.save();
+            }
+        });
     });
 }
 
@@ -180,27 +189,27 @@ fn brand(ui: &mut Ui) {
 fn friendly(error: &str) -> String {
     // TeamSpeak reports these by name.
     let known = [
-        ("ConnectFailedBanned", "You are banned from this server. If you just reconnected several times, wait a few minutes."),
-        ("BanFlooding", "Too many connection attempts. Wait a few minutes, then try again."),
-        ("ClientIsFlooding", "Too many connection attempts. Wait a few minutes, then try again."),
-        ("ServerInvalidPassword", "Wrong server password."),
-        ("ServerMaxclientsReached", "This server is full."),
-        ("ClientNicknameInuse", "This nickname is already in use. Pick another one."),
-        ("ClientTooManyClonesConnected", "You are already connected to this server too many times."),
-        ("ParameterInvalidSize", "The server did not accept this nickname. Use 3 to 30 characters."),
+        ("ConnectFailedBanned", tr("You are banned from this server. If you just reconnected several times, wait a few minutes.")),
+        ("BanFlooding", tr("Too many connection attempts. Wait a few minutes, then try again.")),
+        ("ClientIsFlooding", tr("Too many connection attempts. Wait a few minutes, then try again.")),
+        ("ServerInvalidPassword", tr("Wrong server password.")),
+        ("ServerMaxclientsReached", tr("This server is full.")),
+        ("ClientNicknameInuse", tr("This nickname is already in use. Pick another one.")),
+        ("ClientTooManyClonesConnected", tr("You are already connected to this server too many times.")),
+        ("ParameterInvalidSize", tr("The server did not accept this nickname. Use 3 to 30 characters.")),
     ];
     if let Some((_, text)) = known.iter().find(|(code, _)| error.contains(code)) {
         return text.to_string();
     }
     let e = error.to_lowercase();
     if e.contains("not acked") || e.contains("timed out") || e.contains("timeout") {
-        "The server did not answer. Check the address, or try again in a moment.".into()
+        tr("The server did not answer. Check the address, or try again in a moment.").into()
     } else if e.contains("resolve") || e.contains("bad server address") {
-        "No server found at this address. Check it for typos.".into()
+        tr("No server found at this address. Check it for typos.").into()
     } else if e.contains("refused") && e.contains("os error") {
-        "Nothing is running at this address and port.".into()
+        tr("Nothing is running at this address and port.").into()
     } else {
-        error.into()
+        problem(error)
     }
 }
 
@@ -225,7 +234,7 @@ fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool, touch: bool) 
         let color = if del_resp.hovered() { DANGER } else { MUTED };
         ui.painter().text(del.center(), Align2::CENTER_CENTER, icon::TRASH, theme::icons(17.0), color);
     }
-    if del_resp.on_hover_text("Remove").clicked() {
+    if del_resp.on_hover_text(tr("Remove")).clicked() {
         Some(Pick::Delete(i))
     } else if resp.double_clicked() {
         Some(Pick::Connect(i))
@@ -236,12 +245,12 @@ fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool, touch: bool) 
     }
 }
 
-/// Labeled text box, red while it is empty but `required`. Returns true when Enter was pressed in it.
-fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String, password: bool, required: bool) -> bool {
+/// Labeled (in English) text box, red while it is empty but `required`. Returns true when Enter was pressed in it.
+fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, password: bool, required: bool) -> bool {
     let missing = required && value.trim().is_empty();
     ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let l = ui.label(RichText::new(label).size(12.5).color(if missing { DANGER } else { SUBTLE }));
+    let l = ui.label(RichText::new(tr(label)).size(12.5).color(if missing { DANGER } else { SUBTLE }));
     let r = theme::text_box(ui, Some(field_id(label)), value, password, |edit| {
         edit.hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
             .desired_width(f32::INFINITY)

@@ -9,6 +9,8 @@ use std::{
 use duskhope_client_core::{Clip, SoundId, SoundPlayer};
 use eframe::egui;
 
+use crate::i18n::tr;
+
 /// What a hotkey plays.
 #[derive(Clone)]
 pub struct Bound {
@@ -50,11 +52,11 @@ pub fn captured(ctx: &egui::Context) -> Option<Result<String, &'static str>> {
             }
             let function = name.len() > 1 && name.starts_with('F') && name[1..].parse::<u8>().is_ok();
             if !function && !(name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric()) {
-                return (*key != egui::Key::Escape).then_some(Err("Use a letter, a number or F1 to F24"));
+                return (*key != egui::Key::Escape).then_some(Err(tr("Use a letter, a number or F1 to F24")));
             }
             // A bare letter would stop working everywhere else on the computer.
             if !function && !(m.ctrl || m.alt || m.mac_cmd) {
-                return Some(Err("Add Ctrl, Alt or Cmd, or use an F key"));
+                return Some(Err(tr("Add Ctrl, Alt or Cmd, or use an F key")));
             }
             let mods = [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+"), (m.mac_cmd, "Cmd+")];
             Some(Ok(mods.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<String>() + name))

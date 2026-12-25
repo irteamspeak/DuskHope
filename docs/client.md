@@ -1,5 +1,10 @@
 # Client
 
+## Language
+
+The app speaks English and Persian. It starts in the language of the system; change it at the top of the
+connect screen, or under the gear next to your name. In Persian the whole window runs from right to left.
+
 ## Voice
 
 Voice activation is the default. For push-to-talk, pick it under the gear next to your name, then hold

@@ -31,7 +31,7 @@ mkdir -p "$out"/{gen,classes,apk/lib/arm64-v8a}
 "$tools/aapt2" compile --dir $app/res -o "$out/res.zip"
 "$tools/aapt2" link -I "$jar" --manifest $app/AndroidManifest.xml --version-code "$code" --version-name "$version" \
     --java "$out/gen" -o "$out/unsigned.apk" "$out/res.zip"
-javac -nowarn --release 11 -cp "$jar" -d "$out/classes" $app/java/*.java "$out"/gen/app/duskhope/client/R.java
+javac -nowarn -encoding UTF-8 --release 11 -cp "$jar" -d "$out/classes" $app/java/*.java "$out"/gen/app/duskhope/client/R.java
 find "$out/classes" -name '*.class' -print0 | xargs -0 "$tools/d8" --release --min-api 26 --lib "$jar" --output "$out/apk"
 "$bin/llvm-strip" -o "$out/apk/lib/arm64-v8a/libduskhope_app.so" "$target/aarch64-linux-android/release/libduskhope_app.so"
 (cd "$out/apk" && zip -qr ../unsigned.apk classes.dex lib)

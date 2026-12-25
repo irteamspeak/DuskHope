@@ -6,6 +6,7 @@ use duskhope_client_core::{devices, AudioSettings, DeviceName, Side};
 use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
+use crate::i18n::tr;
 use crate::theme::{self, ACCENT, MUTED, SUBTLE, TEXT};
 
 #[derive(Default)]
@@ -36,8 +37,8 @@ impl Devices {
     fn choice(&mut self, ui: &mut Ui, side: Side, symbol: &str, found: &[DeviceName], chosen: &mut Option<String>) {
         const SYSTEM: &str = "System default";
         let name = match chosen {
-            None => SYSTEM,
-            Some(id) => found.iter().find(|d| d.id == *id).map_or("Not connected", |d| &d.name),
+            None => tr(SYSTEM),
+            Some(id) => found.iter().find(|d| d.id == *id).map_or(tr("Not connected"), |d| &d.name),
         };
         let open = self.open == Some(side);
         // A menu can't open another one, so the list unfolds in place.
@@ -63,7 +64,7 @@ impl Devices {
         }
         ui.indent(symbol, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let all = [(None, SYSTEM)].into_iter().chain(found.iter().map(|d| (Some(&d.id), d.name.as_str())));
+            let all = [(None, tr(SYSTEM))].into_iter().chain(found.iter().map(|d| (Some(&d.id), d.name.as_str())));
             for (id, name) in all {
                 let on = chosen.as_ref() == id;
                 if row(ui, if on { icon::CHECK } else { "" }, name, if on { ACCENT } else { SUBTLE }).1.clicked() {
@@ -72,7 +73,7 @@ impl Devices {
                 }
             }
             if found.is_empty() {
-                ui.label(RichText::new("Looking for devices…").size(12.0).color(MUTED));
+                ui.label(RichText::new(tr("Looking for devices…")).size(12.0).color(MUTED));
             }
         });
     }

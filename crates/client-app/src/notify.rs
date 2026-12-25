@@ -1,6 +1,10 @@
 //! Notifications of the operating system, for when the user is not looking at the app.
 
-use crate::{session::News, store::Settings};
+use crate::{
+    i18n::{tr, trf},
+    session::News,
+    store::Settings,
+};
 
 /// Longer messages are cut: this is a hint, the chat has the rest.
 const MAX_TEXT: usize = 200;
@@ -33,22 +37,22 @@ pub fn notes(news: &[News], server: &str, settings: &Settings) -> Vec<Note> {
     if let Some((from, text)) = messages.last().filter(|_| settings.notify_messages) {
         let title = match messages.len() {
             1 => from.to_string(),
-            n => format!("{from} (+{} more)", n - 1),
+            n => trf("{} (+{} more)", &[from, &(n - 1).to_string()]),
         };
         out.push(Note { kind: Kind::Message, title, text: short(text) });
     }
     if let Some((from, text)) = news.iter().rev().find_map(|n| if let News::Poked { from, text } = n { Some((from, text)) } else { None }) {
         if settings.notify_messages {
-            out.push(Note { kind: Kind::Poke, title: format!("{from} poked you"), text: short(text) });
+            out.push(Note { kind: Kind::Poke, title: trf("{} poked you", &[from]), text: short(text) });
         }
     }
     let joined: Vec<&str> = news.iter().filter_map(|n| if let News::Joined { name } = n { Some(name.as_str()) } else { None }).collect();
     if !joined.is_empty() && settings.notify_joins {
-        out.push(Note { kind: Kind::Join, title: server.to_string(), text: short(&format!("{} joined your channel", joined.join(", "))) });
+        out.push(Note { kind: Kind::Join, title: server.to_string(), text: short(&trf("{} joined your channel", &[&joined.join(", ")])) });
     }
     // Not a matter of taste: without it, a lost call looks like a quiet one.
     if news.contains(&News::Disconnected) {
-        out.push(Note { kind: Kind::Connection, title: format!("Disconnected from {server}"), text: "Open DuskHope to connect again.".into() });
+        out.push(Note { kind: Kind::Connection, title: trf("Disconnected from {}", &[server]), text: tr("Open DuskHope to connect again.").into() });
     }
     out
 }

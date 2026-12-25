@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::bidi;
+use crate::{bidi, i18n, mirror};
+use egui_phosphor::regular as ph;
 use eframe::egui::{
     self, text::LayoutJob, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, Galley, Rect, Response, Sense, Shape, Stroke,
     Ui, Vec2, WidgetInfo, Role,
@@ -44,26 +45,30 @@ pub fn with_icon(icon: &str, text: &str, size: f32, color: Color32) -> LayoutJob
     let mut job = LayoutJob::default();
     let format = |font| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
     job.append(icon, 0.0, format(icons(size + 2.0)));
-    job.append(text, 7.0, format(regular(size)));
+    job.append(&bidi::apart(text), 7.0, format(regular(size)));
     job
 }
 
-/// Inter is one variable font file, used at two weights. Icons come from Phosphor; scripts Inter
-/// lacks (Persian, Arabic, CJK, …) come from the system's own fonts.
+/// Inter and Vazirmatn (for Persian and Arabic) are one variable font file each, used at two weights.
+/// Icons come from Phosphor; other scripts (CJK, …) come from the system's own fonts.
 fn fonts() -> egui::FontDefinitions {
     static INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
-    let weight = |w: f32| {
-        Arc::new(FontData::from_static(INTER).tweak(egui::FontTweak {
+    static VAZIRMATN: &[u8] = include_bytes!("../assets/Vazirmatn.ttf");
+    let weight = |font: &'static [u8], w: f32| {
+        Arc::new(FontData::from_static(font).tweak(egui::FontTweak {
             coords: egui::epaint::text::VariationCoords::new([(b"wght", w)]),
             ..Default::default()
         }))
     };
     let mut f = egui::FontDefinitions::default();
-    f.font_data.insert("inter".into(), weight(430.0));
-    f.font_data.insert("inter-semibold".into(), weight(620.0));
-    f.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
+    f.font_data.insert("inter".into(), weight(INTER, 430.0));
+    f.font_data.insert("inter-semibold".into(), weight(INTER, 620.0));
+    f.font_data.insert("vazirmatn".into(), weight(VAZIRMATN, 430.0));
+    f.font_data.insert("vazirmatn-semibold".into(), weight(VAZIRMATN, 620.0));
+    f.families.entry(FontFamily::Proportional).or_default().splice(0..0, ["inter".into(), "vazirmatn".into()]);
     let mut bold = f.families[&FontFamily::Proportional].clone();
     bold[0] = "inter-semibold".into();
+    bold[1] = "vazirmatn-semibold".into();
     f.families.insert(semibold_family(), bold);
     // A family of their own: Inter has unrelated glyphs at some of the icons' code points.
     f.font_data.insert("icons".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Regular.font_bytes())));
@@ -136,24 +141,18 @@ pub fn color_for(name: &str) -> Color32 {
 /// One line of text, cut with an ellipsis when wider than `width`. egui caches the result.
 pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
     let layout = |text: &str| {
-        let mut job = LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
+        let mut job = LayoutJob::simple_singleline(bidi::apart(text).into_owned(), font.clone(), color);
         job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, ..Default::default() };
         ui.painter().layout_job(job)
     };
-    if !bidi::has_rtl(text) {
-        return layout(text);
-    }
-    // Cut the end of the text, not whatever ends up on the right.
-    let g = layout(&bidi::visual(text));
-    if !g.elided {
+    let g = layout(text);
+    if !g.elided || !bidi::has_rtl(text) {
         return g;
     }
+    // egui would cut off the start of a word from right to left, not its end.
     let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    let cut = |n: usize| layout(&bidi::visual(&format!("{}…", text[..ends[n]].trim_end())));
-    let fits = ends.partition_point(|&i| {
-        let n = text[..i].chars().count();
-        !cut(n).elided
-    });
+    let cut = |n: usize| layout(&format!("{}…", text[..ends[n]].trim_end()));
+    let fits = ends.partition_point(|&i| !cut(text[..i].chars().count()).elided);
     cut(fits.saturating_sub(1))
 }
 
@@ -190,7 +189,11 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, name: &str, speaking: bool) {
 
 /// The app mark: VoiceTeam's five voice bars in the shape of a V (`BrandMark` on the website).
 /// Dark on white, as there on dark pages; the app icon is the other way round.
-pub fn paint_logo(ui: &Ui, rect: Rect) {
+pub fn paint_logo(ui: &mut Ui, rect: Rect) {
+    mirror::island(ui, true, |ui| draw_logo(ui, rect), |()| rect);
+}
+
+fn draw_logo(ui: &Ui, rect: Rect) {
     let p = ui.painter();
     let s = rect.width() / 32.0;
     let ink = Color32::from_rgb(29, 29, 31);
@@ -210,7 +213,13 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -> Respon
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::same(8), CARD_HOVER);
     }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icons(19.0), color);
+    let g = ui.painter().layout_no_wrap(icon.to_owned(), icons(19.0), color);
+    let mut text = egui::epaint::TextShape::new(Align2::CENTER_CENTER.anchor_size(rect.center(), g.size()).min, g, color);
+    // These point somewhere: forward, back or out.
+    if [ph::ARROW_LEFT, ph::PAPER_PLANE_RIGHT, ph::SIGN_OUT].contains(&icon) {
+        text.underline = mirror::TURNED;
+    }
+    ui.painter().add(text);
     resp.on_hover_text(tip)
 }
 
@@ -229,12 +238,12 @@ pub fn primary_button(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> Res
 
 /// Pick one of a few options, filling the available width.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
+    let (rect, all) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(9), BG);
     let w = (rect.width() - 6.0) / options.len() as f32;
     for (i, (v, text)) in options.iter().enumerate() {
         let seg = Rect::from_min_size(rect.min + egui::vec2(3.0 + w * i as f32, 3.0), egui::vec2(w, rect.height() - 6.0));
-        let resp = ui.interact(seg, ui.scope_id().with(("segment", i)), Sense::click());
+        let resp = ui.interact(seg, all.id.with(i), Sense::click());
         let on = *value == *v;
         resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
         if on {
@@ -312,13 +321,17 @@ pub fn text_box(
     build: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
 ) -> Response {
     if !password {
-        return crate::bidi::edit(ui, id, text, build);
+        return bidi::edit(ui, id, text, build);
     }
-    let edit = build(egui::TextEdit::singleline(text)).password(true);
-    ui.add(match id {
-        Some(id) => edit.id(id),
-        None => edit,
-    })
+    let empty = text.is_empty();
+    let mut edit = build(egui::TextEdit::singleline(text)).password(true);
+    if let Some(id) = id {
+        edit = edit.id(id);
+    }
+    if i18n::rtl() {
+        edit = edit.align(Align2::RIGHT_CENTER);
+    }
+    mirror::island(ui, !empty, |ui| ui.add(edit), |r| r.rect)
 }
 
 /// Around menus and dialogs.

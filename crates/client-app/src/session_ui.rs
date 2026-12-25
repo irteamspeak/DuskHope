@@ -9,6 +9,8 @@ use egui_phosphor::regular as icon;
 
 use crate::{
     bidi, human,
+    i18n::{problem, tr, trf, Lang},
+    mirror,
     music::{Here, Music},
     files::{self, Chosen},
     devices::Devices,
@@ -129,7 +131,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
         if narrow {
             let foot = Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 });
             egui::Panel::bottom("to-chat").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
-                let text = theme::with_icon(icon::CHATS_CIRCLE, "Chat and sounds", 14.0, TEXT);
+                let text = theme::with_icon(icon::CHATS_CIRCLE, tr("Chat and sounds"), 14.0, TEXT);
                 to_chat = ui.add_sized([ui.available_width(), 42.0], egui::Button::new(text)).clicked();
             });
         }
@@ -168,8 +170,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
     }
     egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| {
         let (lines, title, hint) = match s.talk.and_then(|i| s.talks.get_mut(i)) {
-            Some(t) => (&mut t.lines, "No messages yet", "Only the two of you can read what you write here."),
-            None => (s.chat.entry(my_ch).or_default(), "It's quiet in here", "Say something, or send the first message."),
+            Some(t) => (&mut t.lines, tr("No messages yet"), tr("Only the two of you can read what you write here.")),
+            None => (s.chat.entry(my_ch).or_default(), tr("It's quiet in here"), tr("Say something, or send the first message.")),
         };
         if lines.is_empty() {
             theme::empty_state(ui, icon::CHATS_CIRCLE, title, hint);
@@ -186,16 +188,16 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels) -> bool {
 fn server_header(ui: &mut Ui, s: &Session) -> bool {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEADER), Sense::hover());
     let (trust, color, tip) = match &s.client.tls_trust {
-        TlsTrust::CaVerified => ("Verified", GREEN, "Certificate verified by a public CA".to_string()),
-        TlsTrust::Pinned(fp) => ("Secure", GREEN, format!("Matches the certificate pinned on first use\nSHA-256 {fp}")),
-        TlsTrust::NewlyPinned(fp) => ("Secure, new server", GREEN, format!("Self-signed certificate pinned on first use. Compare with the fingerprint your server printed.\nSHA-256 {fp}")),
-        TlsTrust::Unknown if s.client.kind == ServerKind::TeamSpeak => ("TeamSpeak", GREEN, "Connected with the TeamSpeak 3 protocol, encrypted".to_string()),
-        TlsTrust::Unknown => ("Not verified", MUTED, String::new()),
+        TlsTrust::CaVerified => (tr("Verified"), GREEN, tr("Certificate verified by a public CA").to_string()),
+        TlsTrust::Pinned(fp) => (tr("Secure"), GREEN, trf("Matches the certificate pinned on first use\nSHA-256 {}", &[fp])),
+        TlsTrust::NewlyPinned(fp) => (tr("Secure, new server"), GREEN, trf("Self-signed certificate pinned on first use. Compare with the fingerprint your server printed.\nSHA-256 {}", &[fp])),
+        TlsTrust::Unknown if s.client.kind == ServerKind::TeamSpeak => ("TeamSpeak", GREEN, tr("Connected with the TeamSpeak 3 protocol, encrypted").to_string()),
+        TlsTrust::Unknown => (tr("Not verified"), MUTED, String::new()),
     };
     let mut status = trust.to_string();
     let mut color = color;
     if !s.client.voice_connected() {
-        status = "Connecting voice…".into();
+        status = tr("Connecting voice…").into();
         color = theme::AMBER; // amber while voice is not through yet
     } else if let Some(ms) = s.rtt_ms {
         status += &format!(" · {ms:.0} ms");
@@ -210,7 +212,7 @@ fn server_header(ui: &mut Ui, s: &Session) -> bool {
     let button = Rect::from_center_size(Pos2::new(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(32.0));
     // A child does not move our cursor, which must stay at the bottom of the header.
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(button));
-    theme::icon_button(&mut child, icon::SIGN_OUT, "Disconnect", MUTED).clicked()
+    theme::icon_button(&mut child, icon::SIGN_OUT, tr("Disconnect"), MUTED).clicked()
 }
 
 /// Returns true when a chat was picked: the one of our channel, or a private one.
@@ -260,7 +262,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 ui.painter().text(badge.center(), Align2::CENTER_CENTER, t.unread.min(99), theme::semibold(11.0), Color32::WHITE);
             }
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::X, theme::icons(13.0), if close_resp.hovered() { TEXT } else { MUTED });
-            if close_resp.on_hover_text("Close").clicked() {
+            if close_resp.on_hover_text(tr("Close")).clicked() {
                 close = Some(i);
             } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 talk = Some(i);
@@ -407,14 +409,15 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool) -> Option<
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(MUTED));
         let mut percent = volume * 100.0;
-        ui.spacing_mut().slider_width = 108.0;
-        let slider = egui::Slider::new(&mut percent, 0.0..=200.0).step_by(5.0).suffix("%");
-        let r = ui.add(slider).on_hover_text("How loud you hear them. Double-click for normal.");
+        ui.spacing_mut().slider_width = 126.0;
+        let slider = egui::Slider::new(&mut percent, 0.0..=200.0).step_by(5.0).show_value(false);
+        let r = ui.add(slider).on_hover_text(tr("How loud you hear them. Double-click for normal."));
         if r.double_clicked() {
             out = Some(Person::Volume(1.0, true));
         } else if r.changed() || r.drag_stopped() {
             out = Some(Person::Volume(percent / 100.0, !r.dragged()));
         }
+        ui.label(RichText::new(format!("{percent:.0}%")).size(12.5).color(SUBTLE));
     });
     if private {
         let mut button = |symbol, text, person| {
@@ -423,8 +426,8 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool) -> Option<
                 out = Some(person);
             }
         };
-        button(icon::CHAT_CIRCLE, "Private message", Person::Write);
-        button(icon::HAND_POINTING, "Poke", Person::Poke);
+        button(icon::CHAT_CIRCLE, tr("Private message"), Person::Write);
+        button(icon::HAND_POINTING, tr("Poke"), Person::Poke);
     }
     out
 }
@@ -434,10 +437,10 @@ fn question(ctx: &egui::Context, s: &mut Session) {
     let Some(mut ask) = s.ask.take() else { return };
     let (title, hint, button, password, note) = match &ask.what {
         Question::ChannelPassword { channel, wrong } => {
-            let name = s.channels.iter().find(|c| c.id == *channel).map_or("this channel", |c| &c.name);
-            (format!("{name} needs a password"), "Channel password", "Join", true, wrong.then_some("That was not the right password."))
+            let name = s.channels.iter().find(|c| c.id == *channel).map_or(tr("this channel"), |c| &c.name);
+            (trf("{} needs a password", &[name]), tr("Channel password"), tr("Join"), true, wrong.then_some(tr("That was not the right password.")))
         }
-        Question::Poke { user } => (format!("Poke {}", s.name(*user)), "Message (optional)", "Poke", false, None),
+        Question::Poke { user } => (trf("Poke {}", &[&s.name(*user)]), tr("Message (optional)"), tr("Poke"), false, None),
     };
     let (mut done, mut cancel) = (false, false);
     let modal = egui::Modal::new(egui::Id::unique("question")).frame(theme::menu_frame()).show(ctx, |ui| {
@@ -466,7 +469,7 @@ fn question(ctx: &egui::Context, s: &mut Session) {
         done = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
             done |= theme::primary_button(ui, button, egui::vec2(136.0, 36.0), true).clicked();
-            cancel = ui.add_sized([136.0, 36.0], egui::Button::new("Cancel")).clicked();
+            cancel = ui.add_sized([136.0, 36.0], egui::Button::new(tr("Cancel"))).clicked();
         });
     });
     done &= !(password && ask.input.is_empty());
@@ -484,11 +487,11 @@ fn voice_card(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &mut D
     if !errors.is_empty() {
         let broken = |device: &str| errors.iter().any(|e| e.starts_with(device));
         let text = match (broken("microphone"), broken("speakers")) {
-            (true, true) => "No microphone or speakers",
-            (true, false) => "Microphone not available",
-            _ => "Speakers not available",
+            (true, true) => tr("No microphone or speakers"),
+            (true, false) => tr("Microphone not available"),
+            _ => tr("Speakers not available"),
         };
-        theme::notice(ui, icon::WARNING, text, DANGER).on_hover_text(errors.join("\n"));
+        theme::notice(ui, icon::WARNING, text, DANGER).on_hover_text(errors.iter().map(|e| problem(e)).collect::<Vec<_>>().join("\n"));
         ui.add_space(6.0);
     }
     if c.mode() == MicMode::Ptt {
@@ -499,7 +502,7 @@ fn voice_card(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &mut D
         }
         let on = c.transmitting();
         ui.painter().rect_filled(r, CornerRadius::same(9), if on { GREEN.gamma_multiply(0.25) } else if resp.hovered() { CARD_HOVER } else { CARD });
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, if cfg!(target_os = "android") { "Hold to talk" } else { "Hold to talk, or hold the ` key" }, theme::regular(12.5), if on { GREEN } else { SUBTLE });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, if cfg!(target_os = "android") { tr("Hold to talk") } else { tr("Hold to talk, or hold the ` key") }, theme::regular(12.5), if on { GREEN } else { SUBTLE });
         ui.add_space(6.0);
     }
     Frame::new().fill(BG).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
@@ -510,24 +513,24 @@ fn voice_card(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &mut D
             let (r, _) = ui.allocate_exact_size(egui::vec2(w, 36.0), Sense::hover());
             theme::paint_avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 17.0, r.center().y), egui::Vec2::splat(32.0)), &name, talking);
             let (status, color) = match (deaf, muted, talking) {
-                (true, ..) => ("Deafened", DANGER),
-                (_, _, true) => ("Speaking", GREEN),
-                (_, true, _) => ("Muted", DANGER),
+                (true, ..) => (tr("Deafened"), DANGER),
+                (_, _, true) => (tr("Speaking"), GREEN),
+                (_, true, _) => (tr("Muted"), DANGER),
                 _ => (mode_name(c.mode()), MUTED),
             };
             let x = r.left() + 42.0;
             theme::paint_line(ui, Pos2::new(x, r.center().y - 8.0), &name, theme::semibold(13.5), TEXT, r.right() - x);
             theme::paint_line(ui, Pos2::new(x, r.center().y + 9.0), status, theme::regular(11.5), color, r.right() - x);
 
-            let (i, tip, col) = if muted { (icon::MICROPHONE_SLASH, "Unmute", DANGER) } else { (icon::MICROPHONE, "Mute", SUBTLE) };
+            let (i, tip, col) = if muted { (icon::MICROPHONE_SLASH, tr("Unmute"), DANGER) } else { (icon::MICROPHONE, tr("Mute"), SUBTLE) };
             if theme::icon_button(ui, i, tip, col).clicked() {
                 c.set_muted(!muted);
             }
-            let (i, tip, col) = if deaf { (icon::SPEAKER_SLASH, "Undeafen", DANGER) } else { (icon::HEADPHONES, "Deafen", SUBTLE) };
+            let (i, tip, col) = if deaf { (icon::SPEAKER_SLASH, tr("Undeafen"), DANGER) } else { (icon::HEADPHONES, tr("Deafen"), SUBTLE) };
             if theme::icon_button(ui, i, tip, col).clicked() {
                 c.set_deafened(!deaf);
             }
-            let gear = theme::icon_button(ui, icon::GEAR_SIX, "Voice settings", SUBTLE);
+            let gear = theme::icon_button(ui, icon::GEAR_SIX, tr("Voice settings"), SUBTLE);
             if gear.clicked() && CHOOSE_DEVICES {
                 devices.look(ui.ctx());
             }
@@ -542,7 +545,7 @@ fn voice_card(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &mut D
                 .show(|ui| {
                     egui::ScrollArea::vertical().max_height(room.max(200.0)).min_scrolled_height(room.max(200.0)).show(ui, |ui| {
                         voice_settings(ui, s, settings, devices);
-                        notification_settings(ui, settings);
+                        general_settings(ui, settings);
                     });
                 });
         });
@@ -551,9 +554,9 @@ fn voice_card(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &mut D
 
 fn mode_name(m: MicMode) -> &'static str {
     match m {
-        MicMode::Open => "Always on",
-        MicMode::Vad => "Voice activated",
-        MicMode::Ptt => "Push to talk",
+        MicMode::Open => tr("Always on"),
+        MicMode::Vad => tr("Voice activated"),
+        MicMode::Ptt => tr("Push to talk"),
     }
 }
 
@@ -564,27 +567,27 @@ fn voice_settings(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &m
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.set_width(244.0);
     let c = &s.client;
-    ui.label(RichText::new("Send my voice").font(theme::semibold(13.5)));
+    ui.label(RichText::new(tr("Send my voice")).font(theme::semibold(13.5)));
     let mut mode = c.mode();
-    theme::segmented(ui, &mut mode, &[(MicMode::Vad, "Voice"), (MicMode::Ptt, "Push to talk"), (MicMode::Open, "Always")]);
+    theme::segmented(ui, &mut mode, &[(MicMode::Vad, tr("Voice")), (MicMode::Ptt, tr("Push to talk")), (MicMode::Open, tr("Always"))]);
     if mode != c.mode() {
         c.set_mode(mode);
     }
     let hint = match mode {
-        MicMode::Vad => "Sends when you are louder than the marker. Drag it just above your background noise.",
-        MicMode::Ptt => "Sends only while you hold the ` key or the button.",
-        MicMode::Open => "Sends all the time.",
+        MicMode::Vad => tr("Sends when you are louder than the marker. Drag it just above your background noise."),
+        MicMode::Ptt => tr("Sends only while you hold the ` key or the button."),
+        MicMode::Open => tr("Sends all the time."),
     };
     ui.add_space(4.0);
-    ui.label(RichText::new("Microphone").font(theme::semibold(13.5)));
+    ui.label(RichText::new(tr("Microphone")).font(theme::semibold(13.5)));
     level_meter(ui, s, mode == MicMode::Vad);
     ui.label(RichText::new(hint).size(12.0).color(MUTED));
     let before = settings.audio.clone();
-    ui.checkbox(&mut settings.audio.noise, "Reduce background noise").on_hover_text("Turn it off to send music through your microphone.");
-    ui.checkbox(&mut settings.audio.echo, "Cancel echo").on_hover_text("Keeps what your speakers play out of your microphone.");
+    ui.checkbox(&mut settings.audio.noise, tr("Reduce background noise")).on_hover_text(tr("Turn it off to send music through your microphone."));
+    ui.checkbox(&mut settings.audio.echo, tr("Cancel echo")).on_hover_text(tr("Keeps what your speakers play out of your microphone."));
     if CHOOSE_DEVICES {
         ui.add_space(4.0);
-        ui.label(RichText::new("Devices").font(theme::semibold(13.5)));
+        ui.label(RichText::new(tr("Devices")).font(theme::semibold(13.5)));
         devices.ui(ui, &mut settings.audio);
     }
     if settings.audio != before {
@@ -594,16 +597,34 @@ fn voice_settings(ui: &mut Ui, s: &Session, settings: &mut Settings, devices: &m
     ui.ctx().request_repaint_after(Duration::from_millis(33)); // the meter is live
 }
 
-fn notification_settings(ui: &mut Ui, settings: &mut Settings) {
+fn general_settings(ui: &mut Ui, settings: &mut Settings) {
     let before = settings.clone();
     ui.add_space(4.0);
-    ui.label(RichText::new("Notifications").font(theme::semibold(13.5)));
-    ui.checkbox(&mut settings.notify_messages, "New messages");
-    ui.checkbox(&mut settings.notify_joins, "Somebody joins my channel");
-    ui.label(RichText::new("Only while you are in another app.").size(12.0).color(MUTED));
+    ui.label(RichText::new(tr("Notifications")).font(theme::semibold(13.5)));
+    ui.checkbox(&mut settings.notify_messages, tr("New messages"));
+    ui.checkbox(&mut settings.notify_joins, tr("Somebody joins my channel"));
+    ui.label(RichText::new(tr("Only while you are in another app.")).size(12.0).color(MUTED));
+    ui.add_space(4.0);
+    ui.label(RichText::new(tr("Language")).font(theme::semibold(13.5)));
+    let mut language = Lang::now();
+    theme::segmented(ui, &mut language, &[(Lang::English, ENGLISH), (Lang::Persian, PERSIAN)]);
+    if language != Lang::now() {
+        speak(ui.ctx(), settings, language);
+    }
     if *settings != before {
         settings.save();
     }
+}
+
+/// Every language in itself, for those who can't read the other one.
+pub const ENGLISH: &str = "English";
+pub const PERSIAN: &str = "فارسی";
+
+/// Switch the language. The caller saves the settings.
+pub fn speak(ctx: &egui::Context, settings: &mut Settings, language: Lang) {
+    settings.language = Some(language);
+    language.set();
+    mirror::reset(ctx);
 }
 
 /// Microphone level, and the voice activation threshold as a marker on the same scale.
@@ -640,12 +661,12 @@ fn talk_header(ui: &mut Ui, s: &mut Session, i: usize, panels: &mut Panels, narr
         let r = ui.max_rect();
         theme::hline(ui, r.x_range().expand(16.0), r.bottom() - 0.5);
         ui.horizontal_centered(|ui| {
-            if theme::icon_button(ui, icon::ARROW_LEFT, if narrow { "Channels" } else { "Back to the channel" }, TEXT).clicked() {
+            if theme::icon_button(ui, icon::ARROW_LEFT, if narrow { tr("Channels") } else { tr("Back to the channel") }, TEXT).clicked() {
                 (panels.chat, s.talk) = (false, None);
             }
             let title = theme::line(ui, &s.talks[i].name, theme::semibold(16.0), TEXT, ui.available_width() - 130.0);
             ui.label(title);
-            ui.label(RichText::new("Private").size(12.0).color(MUTED));
+            ui.label(RichText::new(tr("Private")).size(12.0).color(MUTED));
         });
     });
 }
@@ -660,13 +681,13 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
             let people = s.users.values().filter(|u| u.channel == my_ch).count();
             if !narrow {
                 ui.label(RichText::new(icon::SPEAKER_SIMPLE_HIGH).font(theme::icons(19.0)).color(MUTED));
-            } else if theme::icon_button(ui, icon::ARROW_LEFT, "Channels", TEXT).clicked() {
+            } else if theme::icon_button(ui, icon::ARROW_LEFT, tr("Channels"), TEXT).clicked() {
                 panels.chat = false;
             }
             let dock = &mut panels.dock;
             let title = theme::line(ui, name, theme::semibold(16.0), TEXT, ui.available_width() - if narrow { 220.0 } else { 300.0 });
             ui.label(title);
-            ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text("People in this channel");
+            ui.label(theme::with_icon(icon::USERS, &people.to_string(), 13.0, MUTED)).on_hover_text(tr("People in this channel"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut toggle = |ui: &mut Ui, i: &str, tip: &str, d: Dock| {
                     let on = *dock == Some(d);
@@ -675,16 +696,16 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                     }
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
-                toggle(ui, icon::CONFETTI, "Soundboard", Dock::Sounds);
+                toggle(ui, icon::CONFETTI, tr("Soundboard"), Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
-                    toggle(ui, icon::MUSIC_NOTES, "Music bot", Dock::Music);
+                    toggle(ui, icon::MUSIC_NOTES, tr("Music bot"), Dock::Music);
                     crate::key::button(ui, &s.client, &mut s.key, narrow);
                 }
                 let files: Vec<&FileInfo> = s.files.iter().filter(|f| f.channel == my_ch).collect();
                 if files.is_empty() {
                     return;
                 }
-                let b = ui.button(theme::with_icon(icon::FILE, &files.len().to_string(), 13.0, TEXT)).on_hover_text("Files shared here");
+                let b = ui.button(theme::with_icon(icon::FILE, &files.len().to_string(), 13.0, TEXT)).on_hover_text(tr("Files shared here"));
                 egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(320.0).show(|ui| {
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         for f in files.iter().rev() {
@@ -712,7 +733,7 @@ fn file_row(ui: &mut Ui, f: &FileInfo, from: &str) -> bool {
     theme::paint_line(ui, Pos2::new(r.left() + 40.0, r.center().y - 9.0), &f.name, theme::regular(13.5), TEXT, r.width() - 80.0);
     theme::paint_line(ui, Pos2::new(r.left() + 40.0, r.center().y + 9.0), &format!("{} · {from}", human(f.size)), theme::regular(12.0), MUTED, r.width() - 80.0);
     ui.painter().text(Pos2::new(r.right() - 20.0, r.center().y), Align2::CENTER_CENTER, icon::DOWNLOAD_SIMPLE, theme::icons(18.0), if resp.hovered() { TEXT } else { MUTED });
-    resp.on_hover_text("Download").clicked()
+    resp.on_hover_text(tr("Download")).clicked()
 }
 
 fn transfers(ui: &mut Ui, s: &mut Session) {
@@ -720,14 +741,14 @@ fn transfers(ui: &mut Ui, s: &mut Session) {
     for (i, t) in s.transfers.iter().map(|m| &m.now).enumerate() {
         ui.horizontal(|ui| {
             if let Some(e) = &t.error {
-                if theme::icon_button(ui, icon::X, "Dismiss", MUTED).clicked() {
+                if theme::icon_button(ui, icon::X, tr("Dismiss"), MUTED).clicked() {
                     dismiss = Some(i);
                 }
-                ui.label(RichText::new(format!("{} failed: {e}", t.name)).size(12.5).color(DANGER));
+                ui.label(RichText::new(trf("{} failed: {}", &[&t.name, &problem(e)])).size(12.5).color(DANGER));
                 return;
             }
-            let verb = if t.upload { "Uploading" } else { "Downloading" };
-            ui.label(RichText::new(format!("{verb} {}", t.name)).size(12.5).color(SUBTLE));
+            let text = if t.upload { trf("Uploading {}", &[&t.name]) } else { trf("Downloading {}", &[&t.name]) };
+            ui.label(RichText::new(text).size(12.5).color(SUBTLE));
             let part = if t.total > 0 { t.done as f32 / t.total as f32 } else { 0.0 };
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
             ui.painter().rect_filled(r, CornerRadius::same(3), CARD);
@@ -748,40 +769,39 @@ fn composer(ui: &mut Ui, s: &mut Session) {
     let to = talk.map(|i| s.talks[i].user);
     let files = s.client.supports_files() && talk.is_none();
     let (input, hint) = match talk.map(|i| &mut s.talks[i]) {
-        Some(t) => (&mut t.input, format!("Message {}", t.name)),
-        None => (&mut s.input, "Message this channel".to_string()),
+        Some(t) => (&mut t.input, trf("Message {}", &[&t.name])),
+        None => (&mut s.input, tr("Message this channel").to_string()),
     };
     egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
         if to == Some(None) {
-            ui.label(RichText::new("They are no longer connected.").color(MUTED));
+            ui.label(RichText::new(tr("They are no longer connected.")).color(MUTED));
             return;
         }
         if input.len() > max {
             let over = (input.len() * 100).div_ceil(max) - 100;
-            theme::notice(ui, icon::WARNING, &format!("This message is {over}% too long. Shorten it, or send it in parts."), DANGER);
+            theme::notice(ui, icon::WARNING, &trf("This message is {}% too long. Shorten it, or send it in parts.", &[&over.to_string()]), DANGER);
             ui.add_space(6.0);
         }
         Frame::new().fill(CARD).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if files {
-                    attach = theme::icon_button(ui, icon::PAPERCLIP, "Share a file in this channel", MUTED).clicked();
+                    attach = theme::icon_button(ui, icon::PAPERCLIP, tr("Share a file in this channel"), MUTED).clicked();
                 }
                 let width = ui.available_width() - 34.0;
                 let r = bidi::edit(ui, Some(egui::Id::unique(("composer", talk))), input, |edit| {
                     edit.hint_text(RichText::new(hint).color(MUTED))
                         .desired_width(width)
-                        .margin(egui::vec2(8.0, 0.0))
                         .min_size(egui::vec2(0.0, 32.0))
                         .align(Align2::LEFT_CENTER)
-                        .frame(Frame::NONE)
+                        .frame(Frame::new().inner_margin(Margin::symmetric(8, 0)))
                 });
                 if std::mem::take(&mut s.focus_composer) {
                     r.request_focus();
                 }
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let ready = !input.trim().is_empty() && input.len() <= max;
-                let clicked = theme::icon_button(ui, icon::PAPER_PLANE_RIGHT, "Send", if ready { ACCENT } else { MUTED }).clicked();
+                let clicked = theme::icon_button(ui, icon::PAPER_PLANE_RIGHT, tr("Send"), if ready { ACCENT } else { MUTED }).clicked();
                 send = ready && (clicked || enter);
                 if clicked || enter {
                     r.request_focus();
@@ -834,17 +854,16 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool) {
     let text_width = width - TEXT_X - 20.0;
     let body = |ui: &mut Ui, top: f32, size: f32, color: Color32| {
         ui.add_space(top);
-        let shown = bidi::visual_wrapped(ui, &l.text, theme::regular(size), text_width);
-        let reordered = matches!(shown, std::borrow::Cow::Owned(_));
-        let text = RichText::new(shown).size(size).color(color);
+        let label = egui::Label::new(RichText::new(bidi::apart(&l.text)).size(size).color(color)).wrap();
         ui.horizontal_top(|ui| {
             ui.add_space(TEXT_X);
             ui.allocate_ui(egui::vec2(text_width, 0.0), |ui| {
-                let r = ui.add(egui::Label::new(text).wrap());
-                // Selecting would copy the words in drawing order.
-                if reordered {
-                    r.context_menu(|ui| {
-                        if ui.button(theme::with_icon(icon::COPY, "Copy message", 13.5, TEXT)).clicked() {
+                if !bidi::has_rtl(&l.text) {
+                    mirror::island(ui, true, |ui| ui.add(label), |r| r.rect);
+                } else {
+                    // Its words are not where egui thinks they are, so it can't be selected.
+                    ui.add(label.selectable(false).sense(Sense::click())).context_menu(|ui| {
+                        if ui.button(theme::with_icon(icon::COPY, tr("Copy message"), 13.5, TEXT)).clicked() {
                             ui.ctx().copy_text(l.text.clone());
                             ui.close();
                         }

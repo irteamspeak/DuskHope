@@ -1,0 +1,522 @@
+//! The app's languages. Texts are written in English where they are used, wrapped in [`tr`] or [`trf`],
+//! and looked up here. A test finds the ones that are missing.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::bidi;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    English,
+    Persian,
+}
+
+static PERSIAN: AtomicBool = AtomicBool::new(false);
+
+impl Lang {
+    /// The system's language, if we have it.
+    pub fn of_system() -> Self {
+        #[cfg(target_os = "android")]
+        let system = crate::android::system_language();
+        #[cfg(not(target_os = "android"))]
+        let system = sys_locale::get_locale().unwrap_or_default();
+        Self::named(&system)
+    }
+
+    fn named(locale: &str) -> Self {
+        match locale.split(['-', '_', '.']).next() {
+            Some("fa") => Self::Persian,
+            _ => Self::English,
+        }
+    }
+
+    pub fn now() -> Self {
+        if PERSIAN.load(Ordering::Relaxed) { Self::Persian } else { Self::English }
+    }
+
+    /// Use it from now on.
+    pub fn set(self) {
+        PERSIAN.store(self == Self::Persian, Ordering::Relaxed);
+        #[cfg(target_os = "android")]
+        crate::android::use_persian(self == Self::Persian);
+    }
+}
+
+/// Whether the screen runs from right to left.
+pub fn rtl() -> bool {
+    Lang::now() == Lang::Persian
+}
+
+/// The text in the user's language.
+pub fn tr(text: &'static str) -> &'static str {
+    match Lang::now() {
+        Lang::English => text,
+        Lang::Persian => persian(text).unwrap_or(text),
+    }
+}
+
+/// The same, with every `{}` replaced by the next of `values`.
+pub fn trf(text: &'static str, values: &[&str]) -> String {
+    fill(tr(text), values, rtl())
+}
+
+fn fill(text: &str, values: &[&str], rtl: bool) -> String {
+    let mut out = String::new();
+    if rtl {
+        out.push('\u{200F}'); // also when it starts with an English name
+    }
+    let mut values = values.iter();
+    for (i, piece) in text.split("{}").enumerate() {
+        if i > 0 {
+            let value = values.next().copied().unwrap_or_default();
+            // A name keeps its own direction, whatever is around it.
+            if rtl {
+                out.push('\u{2068}');
+                out.push_str(value);
+                out.push('\u{2069}');
+            } else {
+                out.push_str(value);
+            }
+        }
+        out.push_str(piece);
+    }
+    bidi::apart(&out).into_owned()
+}
+
+/// A problem reported by the engine or a server. Those come in English; what we don't know stays so.
+pub fn problem(text: &str) -> String {
+    match Lang::now() {
+        Lang::English => text.to_string(),
+        Lang::Persian => persian_problem(text).unwrap_or_else(|| text.to_string()),
+    }
+}
+
+fn persian_problem(text: &str) -> Option<String> {
+    if let Some((_, fa)) = PROBLEMS.iter().find(|(en, _)| *en == text) {
+        return Some(fa.to_string());
+    }
+    // "what: why"
+    let (what, why) = text.split_once(": ")?;
+    let (_, fa) = PROBLEMS.iter().find(|(en, _)| *en == what)?;
+    let why = persian_problem(why).unwrap_or_else(|| why.to_string());
+    Some(fill(&format!("{fa}: {{}}"), &[&why], true))
+}
+
+fn persian(text: &str) -> Option<&'static str> {
+    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    TABLE.get_or_init(|| PERSIAN_TEXTS.iter().copied().collect()).get(text).copied()
+}
+
+/// What the engine, the server and the libraries under them say.
+const PROBLEMS: &[(&str, &str)] = &[
+    ("server refused login", "سرور ورود را نپذیرفت"),
+    ("wrong password", "رمز اشتباه است"),
+    ("too many wrong passwords, try again in a minute", "رمز اشتباه زیاد وارد شده، یک دقیقهٔ دیگر امتحان کن"),
+    ("connection closed", "ارتباط بسته شد"),
+    ("connection lost, reconnecting…", "ارتباط قطع شد، در حال وصل شدن دوباره…"),
+    ("could not switch channel", "تغییر کانال انجام نشد"),
+    ("message not sent", "پیام فرستاده نشد"),
+    ("The server refused the key", "سرور کلید را نپذیرفت"),
+    ("The key was not sent", "کلید فرستاده نشد"),
+    ("the server did not answer", "سرور جواب نداد"),
+    ("The server did not answer. Try again.", "سرور جواب نداد. دوباره امتحان کن."),
+    ("Connection lost before the server answered. Try again.", "پیش از جواب سرور ارتباط قطع شد. دوباره امتحان کن."),
+    ("microphone", "میکروفون"),
+    ("speakers", "بلندگو"),
+    ("no microphone found", "میکروفونی پیدا نشد"),
+    ("no speakers found", "بلندگویی پیدا نشد"),
+    ("cannot open file", "فایل باز نشد"),
+    ("not a supported audio file", "این نوع فایل صوتی پشتیبانی نمی‌شود"),
+    ("no audio in this file", "این فایل صدایی ندارد"),
+    ("unknown audio codec", "نوع صدای این فایل شناخته نشد"),
+    ("unsupported audio codec", "نوع صدای این فایل پشتیبانی نمی‌شود"),
+    ("unsupported audio format", "نوع صدای این فایل پشتیبانی نمی‌شود"),
+    ("damaged audio file", "فایل صوتی خراب است"),
+    ("longer than 120 seconds", "از ۲ دقیقه بلندتر است"),
+];
+
+const PERSIAN_TEXTS: &[(&str, &str)] = &[
+    // The connect screen
+    ("Saved connections", "اتصال‌های ذخیره‌شده"),
+    ("New connection", "اتصال جدید"),
+    ("Servers you connect to will show up here.", "سرورهایی که به آن‌ها وصل می‌شوی اینجا می‌آیند."),
+    ("Join a TeamSpeak or DuskHope server.", "به یک سرور TeamSpeak یا DuskHope وصل شو."),
+    ("Server address", "آدرس سرور"),
+    ("Nickname", "نام مستعار"),
+    ("How others see you", "نامی که دیگران می‌بینند"),
+    ("Server password", "رمز سرور"),
+    ("Leave empty if there is none", "اگر رمز ندارد خالی بگذار"),
+    ("Connection name", "نام اتصال"),
+    ("Optional", "اختیاری"),
+    ("Save this connection", "ذخیرهٔ این اتصال"),
+    ("Connect", "اتصال"),
+    ("Connecting…", "در حال اتصال…"),
+    ("Version {} is out. Download it", "نسخهٔ {} آمده است. دانلود کن"),
+    ("Remove", "حذف"),
+    ("Disconnected: {}", "ارتباط قطع شد: {}"),
+    ("Saved passwords are unavailable: {}", "رمزهای ذخیره‌شده در دسترس نیستند: {}"),
+    ("Password not saved: {}", "رمز ذخیره نشد: {}"),
+    (
+        "You are banned from this server. If you just reconnected several times, wait a few minutes.",
+        "از این سرور بن شده‌ای. اگر همین حالا چند بار پشت سر هم وصل شدی، چند دقیقه صبر کن.",
+    ),
+    ("Too many connection attempts. Wait a few minutes, then try again.", "تلاش برای اتصال زیاد بود. چند دقیقه صبر کن و دوباره امتحان کن."),
+    ("Wrong server password.", "رمز سرور اشتباه است."),
+    ("This server is full.", "این سرور پر است."),
+    ("This nickname is already in use. Pick another one.", "این نام مستعار را کس دیگری دارد. یکی دیگر انتخاب کن."),
+    ("You are already connected to this server too many times.", "اتصال‌های هم‌زمان تو به این سرور بیش از حد مجاز است."),
+    ("The server did not accept this nickname. Use 3 to 30 characters.", "سرور این نام مستعار را نپذیرفت. باید ۳ تا ۳۰ حرف باشد."),
+    ("The server did not answer. Check the address, or try again in a moment.", "سرور جواب نداد. آدرس را بررسی کن یا کمی بعد دوباره امتحان کن."),
+    ("No server found at this address. Check it for typos.", "سروری با این آدرس پیدا نشد. ببین درست نوشته شده باشد."),
+    ("Nothing is running at this address and port.", "روی این آدرس و پورت چیزی اجرا نمی‌شود."),
+    // The channels
+    ("Chat and sounds", "گفتگو و صداها"),
+    ("Verified", "تأییدشده"),
+    ("Certificate verified by a public CA", "گواهی سرور را یک مرجع عمومی تأیید کرده است"),
+    ("Secure", "امن"),
+    ("Matches the certificate pinned on first use\nSHA-256 {}", "همان گواهی اتصال اول است\nSHA-256 {}"),
+    ("Secure, new server", "امن، سرور جدید"),
+    (
+        "Self-signed certificate pinned on first use. Compare with the fingerprint your server printed.\nSHA-256 {}",
+        "گواهی را خود سرور امضا کرده و در اتصال اول ذخیره شد. آن را با اثر انگشتی که سرورت نشان داده مقایسه کن.\nSHA-256 {}",
+    ),
+    ("Connected with the TeamSpeak 3 protocol, encrypted", "اتصال رمزگذاری‌شده با پروتکل TeamSpeak 3"),
+    ("Not verified", "تأییدنشده"),
+    ("Connecting voice…", "در حال وصل کردن صدا…"),
+    ("Disconnect", "قطع اتصال"),
+    ("Close", "بستن"),
+    ("How loud you hear them. Double-click for normal.", "صدای این نفر را چقدر بلند می‌شنوی. برای حالت عادی دوبار کلیک کن."),
+    ("Private message", "پیام خصوصی"),
+    ("Poke", "پوک"),
+    ("Poke {}", "پوک کردن {}"),
+    ("Message (optional)", "پیام (اختیاری)"),
+    ("this channel", "این کانال"),
+    ("{} needs a password", "{} رمز می‌خواهد"),
+    ("Channel password", "رمز کانال"),
+    ("Join", "ورود"),
+    ("Cancel", "انصراف"),
+    ("That was not the right password.", "رمز درست نبود."),
+    // Our own voice
+    ("No microphone or speakers", "میکروفون و بلندگو در دسترس نیستند"),
+    ("Microphone not available", "میکروفون در دسترس نیست"),
+    ("Speakers not available", "بلندگو در دسترس نیست"),
+    ("Hold to talk", "برای حرف زدن نگه دار"),
+    ("Hold to talk, or hold the ` key", "برای حرف زدن این را نگه دار یا کلید ` را"),
+    ("Deafened", "صدا بسته"),
+    ("Speaking", "در حال صحبت"),
+    ("Muted", "میکروفون بسته"),
+    ("Mute", "بستن میکروفون"),
+    ("Unmute", "باز کردن میکروفون"),
+    ("Deafen", "بستن صدای همه"),
+    ("Undeafen", "باز کردن صدای همه"),
+    ("Voice settings", "تنظیمات صدا"),
+    ("Always on", "همیشه روشن"),
+    ("Voice activated", "فعال با صدا"),
+    ("Push to talk", "با دکمه"),
+    ("Send my voice", "ارسال صدای من"),
+    ("Voice", "با صدا"),
+    ("Always", "همیشه"),
+    (
+        "Sends when you are louder than the marker. Drag it just above your background noise.",
+        "وقتی صدایت از نشانگر بلندتر باشد فرستاده می‌شود. نشانگر را کمی بالاتر از صدای محیط بگذار.",
+    ),
+    ("Sends only while you hold the ` key or the button.", "فقط وقتی کلید ` یا دکمه را نگه داری فرستاده می‌شود."),
+    ("Sends all the time.", "همیشه فرستاده می‌شود."),
+    ("Microphone", "میکروفون"),
+    ("Reduce background noise", "کاهش صدای محیط"),
+    ("Turn it off to send music through your microphone.", "برای فرستادن موسیقی از میکروفون، خاموشش کن."),
+    ("Cancel echo", "حذف اکو"),
+    ("Keeps what your speakers play out of your microphone.", "نمی‌گذارد صدای بلندگو به میکروفون برگردد."),
+    ("Devices", "دستگاه‌ها"),
+    ("System default", "پیش‌فرض سیستم"),
+    ("Not connected", "وصل نیست"),
+    ("Looking for devices…", "در حال جستجوی دستگاه‌ها…"),
+    ("Notifications", "اعلان‌ها"),
+    ("New messages", "پیام‌های جدید"),
+    ("Somebody joins my channel", "ورود کسی به کانال من"),
+    ("Only while you are in another app.", "فقط وقتی در برنامهٔ دیگری هستی."),
+    ("Language", "زبان"),
+    // The chat
+    ("No messages yet", "هنوز پیامی نیست"),
+    ("Only the two of you can read what you write here.", "نوشته‌های اینجا را فقط شما دو نفر می‌بینید."),
+    ("It's quiet in here", "اینجا ساکت است"),
+    ("Say something, or send the first message.", "چیزی بگو یا اولین پیام را بفرست."),
+    ("Channels", "کانال‌ها"),
+    ("Back to the channel", "برگشت به کانال"),
+    ("Private", "خصوصی"),
+    ("People in this channel", "افراد این کانال"),
+    ("Soundboard", "ساندبورد"),
+    ("Music bot", "ربات موسیقی"),
+    ("Files shared here", "فایل‌های این کانال"),
+    ("Download", "دانلود"),
+    ("Dismiss", "بستن پیام"),
+    ("{} failed: {}", "{} انجام نشد: {}"),
+    ("Uploading {}", "در حال ارسال {}"),
+    ("Downloading {}", "در حال دانلود {}"),
+    ("Message {}", "پیام به {}"),
+    ("Message this channel", "پیام به این کانال"),
+    ("They are no longer connected.", "دیگر وصل نیست."),
+    ("This message is {}% too long. Shorten it, or send it in parts.", "این پیام {}% بلندتر از حد مجاز است. کوتاهش کن یا چند تکه بفرست."),
+    ("Share a file in this channel", "فرستادن فایل در این کانال"),
+    ("Send", "ارسال"),
+    ("Copy message", "کپی پیام"),
+    ("Connected again", "دوباره وصل شد"),
+    ("{} connected", "{} وصل شد"),
+    ("{} disconnected", "{} رفت"),
+    ("{} joined the channel", "{} به کانال آمد"),
+    ("{} poked you", "{} تو را پوک کرد"),
+    ("{} poked you: {}", "{} تو را پوک کرد: {}"),
+    ("{} shared “{}”", "{} فایل «{}» را فرستاد"),
+    ("Server: {}", "سرور: {}"),
+    // Notifications of the system
+    ("{} (+{} more)", "{} (و {} پیام دیگر)"),
+    ("{} joined your channel", "{} به کانال تو آمد"),
+    ("Disconnected from {}", "ارتباط با {} قطع شد"),
+    ("Open DuskHope to connect again.", "برای اتصال دوباره DuskHope را باز کن."),
+    // The admin key
+    ("Admin key", "کلید ادمین"),
+    ("Enter a privilege key for this server", "کلید ادمین این سرور را وارد کن"),
+    ("Admin (privilege) key", "کلید ادمین (Privilege Key)"),
+    ("Paste the key here", "کلید را اینجا بچسبان"),
+    ("Waiting for the server…", "در انتظار جواب سرور…"),
+    ("Use key", "استفاده از کلید"),
+    ("Key accepted.", "کلید پذیرفته شد."),
+    ("Your server groups: {}", "گروه‌های تو در سرور: {}"),
+    (
+        "The group belongs to this device's TeamSpeak identity. Keep this file, or you will need a new key:\n{}",
+        "این گروه به هویت TeamSpeak همین دستگاه داده شده است. این فایل را نگه دار، وگرنه کلید تازه لازم داری:\n{}",
+    ),
+    (
+        "Your TeamSpeak identity could not be saved: the group will be lost when you close DuskHope.",
+        "هویت TeamSpeak تو ذخیره نشد: با بستن DuskHope این گروه از دست می‌رود.",
+    ),
+    // The soundboard
+    ("soundboard not saved: {}", "ساندبورد ذخیره نشد: {}"),
+    ("{} is used by another app or not available here", "{} را برنامهٔ دیگری گرفته یا اینجا در دسترس نیست"),
+    ("Add sounds: MP3, WAV, OGG, FLAC, M4A or AAC, up to 2 minutes", "افزودن صدا: MP3، WAV، OGG، FLAC، M4A یا AAC، تا ۲ دقیقه"),
+    ("My sounds", "صداهای من"),
+    ("Add audio files, up to 2 minutes each", "فایل صوتی اضافه کن، هر کدام تا ۲ دقیقه"),
+    ("Drop audio files here, or", "فایل‌های صوتی را اینجا رها کن، یا"),
+    ("No sounds yet", "هنوز صدایی نیست"),
+    ("Choose files", "انتخاب فایل"),
+    ("Find a sound", "جستجوی صدا"),
+    ("Drop to add to your soundboard", "رها کن تا به ساندبورد اضافه شود"),
+    ("How loud everyone hears your sounds", "بقیه صداهایت را چقدر بلند می‌شنوند"),
+    ("Off: only the others in the channel hear them", "خاموش: فقط بقیهٔ کانال می‌شنوند"),
+    ("I hear them too", "خودم هم بشنوم"),
+    ("Stop all", "توقف همه"),
+    ("Nothing found", "چیزی پیدا نشد"),
+    ("Sounds", "صداها"),
+    ("Other sounds", "صداهای دیگر"),
+    ("Favorites", "برگزیده‌ها"),
+    ("Edit sound", "ویرایش صدا"),
+    ("Back to the soundboard", "برگشت به ساندبورد"),
+    ("Name", "نام"),
+    ("Emoji", "ایموجی"),
+    ("Volume", "بلندی صدا"),
+    ("Part to play: {} s of {} s", "بخشی که پخش می‌شود: {} از {} ثانیه"),
+    ("Stop", "توقف"),
+    ("Preview", "پیش‌نمایش"),
+    ("Only you hear this", "فقط خودت می‌شنوی"),
+    ("Play all of it", "پخش کامل"),
+    ("Hotkey, also works in games", "کلید میانبر، داخل بازی هم کار می‌کند"),
+    ("Press the keys…", "کلیدها را بزن…"),
+    ("Set a hotkey", "تعیین کلید میانبر"),
+    ("Remove the hotkey", "حذف کلید میانبر"),
+    ("Use a letter, a number or F1 to F24", "یک حرف انگلیسی، عدد یا F1 تا F24 بزن"),
+    ("Add Ctrl, Alt or Cmd, or use an F key", "همراه Ctrl، Alt یا Cmd بزن، یا از کلیدهای F استفاده کن"),
+    ("Done", "تمام"),
+    ("Delete", "حذف صدا"),
+    ("Edit", "ویرایش"),
+    ("Sound", "صدا"),
+    ("{} s", "{} ثانیه"),
+    ("Edit: name, emoji, volume, trim, hotkey", "ویرایش نام، ایموجی، بلندی، برش و کلید میانبر"),
+    ("Remove from favorites", "حذف از برگزیده‌ها"),
+    ("Add to favorites", "افزودن به برگزیده‌ها"),
+    ("Preview, only you hear it", "پیش‌نمایش، فقط خودت می‌شنوی"),
+    ("Loading…", "در حال باز شدن…"),
+    ("Can't be played", "پخش نمی‌شود"),
+    // Its VoiceTeam tab
+    ("Can't reach voiceteam.ir", "voiceteam.ir در دسترس نیست"),
+    ("The site doesn't offer its sounds to the app yet", "سایت هنوز صداهایش را به برنامه نمی‌دهد"),
+    ("Too many requests. Try again in a minute", "درخواست‌ها زیاد بود. یک دقیقهٔ دیگر امتحان کن"),
+    ("No longer on the site. Refresh the list", "دیگر در سایت نیست. فهرست را تازه کن"),
+    ("The download was damaged", "فایل دانلودشده خراب بود"),
+    ("Couldn't save the download", "فایل دانلودشده ذخیره نشد"),
+    ("The site couldn't answer", "سایت نتوانست جواب بدهد"),
+    ("{}. Downloaded sounds still play.", "{}. صداهای دانلودشده پخش می‌شوند."),
+    ("Get the latest list", "تازه کردن فهرست"),
+    ("Not available", "در دسترس نیست"),
+    ("Sounds from voiceteam.ir/soundboard", "صداهای voiceteam.ir/soundboard"),
+    ("All", "همه"),
+    ("Downloading…", "در حال دانلود…"),
+    ("Failed, click to retry", "نشد، برای تکرار کلیک کن"),
+    ("Downloaded", "دانلودشده"),
+    ("Not downloaded", "دانلودنشده"),
+    // The music bot
+    ("voiceteam.ir can't be controlled from this app yet.", "voiceteam.ir هنوز از این برنامه کنترل نمی‌شود."),
+    ("The bot is not available for this server.", "ربات برای این سرور در دسترس نیست."),
+    ("Too many requests. Wait a few seconds and try again.", "درخواست‌ها زیاد بود. چند ثانیه صبر کن و دوباره امتحان کن."),
+    (
+        "Use a direct HTTPS link to an audio file, or a song page of Musicdel or Musics Mehr.",
+        "لینک مستقیم HTTPS یک فایل صوتی یا صفحهٔ یک آهنگ در Musicdel یا Musics Mehr را بده.",
+    ),
+    ("Could not reach the music source. Try again, or pick another song.", "منبع آهنگ در دسترس نیست. دوباره امتحان کن یا آهنگ دیگری بردار."),
+    (
+        "The bot could not play in the channel. Check the passwords, free slots and talk permission.",
+        "ربات نتوانست در کانال پخش کند. رمزها، جای خالی و اجازهٔ صحبت را بررسی کن.",
+    ),
+    ("This file could not be played. Pick another song.", "این فایل پخش نشد. آهنگ دیگری انتخاب کن."),
+    ("The bot is busy. Stop it first.", "ربات مشغول است. اول متوقفش کن."),
+    ("You can start the bot only in the channel you are in. Try again in a moment.", "ربات را فقط در کانالی که خودت هستی می‌توانی روشن کنی. کمی بعد دوباره امتحان کن."),
+    ("You need the DJ role on this server to use the bot.", "برای استفاده از ربات باید در این سرور نقش DJ داشته باشی."),
+    ("The queue is full (20 songs).", "صف پر است (۲۰ آهنگ)."),
+    ("Playback has changed in the meantime. Try again.", "در این فاصله پخش عوض شد. دوباره امتحان کن."),
+    ("The music service did not answer. Try again in a moment.", "سرویس موسیقی جواب نداد. کمی بعد دوباره امتحان کن."),
+    ("Direct link", "لینک مستقیم"),
+    ("You were signed out. Sign in again.", "از حسابت خارج شدی. دوباره وارد شو."),
+    ("Could not reach voiceteam.ir. Check your internet connection.", "voiceteam.ir در دسترس نیست. اینترنتت را بررسی کن."),
+    ("The code has expired. Sign in again.", "کد منقضی شد. دوباره وارد شو."),
+    ("Sign out of voiceteam.ir", "خروج از voiceteam.ir"),
+    ("Click to dismiss", "برای بستن کلیک کن"),
+    ("The music bot is part of the Premium plan, and “{}” is on Basic.", "ربات موسیقی در تعرفهٔ ویژه است و «{}» تعرفهٔ پایه دارد."),
+    ("“{}” is not running. Start it on voiceteam.ir first.", "«{}» روشن نیست. اول آن را در voiceteam.ir روشن کن."),
+    (
+        "You have the DJ role, but voiceteam.ir could not confirm it. The bot works on VoiceTeam servers with the Premium plan.",
+        "نقش DJ را داری، ولی voiceteam.ir نتوانست آن را تأیید کند. ربات روی سرورهای VoiceTeam با تعرفهٔ ویژه کار می‌کند.",
+    ),
+    (
+        "You need the DJ role on this server to search and play songs here. Ask one of its admins for it.",
+        "برای جستجو و پخش آهنگ باید در این سرور نقش DJ داشته باشی. آن را از یکی از ادمین‌ها بخواه.",
+    ),
+    ("Is this your server?", "این سرور مال توست؟"),
+    ("Owners don't need the role: sign in with your voiceteam.ir account.", "صاحب سرور به این نقش نیاز ندارد: با حساب voiceteam.ir وارد شو."),
+    ("Opening the browser…", "در حال باز کردن مرورگر…"),
+    ("Sign in with the browser", "ورود با مرورگر"),
+    ("Approve this app in your browser. The page should show the same code:", "این برنامه را در مرورگر تأیید کن. صفحه باید همین کد را نشان دهد:"),
+    ("Open the page again", "باز کردن دوبارهٔ صفحه"),
+    ("Or use chat commands", "یا با دستور در چت"),
+    (
+        "Works when the owner has put the bot in your channel and allowed chat control. Everyone in the channel sees these messages.",
+        "وقتی کار می‌کند که صاحب سرور ربات را به کانال تو آورده و کنترل با چت را باز گذاشته باشد. همهٔ کانال این پیام‌ها را می‌بینند.",
+    ),
+    ("Song, artist or link", "آهنگ، خواننده یا لینک"),
+    ("Request", "درخواست"),
+    ("Pause", "مکث"),
+    ("Resume", "ادامه"),
+    ("Next song", "آهنگ بعدی"),
+    ("Stop and clear the queue", "توقف و خالی کردن صف"),
+    ("Show the queue", "نمایش صف"),
+    ("Up next ({})", "بعدی‌ها ({})"),
+    ("Results", "نتیجه‌ها"),
+    ("Type a song and press Enter", "نام آهنگ را بنویس و Enter بزن"),
+    ("Nothing found. Try another name.", "چیزی پیدا نشد. نام دیگری امتحان کن."),
+    ("Add to the queue", "افزودن به صف"),
+    ("Play now", "پخش"),
+    ("The queue is empty", "صف خالی است"),
+    ("Start a song first, then add more", "اول یک آهنگ پخش کن، بعد بقیه را اضافه کن"),
+    ("Remove from the queue", "حذف از صف"),
+    ("Playing in {}", "در حال پخش در {}"),
+    ("Paused in {}", "مکث در {}"),
+    ("Waiting in {}", "منتظر در {}"),
+    ("Getting ready in {}", "در حال آماده شدن در {}"),
+    ("Ready", "آماده"),
+    ("Pick a song below, or ask with !play in chat", "از پایین آهنگی انتخاب کن یا در چت با !play بخواه"),
+    ("Starting…", "در حال شروع…"),
+    ("Stop, and take the bot out of the channel", "توقف و خروج ربات از کانال"),
+    (
+        "Everyone in the channel can control the bot with chat commands. Type !help there.",
+        "همهٔ کانال می‌توانند ربات را با دستور در چت کنترل کنند. آنجا !help بنویس.",
+    ),
+    ("The bot is off", "ربات خاموش است"),
+    ("A song you pick plays in {}", "آهنگی که انتخاب کنی در {} پخش می‌شود"),
+    (
+        "The bot then stays in the channel and takes !play, !next and other commands from everyone",
+        "ربات در کانال می‌ماند و از همه دستورهایی مثل !play و !next می‌گیرد",
+    ),
+    ("Let everyone here use chat commands", "همه بتوانند با چت دستور بدهند"),
+    ("Server or channel has a password", "سرور یا کانال رمز دارد"),
+    ("Bring the bot in without a song", "آوردن ربات بدون آهنگ"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first argument of every call of `name` in the app that is a plain text.
+    fn used(name: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = file.unwrap().path();
+            if path.ends_with("i18n.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for (at, _) in source.match_indices(&format!("{name}(\"")) {
+                if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let text = &source[at + name.len() + 2..];
+                let end = text.match_indices('"').find(|(i, _)| !text[..*i].ends_with('\\')).unwrap().0;
+                found.push(text[..end].replace("\\n", "\n"));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_text_is_translated() {
+        let all: Vec<String> = ["tr", "trf"].into_iter().flat_map(used).collect();
+        assert!(all.len() > 100, "{}", all.len());
+        let missing: Vec<_> = all.iter().filter(|t| persian(t).is_none()).collect();
+        assert!(missing.is_empty(), "not in PERSIAN_TEXTS: {missing:#?}");
+    }
+
+    #[test]
+    fn the_table_is_in_order() {
+        let sources: String = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| !p.ends_with("i18n.rs"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        for (en, fa) in PERSIAN_TEXTS {
+            assert_eq!(en.matches("{}").count(), fa.matches("{}").count(), "{en}");
+            assert!(sources.contains(&format!("\"{}\"", en.replace('\n', "\\n"))), "no longer used: {en}");
+            assert_eq!(PERSIAN_TEXTS.iter().filter(|(e, _)| e == en).count(), 1, "twice: {en}");
+        }
+        for (en, fa) in PERSIAN_TEXTS.iter().chain(PROBLEMS) {
+            // Arabic letters that look the same but are not found by a search.
+            assert!(!fa.contains(['ي', 'ك']), "{en}");
+        }
+    }
+
+    #[test]
+    fn fills_in_names() {
+        assert_eq!(fill("{} joined {}", &["Ali", "Lobby"], false), "Ali joined Lobby");
+        assert_eq!(fill("{} آمد", &["Ali"], true), "\u{200F}\u{2068}Ali\u{2069} آمد");
+    }
+
+    #[test]
+    fn knows_the_language_of_the_system() {
+        assert_eq!(["fa-IR", "fa_IR.UTF-8", "fa"].map(Lang::named), [Lang::Persian; 3]);
+        assert_eq!(["en-US", "", "fil-PH", "C"].map(Lang::named), [Lang::English; 4]);
+    }
+
+    #[test]
+    fn explains_problems_in_persian() {
+        assert_eq!(persian_problem("wrong password").unwrap(), "رمز اشتباه است");
+        let why = persian_problem("server refused login: wrong password").unwrap();
+        assert!(why.contains("نپذیرفت") && why.contains("اشتباه"), "{why}");
+        assert!(persian_problem("could not switch channel: x y").unwrap().contains("x y"));
+        assert_eq!(persian_problem("something new: x"), None);
+    }
+}

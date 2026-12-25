@@ -1,9 +1,7 @@
 //! Right-to-left text. egui shapes each Persian, Arabic or Hebrew word correctly but places the
-//! words left to right, so sentences come out backwards. Until it does this itself, we hand it
-//! text whose words are already in the order they should appear on screen.
-//!
-//! [`visual`] is only for drawing: the result must not be copied, searched or sent. In a text box the
-//! text has to stay as it is, so [`edit`] places the words itself.
+//! words left to right, so sentences come out backwards. Until it does this itself, `mirror.rs` moves the
+//! words of finished texts to where [`order`] says. In a text box the cursor has to follow too, so
+//! [`edit`] places the words itself.
 
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
@@ -15,18 +13,19 @@ use eframe::{
     },
     epaint::text::Glyph,
 };
-use unicode_bidi::{bidi_class, BidiClass, BidiInfo};
+use crate::{i18n, mirror};
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 
 pub fn has_rtl(text: &str) -> bool {
     text.chars().any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL))
 }
 
-fn is_digit(c: char) -> bool {
+pub fn is_digit(c: char) -> bool {
     matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}')
 }
 
 /// Drawn from the same fallback font as the letters around it, so egui shapes it with them.
-fn joins_word(c: char) -> bool {
+pub fn joins_word(c: char) -> bool {
     let block = matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{200C}' | '\u{200D}');
     (block && !is_digit(c)) || bidi_class(c) == BidiClass::NSM
 }
@@ -54,16 +53,25 @@ struct Part {
     rtl: bool,
 }
 
-/// The pieces of a line, from left to right.
-fn parts(line: &str) -> Vec<Part> {
-    let info = BidiInfo::new(line, None);
+/// The pieces of a line, from left to right. Without `right`, its first word decides where it starts.
+fn parts(line: &str, right: Option<bool>) -> Vec<Part> {
+    let info = BidiInfo::new(line, right.map(|r| if r { Level::rtl() } else { Level::ltr() }));
     let mut out = Vec::new();
     for para in &info.paragraphs {
         let (levels, runs) = info.visual_runs(para, para.range.clone());
         for run in runs {
             let text = &line[run.clone()];
             if !levels[run.start].is_rtl() {
-                out.push(Part { range: run, rtl: false });
+                // egui turns Persian numbers around like words, so they go digit by digit.
+                let mut start = run.start;
+                for (i, c) in text.char_indices().filter(|(_, c)| is_digit(*c)) {
+                    let (digit, end) = (run.start + i, run.start + i + c.len_utf8());
+                    out.extend([start..digit, digit..end].into_iter().filter(|r| !r.is_empty()).map(|range| Part { range, rtl: false }));
+                    start = end;
+                }
+                if start < run.end {
+                    out.push(Part { range: start..run.end, rtl: false });
+                }
                 continue;
             }
             // Whole words stay as they are (egui flips those), their order is reversed.
@@ -97,28 +105,50 @@ fn drawn(line: &str, part: &Part) -> String {
     }
 }
 
-/// One line of text in visual order.
-pub fn visual(line: &str) -> Cow<'_, str> {
-    if !has_rtl(line) {
-        return Cow::Borrowed(line);
-    }
-    let mut out = String::with_capacity(line.len() + 8);
-    for part in parts(line) {
-        let part = drawn(line, &part);
-        // Digits touching a word would be shaped as part of it, and flip. Keep them apart.
-        if let (Some(a), Some(b)) = (out.chars().last(), part.chars().next()) {
-            if (is_digit(a) && joins_word(b)) || (joins_word(a) && is_digit(b)) {
-                out.push('\u{200A}');
-            }
-        }
-        out.push_str(&part);
-    }
-    Cow::Owned(out)
+/// The pieces of a line that egui draws correctly by themselves, from left to right: which letters (not
+/// bytes), and whether they are a bracket that has to be turned around. `right`: the line starts there.
+pub fn order(line: &str, right: bool) -> Vec<(Range<usize>, bool)> {
+    let letter = |byte: usize| line[..byte].chars().count();
+    parts(line, Some(right))
+        .into_iter()
+        .map(|p| {
+            let turned = p.rtl && drawn(line, &p) != line[p.range.clone()];
+            (letter(p.range.start)..letter(p.range.end), turned)
+        })
+        .collect()
 }
 
-/// Whether the line as a whole runs from right to left.
-fn starts_right(line: &str) -> bool {
-    BidiInfo::new(line, None).paragraphs.first().is_some_and(|p| p.level.is_rtl())
+/// Whether a text starts on the right: its first word decides. `None` when there are only numbers and signs.
+pub fn starts_right(text: &str) -> Option<bool> {
+    // Icons are letters to Unicode, but say nothing.
+    text.chars().filter(|c| !matches!(c, '\u{E000}'..='\u{F8FF}')).find_map(|c| match bidi_class(c) {
+        BidiClass::R | BidiClass::AL => Some(true),
+        BidiClass::L => Some(false),
+        _ => None,
+    })
+}
+
+/// Text the way egui can handle it, with hair spaces in two places: between a digit and a word, or it
+/// would be shaped as part of the word, and in endless words, so that there is a place to break the line.
+pub fn apart(text: &str) -> Cow<'_, str> {
+    const LONGEST: usize = 20;
+    let touch = |a: char, b: char| (is_digit(a) && joins_word(b)) || (joins_word(a) && is_digit(b));
+    let mut out = String::new();
+    let (mut last, mut letters, mut copied) = (' ', 0, 0);
+    for (i, c) in text.char_indices() {
+        letters = if joins_word(c) && c != '\u{200C}' { letters + 1 } else { 0 };
+        if touch(last, c) || letters > LONGEST {
+            out.push_str(&text[copied..i]);
+            out.push('\u{200A}');
+            (copied, letters) = (i, 1);
+        }
+        last = c;
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 /// Lay out one line for a text box: every word in its place, and for every letter of `line` the place
@@ -137,7 +167,7 @@ fn galley(ui: &Ui, line: &str, font: &FontId, color: Color32) -> Arc<Galley> {
     let mut width = 0.0;
     // Where each part starts on screen.
     let mut placed: Vec<(Part, Arc<Galley>, f32)> = Vec::new();
-    for part in parts(line) {
+    for part in parts(line, None) {
         let g = layout(drawn(line, &part));
         let x = width;
         width = ((x + g.size().x) * ppp).round() / ppp;
@@ -228,11 +258,18 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
 
 /// A text box of one line that can also hold right-to-left text. `build` sets it up.
 pub fn edit(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, build: impl FnOnce(TextEdit<'_>) -> TextEdit<'_>) -> Response {
+    let empty = text.is_empty(); // then it shows a hint, which is like any other text
+    mirror::island(ui, !empty, |ui| edit_text(ui, id, text, build), |r| r.rect)
+}
+
+fn edit_text(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, build: impl FnOnce(TextEdit<'_>) -> TextEdit<'_>) -> Response {
     let id = id.unwrap_or_else(|| ui.make_persistent_id(ui.next_auto_id()));
     if !has_rtl(text) {
-        return ui.add(build(TextEdit::singleline(text)).id(id));
+        let hint = text.is_empty() && i18n::rtl();
+        let edit = build(TextEdit::singleline(text)).id(id);
+        return ui.add(if hint { edit.align(Align2::RIGHT_CENTER) } else { edit });
     }
-    let right = starts_right(text);
+    let right = starts_right(text).unwrap_or_default();
     if right && ui.memory(|m| m.has_focus(id)) {
         // The next letter is on the left.
         ui.input_mut(|i| {
@@ -280,25 +317,6 @@ pub fn edit(ui: &mut Ui, id: Option<egui::Id>, text: &mut String, build: impl Fn
         }
     }
     out.response.response
-}
-
-/// Text of any length, broken into lines of at most `width` and each line in visual order.
-pub fn visual_wrapped<'a>(ui: &Ui, text: &'a str, font: FontId, width: f32) -> Cow<'a, str> {
-    if !has_rtl(text) {
-        return Cow::Borrowed(text);
-    }
-    // Lines have to be broken in reading order, before the words change places.
-    let galley = ui.painter().layout(text.to_owned(), font, Color32::WHITE, width);
-    let mut chars = text.chars();
-    let lines: Vec<String> = galley
-        .rows
-        .iter()
-        .map(|row| {
-            let line: String = chars.by_ref().take(row.char_count_including_newline().into()).collect();
-            visual(line.trim_end_matches('\n')).into_owned()
-        })
-        .collect();
-    Cow::Owned(lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -408,18 +426,32 @@ mod tests {
 
     #[test]
     fn orders_words_for_drawing() {
+        let visual = |line: &str| -> String {
+            let letters: Vec<char> = line.chars().collect();
+            let turn = |(r, turned): (Range<usize>, bool)| letters[r].iter().map(|c| if turned { mirrored(*c) } else { *c }).collect::<String>();
+            order(line, starts_right(line).unwrap_or_default()).into_iter().map(turn).collect()
+        };
         assert_eq!(visual("hello there"), "hello there");
         assert_eq!(visual("علی رضایی"), "رضایی علی");
         // The comma belongs to its word; egui moves it to the correct side.
         assert_eq!(visual("سلام، من آنلاینم"), "آنلاینم من سلام،");
-        // Punctuation from another font has to be placed, and brackets mirrored.
+        // Punctuation from another font has to be placed, and brackets turned around.
         assert_eq!(visual("سلام!"), "!سلام");
         assert_eq!(visual("آهنگ (زنده)"), "(زنده) آهنگ");
         // Numbers and Latin keep their own direction.
         assert_eq!(visual("ساعت 21 بیا"), "بیا 21 ساعت");
         assert_eq!(visual("Lyric - آهنگ قشنگ"), "Lyric - قشنگ آهنگ");
-        assert_eq!(visual("قسمت۲"), "۲\u{200A}قسمت");
+        assert_eq!(visual("قسمت۲"), "۲قسمت");
         // A half-space keeps both parts in one word.
         assert_eq!(visual("بچه‌ها سلام"), "سلام بچه‌ها");
+    }
+
+    #[test]
+    fn keeps_digits_apart_from_words() {
+        assert_eq!(apart("قسمت۲"), "قسمت\u{200A}۲");
+        assert_eq!(apart("۲ بار"), "۲ بار");
+        assert_eq!(apart("part2"), "part2");
+        let laugh = "ه".repeat(45);
+        assert_eq!(apart(&laugh).split('\u{200A}').map(|p| p.chars().count()).collect::<Vec<_>>(), [20, 20, 5]);
     }
 }

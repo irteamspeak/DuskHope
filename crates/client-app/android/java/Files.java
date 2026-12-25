@@ -76,7 +76,7 @@ public final class Files extends Fragment {
         try {
             files.startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE), request);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(activity, "This device has no file picker", Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, Texts.of("This device has no file picker", "این دستگاه برنامه‌ای برای انتخاب فایل ندارد"), Toast.LENGTH_LONG).show();
             answer();
         }
     }
@@ -115,7 +115,7 @@ public final class Files extends Fragment {
                     move(in, out);
                     copies.add(copy.getPath());
                 } catch (IOException | RuntimeException e) {
-                    failed(context, "Could not read the file", e);
+                    failed(context, Texts.of("Could not read the file", "فایل خوانده نشد"), e);
                 }
             }
             answer(copies.toArray(new String[0]));
@@ -126,9 +126,9 @@ public final class Files extends Fragment {
     public static void export(Context context, String copy, String to) {
         try (InputStream in = new FileInputStream(copy); OutputStream out = context.getContentResolver().openOutputStream(Uri.parse(to), "wt")) {
             move(in, out);
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show());
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> Toast.makeText(context, Texts.of("Saved", "ذخیره شد"), Toast.LENGTH_SHORT).show());
         } catch (IOException | RuntimeException e) {
-            failed(context, "Could not save the file", e);
+            failed(context, Texts.of("Could not save the file", "فایل ذخیره نشد"), e);
         }
         new File(copy).delete();
     }

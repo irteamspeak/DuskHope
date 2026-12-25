@@ -2,9 +2,11 @@ mod bidi;
 mod devices;
 mod files;
 mod hotkeys;
+mod i18n;
 mod key;
 mod library;
 mod login;
+mod mirror;
 mod music;
 mod notify;
 mod session;
@@ -68,6 +70,8 @@ struct App {
 
 impl App {
     fn new(ctx: &egui::Context) -> Self {
+        let settings = store::Settings::load();
+        settings.language.unwrap_or_else(i18n::Lang::of_system).set();
         let profiles = store::load();
         let (key_tx, key_rx) = channel();
         let keys = store::Keychain::new(key_tx, ctx.clone());
@@ -89,7 +93,7 @@ impl App {
                 chat: false,
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
-                settings: store::Settings::load(),
+                settings,
                 devices: Default::default(),
             },
             watched: true,
@@ -210,7 +214,7 @@ impl App {
                 notify::notes(&news, &s.title, &self.panels.settings).into_iter().for_each(notify::show);
             }
             if let Some(reason) = s.disconnected.take() {
-                self.error = Some(format!("Disconnected: {reason}"));
+                self.error = Some(i18n::trf("Disconnected: {}", &[&i18n::problem(&reason)]));
                 self.session = None;
                 self.panels.sounds.detach();
             }
@@ -239,13 +243,15 @@ impl eframe::App for Window {
         app.drain_background();
     }
 
-    #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
         android::input(ctx, raw_input);
+        mirror::before(ctx, raw_input);
     }
 
-    #[cfg(target_os = "android")]
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        mirror::after(ctx, output);
+        #[cfg(target_os = "android")]
         android::output(ctx, output);
     }
 

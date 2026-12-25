@@ -34,6 +34,7 @@ global-hotkey = "0.11.0"
 keyring = { version = "4.2.0", features = ["v1"] }
 notify-rust = "4.19"
 rfd = "0.18.0"
+sys-locale = "0.3.2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "system_fonts", "glow", "android-native-activity"] }

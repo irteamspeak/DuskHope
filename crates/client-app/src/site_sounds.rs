@@ -11,7 +11,7 @@ use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, RichText, Sense, Ui, 
 use egui_phosphor::regular as icon;
 
 use crate::{
-    bidi,
+    i18n::{problem, tr, trf},
     library::{Library, Published},
     site::{Error, Site},
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
@@ -70,13 +70,13 @@ fn fold(s: &str) -> String {
 
 fn explain(e: &Error) -> &'static str {
     match e {
-        Error::Network => "Can't reach voiceteam.ir",
-        Error::Code(c) if c == "missing" => "The site doesn't offer its sounds to the app yet",
-        Error::Code(c) if c == "slow" => "Too many requests. Try again in a minute",
-        Error::Code(c) if c == "gone" => "No longer on the site. Refresh the list",
-        Error::Code(c) if c == "damaged" => "The download was damaged",
-        Error::Code(c) if c == "disk" => "Couldn't save the download",
-        _ => "The site couldn't answer",
+        Error::Network => tr("Can't reach voiceteam.ir"),
+        Error::Code(c) if c == "missing" => tr("The site doesn't offer its sounds to the app yet"),
+        Error::Code(c) if c == "slow" => tr("Too many requests. Try again in a minute"),
+        Error::Code(c) if c == "gone" => tr("No longer on the site. Refresh the list"),
+        Error::Code(c) if c == "damaged" => tr("The download was damaged"),
+        Error::Code(c) if c == "disk" => tr("Couldn't save the download"),
+        _ => tr("The site couldn't answer"),
     }
 }
 
@@ -182,7 +182,7 @@ impl SiteSounds {
         self.busy.insert(s.id.clone(), Some(want));
         let (library, tx, ctx) = (self.library.clone(), self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let clip = library.fetch(&s).map_err(|e| explain(&e).to_string()).and_then(|p| Clip::load(&p).map_err(|e| format!("{e:#}")));
+            let clip = library.fetch(&s).map_err(|e| explain(&e).to_string()).and_then(|p| Clip::load(&p).map_err(|e| problem(&format!("{e:#}"))));
             let _ = tx.send(Msg::Clip(s.id, clip));
             ctx.request_repaint();
         });
@@ -192,24 +192,24 @@ impl SiteSounds {
         if !self.asked {
             self.refresh();
         }
-        if let Some(problem) = self.problem {
-            let text = if self.list.is_empty() { problem.to_string() } else { format!("{problem}. Downloaded sounds still play.") };
+        if let Some(why) = self.problem {
+            let text = if self.list.is_empty() { why.to_string() } else { trf("{}. Downloaded sounds still play.", &[why]) };
             theme::notice(ui, icon::CLOUD_SLASH, &text, DANGER);
         }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.asking {
                     ui.spinner();
-                } else if theme::icon_button(ui, icon::ARROW_CLOCKWISE, "Get the latest list", SUBTLE).clicked() {
+                } else if theme::icon_button(ui, icon::ARROW_CLOCKWISE, tr("Get the latest list"), SUBTLE).clicked() {
                     self.refresh();
                 }
-                theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, "Find a sound", false);
+                theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, tr("Find a sound"), false);
             });
         });
         if self.list.is_empty() {
             if !self.asking {
-                let title = if self.problem.is_some() { "Not available" } else { "No sounds yet" };
-                theme::empty_state(ui, icon::CONFETTI, title, "Sounds from voiceteam.ir/soundboard");
+                let title = if self.problem.is_some() { tr("Not available") } else { tr("No sounds yet") };
+                theme::empty_state(ui, icon::CONFETTI, title, tr("Sounds from voiceteam.ir/soundboard"));
             }
             return;
         }
@@ -218,7 +218,7 @@ impl SiteSounds {
             let mut chosen = self.category.clone();
             ui.horizontal_wrapped(|ui| {
                 for c in std::iter::once("").chain(categories) {
-                    let text = if c.is_empty() { "All".into() } else { bidi::visual(c) };
+                    let text = if c.is_empty() { tr("All") } else { c };
                     if ui.selectable_label(chosen == c, text).clicked() {
                         chosen = c.to_string();
                     }
@@ -235,7 +235,7 @@ impl SiteSounds {
             })
             .collect();
         if hits.is_empty() {
-            ui.label(RichText::new("Nothing found").color(MUTED));
+            ui.label(RichText::new(tr("Nothing found")).color(MUTED));
             return;
         }
         let mut act = None;
@@ -283,7 +283,7 @@ impl SiteSounds {
         let y = rect.bottom() - 12.0;
         let previewing = player.preview_progress(id).is_some();
         let ear = Rect::from_center_size(Pos2::new(rect.right() - 17.0, y), Vec2::splat(22.0));
-        let ear_resp = ui.interact(ear, ui.scope_id().with(&s.id), Sense::click()).on_hover_text("Preview, only you hear it");
+        let ear_resp = ui.interact(ear, ui.scope_id().with(&s.id), Sense::click()).on_hover_text(tr("Preview, only you hear it"));
         if ear_resp.hovered() {
             ui.painter().rect_filled(ear, CornerRadius::same(6), BG);
         }
@@ -291,17 +291,17 @@ impl SiteSounds {
         ui.painter().text(ear.center(), Align2::CENTER_CENTER, mark, theme::icons(15.0), if progress.is_some() { TEXT } else { SUBTLE });
 
         let info = match self.clips.get(&s.id) {
-            _ if self.busy.get(&s.id).is_some_and(Option::is_some) => "Downloading…".into(),
-            _ if failed.is_some() => "Failed, click to retry".into(),
-            Some(c) => format!("{:.1} s", c.seconds()),
-            None if self.on_disk.contains(&s.id) => "Downloaded".into(),
-            None if away => "Not downloaded".into(),
+            _ if self.busy.get(&s.id).is_some_and(Option::is_some) => tr("Downloading…").into(),
+            _ if failed.is_some() => tr("Failed, click to retry").into(),
+            Some(c) => trf("{} s", &[&format!("{:.1}", c.seconds())]),
+            None if self.on_disk.contains(&s.id) => tr("Downloaded").into(),
+            None if away => tr("Not downloaded").into(),
             None => format!("{} KB", s.size.div_ceil(1024)),
         };
         let info_color = if progress.is_some() { TEXT } else { MUTED };
         theme::paint_line(ui, Pos2::new(rect.left() + 10.0, y), &info, theme::regular(11.0), info_color, rect.width() - 44.0);
         let tip = failed.map_or_else(|| s.title.clone(), |e| format!("{}: {e}", s.title));
-        let resp = resp.on_hover_text(bidi::visual(&tip).into_owned());
+        let resp = resp.on_hover_text(tip);
         if ear_resp.clicked() {
             Some(Want::Preview)
         } else {

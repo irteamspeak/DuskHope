@@ -7,6 +7,7 @@ use std::{
 };
 
 use crossbeam_channel::Receiver;
+use crate::i18n::{problem, tr, trf};
 use crate::{files, store::Volumes};
 use duskhope_client_core::{ChannelId, ChannelNode, Client, Cue, Event, FileInfo, Transfer, UserId, UserInfo};
 
@@ -270,10 +271,10 @@ impl Session {
                 self.started = Instant::now();
                 self.talks.iter_mut().for_each(|t| t.user = None);
                 self.client.cue(Cue::Entered);
-                self.system(self.my_channel(), "Connected again".into());
+                self.system(self.my_channel(), tr("Connected again").into());
             }
             Event::UserJoined(u) => {
-                self.system(u.channel, format!("{} connected", u.name));
+                self.system(u.channel, trf("{} connected", &[&u.name]));
                 if u.channel == self.my_channel() {
                     self.client.cue(Cue::Joined);
                     self.news.push(News::Joined { name: u.name.clone() });
@@ -285,7 +286,7 @@ impl Session {
                     if u.channel == self.my_channel() {
                         self.client.cue(Cue::Left);
                     }
-                    self.system(u.channel, format!("{} disconnected", u.name));
+                    self.system(u.channel, trf("{} disconnected", &[&u.name]));
                 }
             }
             Event::UserMoved { user, channel } => {
@@ -299,7 +300,7 @@ impl Session {
                 } else if before == Some(self.my_channel()) {
                     self.client.cue(Cue::Left);
                 }
-                self.system(channel, format!("{name} joined the channel"));
+                self.system(channel, trf("{} joined the channel", &[&name]));
             }
             Event::Chat { from, channel, text, ts_ms } => {
                 let name = self.name(from);
@@ -319,7 +320,7 @@ impl Session {
             Event::Poked { from, name, text } => {
                 let i = self.talk_with(from, &name);
                 self.news.push(News::Poked { from: name.clone(), text: text.clone() });
-                let line = if text.is_empty() { format!("{name} poked you") } else { format!("{name} poked you: {text}") };
+                let line = if text.is_empty() { trf("{} poked you", &[&name]) } else { trf("{} poked you: {}", &[&name, &text]) };
                 self.add_to_talk(i, String::new(), line, 0, true, true);
             }
             Event::PasswordNeeded { channel, wrong } => {
@@ -327,16 +328,16 @@ impl Session {
                 self.ask(Question::ChannelPassword { channel, wrong });
             }
             Event::FileShared(f) => {
-                self.system(f.channel, format!("{} shared “{}”", self.name(f.from), f.name));
+                self.system(f.channel, trf("{} shared “{}”", &[&self.name(f.from), &f.name]));
                 self.files.push(f);
             }
             Event::Rtt(d) => self.rtt_ms = Some(d.as_secs_f32() * 1000.0),
-            Event::ServerError(e) => self.system(self.my_channel(), format!("Server: {e}")),
+            Event::ServerError(e) => self.system(self.my_channel(), trf("Server: {}", &[&problem(&e)])),
             Event::Disconnected(r) => {
                 self.news.push(News::Disconnected);
                 self.disconnected = Some(r);
             }
-            Event::PrivilegeKey(r) => self.key.answer(r),
+            Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
             Event::Transfer(_) => {}
         }
     }
@@ -349,8 +350,8 @@ impl Session {
         if self.started.elapsed() > Duration::from_secs(3) {
             for (id, u) in new.iter().filter(|(id, _)| **id != self.me) {
                 match self.users.get(id) {
-                    None => notes.push((u.channel, format!("{} connected", u.name))),
-                    Some(old) if old.channel != u.channel => notes.push((u.channel, format!("{} joined the channel", u.name))),
+                    None => notes.push((u.channel, trf("{} connected", &[&u.name]))),
+                    Some(old) if old.channel != u.channel => notes.push((u.channel, trf("{} joined the channel", &[&u.name]))),
                     _ => {}
                 }
             }
@@ -366,7 +367,7 @@ impl Session {
                 self.news.extend(joined.into_iter().map(|u| News::Joined { name: u.name.clone() }));
             }
             for (_, u) in self.users.iter().filter(|(id, _)| !new.contains_key(id)) {
-                notes.push((u.channel, format!("{} disconnected", u.name)));
+                notes.push((u.channel, trf("{} disconnected", &[&u.name])));
             }
         }
         for t in &mut self.talks {

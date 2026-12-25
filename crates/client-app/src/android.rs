@@ -82,7 +82,7 @@ fn on_main_thread(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
     }));
 }
 
-/// Run `job` on this thread, which must not be the UI's: some of these take a while.
+/// Run `job` on this thread. Those that take a while must not run on the UI's.
 fn here<T>(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Result<T, String> {
     let app = APP.lock().unwrap().clone().ok_or("no app")?;
     let run = || -> jni::errors::Result<T> {
@@ -126,6 +126,24 @@ pub fn save_password(id: &str, password: &str) -> Result<(), String> {
         optional(env, problem)
     })?;
     problem.map_or(Ok(()), Err)
+}
+
+/// Like "fa".
+pub fn system_language() -> String {
+    let language = here(|env, _| {
+        let locale = env.call_static_method("java/util/Locale", "getDefault", "()Ljava/util/Locale;", &[])?.l()?;
+        let language = env.call_method(&locale, "getLanguage", "()Ljava/lang/String;", &[])?.l()?;
+        optional(env, language)
+    });
+    language.ok().flatten().unwrap_or_default()
+}
+
+/// The language of the few texts that Java shows.
+pub fn use_persian(on: bool) {
+    on_main_thread(move |env, activity| {
+        let class = load_class(env, activity, "app.duskhope.client.Texts")?;
+        env.call_static_method(&class, "usePersian", "(Z)V", &[on.into()]).map(drop)
+    });
 }
 
 /// The answer comes to [`crate::files::answered`].
