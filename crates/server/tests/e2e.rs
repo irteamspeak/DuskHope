@@ -851,18 +851,39 @@ fn who_is_slow_holds_up_nobody_and_goes_on_with_a_whole_picture() {
     assert!(took < Duration::from_secs(8), "held up: {took:?}");
     let before = noted(&mut screen, "all arrived", |n| n.arrived == 200).keys;
     // He sees what was already on the way, and then has to be sent a whole one.
+    // That is 8 at most, and fewer where the system takes less at a time, like macOS.
+    slow.sock.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut seen = Vec::new();
-    while seen.len() < 8 {
-        let (key, p) = look(&mut slow).unwrap();
+    while let Some((key, p)) = look(&mut slow) {
         assert_eq!(key, seen.is_empty());
         seen.push(number(&p));
     }
-    assert_eq!(seen, (0..8).collect::<Vec<_>>());
+    slow.sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    assert!((1..=8).contains(&seen.len()), "{seen:?}");
+    assert_eq!(seen, (0..seen.len() as u32).collect::<Vec<_>>());
     noted(&mut screen, "a whole one is needed", |n| n.keys > before);
     show(&mut screen, false, &picture(200));
     show(&mut screen, true, &picture(201));
     let (key, p) = look(&mut slow).unwrap();
     assert!(key && number(&p) == 201);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_end_of_a_picture_does_not_wait_for_the_next() {
+    let (port, dir) = (47_899, temp("wholevideo"));
+    let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
+    let ((_ali, _, a), (_sara, _, s)) = (enter(port, "ali", &Login::default()).unwrap(), enter(port, "sara", &Login::default()).unwrap());
+    let mut screen = video(port, VideoReq::Share { token: a, kind: VideoKind::Screen }).unwrap();
+    let mut viewer = video(port, VideoReq::Watch { token: s, id: 1 }).unwrap();
+    noted(&mut screen, "sara", |n| n.viewers == 1);
+    // More than the system takes at once, while she reads nothing yet.
+    show(&mut screen, true, &vec![7; 3_900_000]);
+    noted(&mut screen, "arrived", |n| n.arrived == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    assert_eq!(look(&mut viewer).expect("all of it").1.len(), 3_900_000);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

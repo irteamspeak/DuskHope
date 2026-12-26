@@ -294,7 +294,8 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                     continue;
                 }
             };
-            if wr.write_all(&frame).await.is_err() || last {
+            // Without the flush, TLS keeps the end back when the connection is full, until the next message.
+            if wr.write_all(&frame).await.is_err() || wr.flush().await.is_err() || last {
                 break;
             }
         }

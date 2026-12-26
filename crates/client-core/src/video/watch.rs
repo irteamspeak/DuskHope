@@ -176,7 +176,7 @@ async fn see(on: &Arc<Inner>, sock: crate::dusk::Conn) -> bool {
     // Those that wait here are not counted as arrived, so whoever is too slow gets fewer.
     let write = async {
         while done.recv().await.is_some() {
-            if wr.write_all(&[0]).await.is_err() {
+            if wr.write_all(&[0]).await.is_err() || wr.flush().await.is_err() {
                 return;
             }
         }
