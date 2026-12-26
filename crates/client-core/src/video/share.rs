@@ -254,7 +254,16 @@ async fn exchange(on: &Inner, sock: Conn, line: u32, pictures: &mut mpsc::Unboun
     };
     let send = async {
         while let Some((of, picture, key)) = pictures.recv().await {
-            if of == line && (wr.write_all(&picture_head(key, picture.len())).await.is_err() || wr.write_all(&picture).await.is_err()) {
+            if of != line {
+                continue;
+            }
+            // Without the flush, TLS keeps the end back when the connection is full, until the next picture.
+            let sent = async {
+                wr.write_all(&picture_head(key, picture.len())).await?;
+                wr.write_all(&picture).await?;
+                wr.flush().await
+            };
+            if sent.await.is_err() {
                 return;
             }
         }

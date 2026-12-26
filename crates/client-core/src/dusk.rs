@@ -408,7 +408,12 @@ impl Line {
                     *secret.lock() = Some(new.clone());
                 }
                 let Ok(f) = encode_frame(&m) else { continue };
-                match tokio::time::timeout(SILENCE, wr.write_all(&f)).await {
+                // Without the flush, TLS keeps the end back when the connection is full, until the next message.
+                let sent = async {
+                    wr.write_all(&f).await?;
+                    wr.flush().await
+                };
+                match tokio::time::timeout(SILENCE, sent).await {
                     Ok(Ok(())) => {}
                     // What the server said last, such as why it ends this, may still be unread.
                     Ok(Err(_)) => std::future::pending().await,

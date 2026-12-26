@@ -15,7 +15,7 @@ From the [Releases page](https://github.com/irteamspeak/DuskHope/releases):
 |---|---|---|
 | Windows x64 | `DuskHope-windows-x64.exe` | run it; the build is unsigned, so SmartScreen asks first |
 | Linux x64 (Ubuntu 22.04 or newer) | `DuskHope-linux-x64.tar.gz` | `tar -xzf DuskHope-linux-x64.tar.gz && ./duskhope-client-app` |
-| macOS, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack, move DuskHope to Applications and open it; unsigned, so allow it under Privacy & Security |
+| macOS 12.3 or newer, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack, move DuskHope to Applications and open it; unsigned, so allow it under Privacy & Security |
 | Android arm64 | `DuskHope-android-arm64.apk` | sideload |
 
 To try it on one machine: start a server, connect to `localhost:7878`, then open a second client

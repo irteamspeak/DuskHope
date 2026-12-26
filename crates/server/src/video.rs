@@ -17,7 +17,7 @@ use duskhope_protocol::{
 };
 use parking_lot::Mutex;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{watch, Notify},
 };
 use tracing::info;
@@ -167,6 +167,16 @@ async fn reply(sock: &mut Conn, r: VideoResp) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Without the flush, TLS keeps the end back when the connection is full, until something else is sent.
+async fn write(to: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> anyhow::Result<()> {
+    tokio::time::timeout(PATIENCE, async {
+        to.write_all(data).await?;
+        to.flush().await
+    })
+    .await??;
+    Ok(())
+}
+
 pub async fn handle(state: Arc<State>, mut sock: Conn, req: VideoReq, admitted: Admitted) -> anyhow::Result<()> {
     let (VideoReq::Share { token, .. } | VideoReq::Watch { token, .. }) = &req;
     let Some(user) = state.auth_token(token) else {
@@ -257,7 +267,7 @@ async fn receive(sock: &mut Conn, share: &Share, max_kbps: u32) -> anyhow::Resul
     let notes = async {
         loop {
             let note = *share.note.lock();
-            tokio::time::timeout(PATIENCE, wr.write_all(&encode_frame(&note)?)).await??;
+            write(&mut wr, &encode_frame(&note)?).await?;
             // Also without news, to show that we are here.
             let _ = tokio::time::timeout(Duration::from_secs(ALIVE_SECS), share.news.notified()).await;
         }
@@ -296,7 +306,7 @@ async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer) -> anyhow::Result
             };
             if let Some(picture) = next {
                 sent.fetch_add(1, Ordering::Relaxed);
-                tokio::time::timeout(PATIENCE, wr.write_all(&picture)).await??;
+                write(&mut wr, &picture).await?;
                 (well, asked) = (Instant::now(), false);
                 continue;
             }
@@ -310,7 +320,7 @@ async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer) -> anyhow::Result
             }
             anyhow::ensure!(well.elapsed() < PATIENCE, "somebody who watched went silent");
             if tokio::time::timeout(Duration::from_secs(ALIVE_SECS), viewer.news.notified()).await.is_err() {
-                tokio::time::timeout(PATIENCE, wr.write_all(&[0; 4])).await??;
+                write(&mut wr, &[0; 4]).await?;
             }
         }
     };
