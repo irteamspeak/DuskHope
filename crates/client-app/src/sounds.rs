@@ -395,7 +395,7 @@ impl Sounds {
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
             let tip = tr("Off: only the others in the channel hear them");
-            if ui.checkbox(&mut self.hear, RichText::new(tr("I hear them too")).size(13.0).color(SUBTLE)).on_hover_text(tip).changed() {
+            if theme::checkbox(ui, &mut self.hear, RichText::new(tr("I hear them too")).size(13.0).color(SUBTLE)).on_hover_text(tip).changed() {
                 changed = true;
                 self.rebind();
             }

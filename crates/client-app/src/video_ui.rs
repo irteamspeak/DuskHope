@@ -451,7 +451,7 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
         ui.add_space(6.0);
         if s.client.supports_shared_sound() {
             ui.visuals_mut().widgets.inactive.bg_fill = BG;
-            ui.checkbox(&mut p.sound, tr("Share what the computer plays too"));
+            theme::checkbox(ui, &mut p.sound, tr("Share what the computer plays too"));
             ui.add_space(6.0);
         }
         close = ui.add_sized([340.0, 34.0], egui::Button::new(tr("Cancel"))).clicked();

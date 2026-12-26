@@ -155,7 +155,7 @@ impl App {
                     None => self.fill_in(invite),
                 }
             }
-            ui.checkbox(&mut self.form.save, RichText::new(tr("Save this connection")).color(SUBTLE));
+            theme::checkbox(ui, &mut self.form.save, RichText::new(tr("Save this connection")).color(SUBTLE));
             ui.add_space(6.0);
             let text = if busy { tr("Connecting…") } else { tr("Connect") };
             connect = theme::primary_button(ui, text, egui::vec2(width, 42.0), !busy).clicked() || enter;

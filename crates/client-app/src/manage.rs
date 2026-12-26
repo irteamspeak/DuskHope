@@ -91,7 +91,7 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
         egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
             for g in &rights.groups {
                 let mut member = u.groups.contains(&g.id);
-                if ui.checkbox(&mut member, &g.name).changed() {
+                if theme::checkbox(ui, &mut member, &g.name).changed() {
                     out.push(Manage::Group { user: u.id, group: g.id, member });
                 }
             }
@@ -272,7 +272,7 @@ fn accessible(ui: &mut Ui, form: &mut ChannelForm, accounts: &[AccountInfo]) {
         // Admins get in anyway.
         for a in accounts.iter().filter(|a| a.role != Role::Admin) {
             let mut picked = form.names.contains(&a.name);
-            if ui.checkbox(&mut picked, &a.name).changed() {
+            if theme::checkbox(ui, &mut picked, &a.name).changed() {
                 form.names.retain(|n| *n != a.name);
                 form.names.extend(picked.then(|| a.name.clone()));
             }
@@ -347,7 +347,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 } else {
                     if form.id.is_some() {
                         ui.visuals_mut().widgets.inactive.bg_fill = BG;
-                        ui.checkbox(&mut form.change, tr("Change the password"));
+                        theme::checkbox(ui, &mut form.change, tr("Change the password"));
                     }
                     if form.change {
                         let hint = if form.locked { tr("Empty: no password any more") } else { tr("Password (optional)") };

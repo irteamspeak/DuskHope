@@ -119,6 +119,13 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                 });
                 if std::mem::take(&mut s.focus_composer) {
                     r.request_focus();
+                    if editing {
+                        // Behind the text, to go on with it.
+                        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        let end = egui::text::CCursor::new(input.chars().count());
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                        state.store(ui.ctx(), id);
+                    }
                 }
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let faces = theme::icon_button(ui, icon::SMILEY, tr("Emoji"), MUTED);

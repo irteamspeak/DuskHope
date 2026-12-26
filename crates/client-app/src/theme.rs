@@ -222,6 +222,18 @@ fn draw_logo(ui: &Ui, rect: Rect) {
     }
 }
 
+/// A checkbox with an outline: an empty one is as dark as what is behind it.
+pub fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for w in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            w.bg_stroke = Stroke::new(1.0, MUTED);
+        }
+        ui.checkbox(on, text.into())
+    })
+    .inner
+}
+
 /// Square, frameless icon button. `tip` is also its name for screen readers.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
