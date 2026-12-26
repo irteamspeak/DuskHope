@@ -59,6 +59,12 @@ For Google Play, set `BUNDLETOOL` to the `.jar` of [bundletool](https://github.c
 and the script also makes `target/android/DuskHope.aab`. CI makes one in every build, as the artifact
 `duskhope-client-Android-bundle`. Nothing uploads it to the store.
 
+## macOS
+
+`crates/client-app/macos/build.sh` makes `target/macos/DuskHope.app` with the icon and the text that macOS
+shows when it asks for the microphone, on a Mac with Apple Silicon. It is signed without a certificate, so
+macOS warns at the first start, and may ask for the permissions again after an update.
+
 ## Releasing
 
 CI runs only for versions, so run the [checks](#checks) before merging. To build every platform without
