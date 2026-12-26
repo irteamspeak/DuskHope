@@ -189,7 +189,7 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 }
             });
             if hotkeys::possible() {
-                card(ui, |ui| keys(ui, &mut settings.keys, &mut panels.choosing, &panels.sounds.failed));
+                card(ui, |ui| keys(ui, &mut settings.keys, &mut panels.choosing, &panels.sounds.failed, panels.sounds.no_keys()));
             }
             toggle(ui, &mut settings.audio.noise, tr("Reduce background noise"), tr("Turn it off to send music through your microphone."));
             toggle(ui, &mut settings.audio.echo, tr("Cancel echo"), tr("Keeps what your speakers play out of your microphone."));
@@ -254,9 +254,12 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
 }
 
 /// The keys for talking and muting while another app is in front.
-fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Option<&'static str>)>, failed: &[String]) {
+fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Option<&'static str>)>, failed: &[String], problem: Option<&str>) {
     heading(ui, tr("Keys that work in games too"));
     hint(ui, tr("They work while another app is in front. The key to talk is for “Push to talk”."));
+    if hotkeys::asks() {
+        hint(ui, tr("Your desktop may ask you about them, and lets you change them in its own settings."));
+    }
     if let Some((what, wrong)) = choosing {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             *choosing = None;
@@ -297,6 +300,9 @@ fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Opt
     }
     if let Some((_, Some(wrong))) = choosing {
         theme::notice(ui, icon::WARNING, wrong, DANGER);
+    }
+    if let Some(problem) = problem {
+        theme::notice(ui, icon::WARNING, problem, DANGER);
     }
     for k in failed {
         theme::notice(ui, icon::WARNING, &trf("{} is used by another app or not available here", &[k]), DANGER);

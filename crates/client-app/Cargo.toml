@@ -49,4 +49,7 @@ windows-registry = "0.101"
 tray-icon = { version = "0.29", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["global_shortcuts", "tokio"] }
+futures = "0.3"
 ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

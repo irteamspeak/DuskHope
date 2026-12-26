@@ -17,23 +17,17 @@ use futures::StreamExt;
 use self::pipewire::Stream;
 use super::{Capture, Image, Opener, Source, SourceKind, CANCELLED, GONE};
 
-/// Whether apps have to ask the desktop.
-pub fn on() -> bool {
-    // The X server that Wayland desktops start for older apps shows only those.
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()) || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
-}
-
 pub fn sources() -> Vec<Source> {
     vec![Source { kind: SourceKind::Asks, name: String::new(), id: 0 }]
 }
 
 /// What the user allowed, until this is dropped.
 struct Allowed {
-    rt: tokio::runtime::Runtime,
-    portal: Screencast,
-    session: Arc<Session<Screencast>>,
+    /// Taken only when this is dropped.
+    desktop: Option<(Screencast, Arc<Session<Screencast>>)>,
     node: u32,
     closed: Arc<AtomicBool>,
+    rt: tokio::runtime::Runtime,
 }
 
 fn failed(e: ashpd::Error) -> String {
@@ -50,7 +44,7 @@ pub fn ask() -> Result<Box<dyn Opener>, String> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("portal").enable_all().build().map_err(|e| e.to_string())?;
     let (portal, session, node) = rt
         .block_on(async {
-            let portal = Screencast::new().await?;
+            let portal = Screencast::with_connection(crate::portal::connect().await?).await?;
             let session = portal.create_session(Default::default()).await?;
             let mut what = SelectSourcesOptions::default().set_sources(SourceType::MONITOR | SourceType::WINDOW);
             // Not every desktop can put it into the picture.
@@ -72,7 +66,7 @@ pub fn ask() -> Result<Box<dyn Opener>, String> {
             to.store(true, Ordering::Relaxed);
         }
     });
-    Ok(Box::new(Allowed { rt, portal, session, node, closed }))
+    Ok(Box::new(Allowed { desktop: Some((portal, session)), node, closed, rt }))
 }
 
 impl Opener for Allowed {
@@ -80,15 +74,20 @@ impl Opener for Allowed {
         if self.closed.load(Ordering::Relaxed) {
             return Err(GONE.into());
         }
-        let connection = self.rt.block_on(self.portal.open_pipe_wire_remote(&self.session, Default::default())).map_err(failed)?;
+        let (portal, session) = self.desktop.as_ref().ok_or(GONE)?;
+        let connection = self.rt.block_on(portal.open_pipe_wire_remote(session, Default::default())).map_err(failed)?;
         Ok(Box::new(Shown { stream: Stream::new(connection, self.node)?, closed: self.closed.clone() }))
     }
 }
 
 impl Drop for Allowed {
     fn drop(&mut self) {
-        // Otherwise the desktop goes on to say that the screen is shared.
-        let _ = self.rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(2), self.session.close()).await });
+        let desktop = self.desktop.take();
+        self.rt.block_on(async move {
+            let Some((_portal, session)) = desktop else { return };
+            // Otherwise the desktop goes on to say that the screen is shared.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
+        });
     }
 }
 

@@ -1715,12 +1715,14 @@ name = "duskhope-client-app"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "base64 0.22.1",
  "chrono",
  "crossbeam-channel",
  "duskhope-client-core",
  "eframe",
  "egui-phosphor",
+ "futures",
  "global-hotkey",
  "image",
  "jni 0.21.1",
@@ -1732,6 +1734,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sys-locale",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "tray-icon",

@@ -6,6 +6,8 @@ mod dusk;
 #[cfg(test)]
 mod files_e2e;
 mod mixer;
+#[cfg(target_os = "linux")]
+pub mod portal;
 mod sound;
 #[cfg(test)]
 mod bans_e2e;

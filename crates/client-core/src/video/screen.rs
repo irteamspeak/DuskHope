@@ -33,7 +33,7 @@ pub struct Source {
 
 pub fn sources() -> Result<Vec<Source>, String> {
     #[cfg(target_os = "linux")]
-    if wayland::on() {
+    if crate::portal::wayland() {
         return Ok(wayland::sources());
     }
     system::sources()
@@ -142,6 +142,11 @@ mod tests {
             println!("{kind:?}: {}×{} after {:?}", image.width, image.height, started.elapsed());
             assert_eq!(pixels.len(), image.width * image.height);
             assert!(*kind == SourceKind::Window || pixels.iter().any(|p| p[..3] != pixels[0][..3]), "all of one color");
+            // And once more, as when the next one comes to watch; then all over, as when it is shared again.
+            drop(capture);
+            opener.open().unwrap().grab(&mut image).unwrap();
+            drop(opener);
+            prepare(source).unwrap().open().unwrap().grab(&mut image).unwrap();
         }
     }
 }

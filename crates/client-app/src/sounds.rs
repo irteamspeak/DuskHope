@@ -216,6 +216,11 @@ impl Sounds {
         self.set_voice(voice);
     }
 
+    /// Why the desktop gives us no keys.
+    pub fn no_keys(&self) -> Option<&'static str> {
+        self.hotkeys.live.lock().unwrap().problem
+    }
+
     /// The voice keys were changed.
     pub fn set_voice(&mut self, voice: &Keys) {
         self.voice = voice.clone();
@@ -244,7 +249,7 @@ impl Sounds {
         let sounds = self
             .list
             .iter()
-            .filter_map(|s| Some((s.entry.hotkey.clone()?, Action::Sound(Bound { id: s.id, clip: s.clip()?, gain: s.entry.volume }))));
+            .filter_map(|s| Some((s.entry.hotkey.clone()?, Action::Sound(Bound { id: s.id, name: s.entry.name.clone(), clip: s.clip()?, gain: s.entry.volume }))));
         let voice = self.voice.all();
         let voices: Vec<String> = voice.iter().map(|(k, _)| k.clone()).collect();
         let mut failed = self.hotkeys.set(voice.into_iter().chain(sounds).collect());
@@ -479,6 +484,7 @@ impl Sounds {
         dock_header(ui, tr("Edit sound"), |ui| {
             done = theme::icon_button(ui, icon::X, tr("Back to the soundboard"), MUTED).clicked();
         });
+        let no_keys = self.hotkeys.live.lock().unwrap().problem;
         let sound = &mut self.list[i];
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -561,7 +567,7 @@ impl Sounds {
                         None => edit.capture = !ui.input(|i| i.key_pressed(egui::Key::Escape)),
                     }
                 }
-                if let Some(p) = &edit.problem {
+                if let Some(p) = edit.problem.as_deref().or(no_keys) {
                     theme::notice(ui, icon::WARNING, p, DANGER);
                 }
 
