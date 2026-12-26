@@ -165,6 +165,7 @@ pub struct Session {
     pub search: crate::search::Search,
     pub pictures: Pictures,
     pub faces: Faces,
+    pub video: crate::video_ui::Video,
     /// Shown large.
     pub viewing: Option<(Source, Option<FileInfo>)>,
     /// What to say about being away.
@@ -225,6 +226,7 @@ impl Session {
             reply: None,
             search: Default::default(),
             pictures: Pictures::default(),
+            video: Default::default(),
             viewing: None,
             away_text: String::new(),
             muted_before: None,
@@ -476,6 +478,7 @@ impl Session {
                 self.talks.iter_mut().for_each(|t| t.user = None);
                 self.client.cue(Cue::Entered);
                 self.faces.reconnected();
+                self.video.reconnected();
                 self.system(self.my_channel(), tr("Connected again").into());
             }
             Event::UserJoined(u) => {
@@ -499,6 +502,7 @@ impl Session {
                 let before = self.users.get_mut(&user).map(|u| std::mem::replace(&mut u.channel, channel));
                 if user == self.me {
                     self.client.cue(Cue::Entered);
+                    self.video.moved();
                 } else if channel == self.my_channel() {
                     self.client.cue(Cue::Joined);
                     self.news.push(News::Joined { name: name.clone() });
@@ -595,6 +599,7 @@ impl Session {
             Event::BanLifted(r) => self.bans.lifted(r),
             Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
             Event::Transfer(_) => {}
+            Event::ShareStarted(_) | Event::ShareEnded(_) => crate::video_ui::news(&mut self.video, &ev),
         }
     }
 

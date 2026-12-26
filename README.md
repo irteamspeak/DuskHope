@@ -47,7 +47,8 @@ cargo run --release -p duskhope-server         # the server, Linux
 ```
 
 On Linux the client needs ALSA, cmake, xkbcommon, Wayland and GTK3 development packages
-(Debian/Ubuntu: `libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev`). Layout, tests and
+(Debian/Ubuntu: `libasound2-dev cmake libxkbcommon-dev libwayland-dev libgtk-3-dev`). Everywhere it needs a
+C++ compiler, and on x86 also `nasm`: without it, encoding a shared screen takes three times the CPU. Layout, tests and
 releasing: [docs/development.md](docs/development.md).
 
 ## Compared with TeamSpeak 3

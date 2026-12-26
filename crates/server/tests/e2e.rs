@@ -9,7 +9,9 @@ use std::{
 };
 
 use duskhope_protocol::{
-    decode_body, encode_frame, voice::VoiceCipher, Access, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Role, ServerMsg,
+    decode_body, encode_frame,
+    video::{picture_head, ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp},
+    voice::VoiceCipher, Access, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Role, ServerMsg,
     UserInfo,
 };
 
@@ -79,12 +81,13 @@ struct Cl {
     udp: UdpSocket,
     id: u32,
     cipher: VoiceCipher,
+    token: [u8; 16],
 }
 
 fn login(port: u16, name: &str) -> Cl {
     let mut tcp = tls_connect(port);
     tcp.write_all(&encode_frame(&Hello::Control { name: name.into(), password: String::new() }).unwrap()).unwrap();
-    let ServerMsg::Welcome { user, voice_key, .. } = read_msg(&mut tcp) else { panic!("no welcome") };
+    let ServerMsg::Welcome { user, voice_key, file_token: token, .. } = read_msg(&mut tcp) else { panic!("no welcome") };
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     udp.connect(("127.0.0.1", port)).unwrap();
     udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -96,7 +99,7 @@ fn login(port: u16, name: &str) -> Cl {
     let mut buf = [0u8; 1500];
     let n = udp.recv(&mut buf).unwrap();
     assert!(cipher.open_s2c(&mut buf[..n]).is_some());
-    Cl { tcp, udp, id: user, cipher }
+    Cl { tcp, udp, id: user, cipher, token }
 }
 
 #[test]
@@ -228,11 +231,16 @@ fn login_as(port: u16, password: &str) -> (Tls, ServerMsg) {
 }
 
 fn read_resp(s: &mut Tls) -> FileResp {
+    read_any(s).expect("an answer")
+}
+
+/// `None` when the connection ends.
+fn read_any<T: serde::de::DeserializeOwned>(s: &mut Tls) -> Option<T> {
     let mut len = [0u8; 4];
-    s.read_exact(&mut len).unwrap();
+    s.read_exact(&mut len).ok()?;
     let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
-    s.read_exact(&mut buf).unwrap();
-    decode_body(&buf).unwrap()
+    s.read_exact(&mut buf).ok()?;
+    Some(decode_body(&buf).unwrap())
 }
 
 /// The next message that `pick` wants.
@@ -674,5 +682,228 @@ fn a_lost_connection_is_taken_up_again() {
     }
     let (_, other, _) = enter(port, "ali", &resume([9; 16])).unwrap();
     assert_ne!(other, ali_id, "an unknown session is a new login");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn video(port: u16, req: VideoReq) -> Result<Tls, String> {
+    let mut s = tls_connect(port);
+    s.write_all(&encode_frame(&Hello::Video(req)).unwrap()).unwrap();
+    match read_any(&mut s).expect("an answer") {
+        VideoResp::Ok { .. } => Ok(s),
+        VideoResp::Err(e) => Err(e),
+    }
+}
+
+fn show(s: &mut Tls, key: bool, picture: &[u8]) {
+    s.write_all(&picture_head(key, picture.len())).unwrap();
+    s.write_all(picture).unwrap();
+}
+
+/// The next picture, and tells the server that it arrived. `None` when it is over.
+fn look(s: &mut Tls) -> Option<(bool, Vec<u8>)> {
+    loop {
+        let mut len = [0; 4];
+        s.read_exact(&mut len).ok()?;
+        let mut picture = vec![0; u32::from_le_bytes(len) as usize];
+        s.read_exact(&mut picture).ok()?;
+        if !picture.is_empty() {
+            s.write_all(&[0]).unwrap();
+            let key = picture.remove(0) == 1;
+            return Some((key, picture));
+        }
+    }
+}
+
+/// Waits until the server says so.
+fn noted(s: &mut Tls, what: &str, ok: impl Fn(VideoNote) -> bool) -> VideoNote {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let note = read_any::<VideoNote>(s).unwrap_or_else(|| panic!("ended before: {what}"));
+        if ok(note) {
+            return note;
+        }
+        assert!(std::time::Instant::now() < end, "{what}: {note:?}");
+    }
+}
+
+fn started(s: &mut Tls) -> ShareInfo {
+    next(s, |m| if let ServerMsg::ShareStarted(i) = m { Some(i) } else { None })
+}
+
+fn ended(s: &mut Tls, id: u32) {
+    next(s, |m| matches!(m, ServerMsg::ShareEnded(e) if e == id).then_some(()));
+}
+
+#[test]
+fn what_is_shared_reaches_the_channel_and_nobody_else() {
+    let (port, dir) = (47_895, temp("video"));
+    let _server = serve(port, &dir, &["--open"]);
+    let (mut ali, ali_id, ali_token) = enter(port, "ali", &Login::default()).unwrap();
+    let (mut sara, _, sara_token) = enter(port, "sara", &Login::default()).unwrap();
+    next(&mut sara, |m| matches!(m, ServerMsg::Video { max_kbps: 4000 }).then_some(()));
+    // Of level 2: it would not understand.
+    let mut old = tls_connect(port);
+    old.write_all(&encode_frame(&(Hello::Control { name: "old".into(), password: String::new() }, 2u8, Login::default())).unwrap()).unwrap();
+
+    let share = |token, kind| video(port, VideoReq::Share { token, kind });
+    let watch = |token, id| video(port, VideoReq::Watch { token, id });
+    assert!(share([1; 16], VideoKind::Screen).is_err());
+    let mut screen = share(ali_token, VideoKind::Screen).unwrap();
+    let info = started(&mut sara);
+    assert_eq!((info.user, info.channel, info.kind), (ali_id, 0, VideoKind::Screen));
+    assert_eq!(read_any::<VideoNote>(&mut screen).unwrap(), VideoNote::default(), "nobody watches yet");
+
+    assert!(watch([1; 16], info.id).is_err());
+    let mut eyes = watch(sara_token, info.id).unwrap();
+    let note = noted(&mut screen, "she watches", |n| n.viewers == 1 && n.keys > 0);
+    show(&mut screen, false, b"makes no sense alone");
+    show(&mut screen, true, b"whole");
+    show(&mut screen, false, b"change");
+    assert_eq!(look(&mut eyes).unwrap(), (true, b"whole".to_vec()));
+    assert_eq!(look(&mut eyes).unwrap(), (false, b"change".to_vec()));
+    noted(&mut screen, "all arrived", |n| n.arrived == 3);
+
+    // Somebody who comes later is told, and gets a whole picture without waiting.
+    let (mut late, _, late_token) = enter(port, "late", &Login::default()).unwrap();
+    assert_eq!(started(&mut late), info);
+    let mut late_eyes = watch(late_token, info.id).unwrap();
+    noted(&mut screen, "a whole one is needed", |n| n.viewers == 2 && n.keys > note.keys);
+    show(&mut screen, false, b"for sara");
+    assert_eq!(look(&mut eyes).unwrap().1, b"for sara");
+    show(&mut screen, true, b"for both");
+    assert_eq!(look(&mut late_eyes).unwrap().1, b"for both");
+    assert_eq!(look(&mut eyes).unwrap().1, b"for both");
+
+    // Leaving the channel ends watching, and it can't be watched from outside.
+    say(&mut late, ClientMsg::Join { channel: 1 });
+    assert_eq!(look(&mut late_eyes), None);
+    noted(&mut screen, "one left", |n| n.viewers == 1);
+    assert!(watch(late_token, info.id).is_err());
+    say(&mut late, ClientMsg::Join { channel: 0 });
+    assert_eq!(started(&mut late), info);
+    // A camera besides it; the same thing again replaces the first.
+    let camera = share(ali_token, VideoKind::Camera).unwrap();
+    let second = started(&mut late);
+    assert_eq!(second.kind, VideoKind::Camera);
+    drop(camera);
+    ended(&mut late, second.id);
+    let mut again = share(ali_token, VideoKind::Screen).unwrap();
+    ended(&mut late, info.id);
+    let info = started(&mut late);
+    assert_eq!(look(&mut eyes), None);
+
+    // Whoever shares leaves the channel.
+    let mut eyes = watch(late_token, info.id).unwrap();
+    say(&mut ali, ClientMsg::Join { channel: 2 });
+    ended(&mut late, info.id);
+    assert_eq!(look(&mut eyes), None);
+    while read_any::<VideoNote>(&mut again).is_some() {}
+    // Or loses the connection.
+    let _third = share(ali_token, VideoKind::Screen).unwrap();
+    say(&mut late, ClientMsg::Join { channel: 2 });
+    let info = started(&mut late);
+    drop(ali);
+    ended(&mut late, info.id);
+
+    // The old client heard of none of it.
+    old.sock.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    while let Some(m) = read_any::<ServerMsg>(&mut old) {
+        assert!(!matches!(m, ServerMsg::Video { .. } | ServerMsg::ShareStarted(_) | ServerMsg::ShareEnded(_)), "{m:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_operator_can_turn_sharing_off() {
+    let (port, dir) = (47_896, temp("novideo"));
+    let _server = serve(port, &dir, &["--open", "--video-kbps", "0"]);
+    let (mut ali, _, token) = enter(port, "ali", &Login::default()).unwrap();
+    assert!(video(port, VideoReq::Share { token, kind: VideoKind::Screen }).unwrap_err().contains("turned off"));
+    say(&mut ali, ClientMsg::Ping(1));
+    loop {
+        match read_msg(&mut ali) {
+            ServerMsg::Pong(1) => break,
+            ServerMsg::Video { .. } => panic!("offered"),
+            _ => {}
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn who_is_slow_holds_up_nobody_and_goes_on_with_a_whole_picture() {
+    let (port, dir) = (47_897, temp("slowvideo"));
+    let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
+    let ((_ali, _, a), (_sara, _, s), (_omid, _, o)) = (enter(port, "ali", &Login::default()).unwrap(), enter(port, "sara", &Login::default()).unwrap(), enter(port, "omid", &Login::default()).unwrap());
+    let mut screen = video(port, VideoReq::Share { token: a, kind: VideoKind::Screen }).unwrap();
+    let mut fast = video(port, VideoReq::Watch { token: s, id: 1 }).unwrap();
+    let mut slow = video(port, VideoReq::Watch { token: o, id: 1 }).unwrap();
+    noted(&mut screen, "both", |n| n.viewers == 2);
+    // 200 pictures of 100 KB; omid looks at none for now.
+    let picture = |n: u32| [n.to_le_bytes().to_vec(), vec![7; 100_000]].concat();
+    let number = |p: &[u8]| u32::from_le_bytes(p[..4].try_into().unwrap());
+    let started = std::time::Instant::now();
+    for n in 0..200 {
+        show(&mut screen, n == 0, &picture(n));
+        assert_eq!(number(&look(&mut fast).unwrap().1), n, "all of them, in order");
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(8), "held up: {took:?}");
+    let before = noted(&mut screen, "all arrived", |n| n.arrived == 200).keys;
+    // He sees what was already on the way, and then has to be sent a whole one.
+    let mut seen = Vec::new();
+    while seen.len() < 8 {
+        let (key, p) = look(&mut slow).unwrap();
+        assert_eq!(key, seen.is_empty());
+        seen.push(number(&p));
+    }
+    assert_eq!(seen, (0..8).collect::<Vec<_>>());
+    noted(&mut screen, "a whole one is needed", |n| n.keys > before);
+    show(&mut screen, false, &picture(200));
+    show(&mut screen, true, &picture(201));
+    let (key, p) = look(&mut slow).unwrap();
+    assert!(key && number(&p) == 201);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How late voice packets are, sorted; none may be missing.
+fn delays(from: &Cl, to: &Cl, first: u64, count: u64) -> Vec<Duration> {
+    let (mut pkt, mut buf, mut late) = (Vec::new(), [0u8; 1500], Vec::new());
+    for n in first..first + count {
+        let sent = std::time::Instant::now();
+        from.cipher.seal_c2s(from.id, n, &[5; 80], &mut pkt);
+        from.udp.send(&pkt).unwrap();
+        let len = to.udp.recv(&mut buf).expect("a voice packet was lost");
+        assert_eq!(to.cipher.open_s2c(&mut buf[..len]).unwrap().1, n);
+        late.push(sent.elapsed());
+        std::thread::sleep(Duration::from_millis(20).saturating_sub(sent.elapsed()));
+    }
+    late.sort();
+    late
+}
+
+#[test]
+fn voice_goes_on_beside_a_share() {
+    let (port, dir) = (47_898, temp("voicevideo"));
+    let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
+    let (ali, sara) = (login(port, "ali"), login(port, "sara"));
+    let alone = delays(&ali, &sara, 10, 100);
+    let mut screen = video(port, VideoReq::Share { token: ali.token, kind: VideoKind::Screen }).unwrap();
+    for _ in 0..4 {
+        let mut watch = video(port, VideoReq::Watch { token: sara.token, id: 1 }).unwrap();
+        std::thread::spawn(move || while look(&mut watch).is_some() {});
+    }
+    // 24 Mbit/s, several times what the app sends at most.
+    std::thread::spawn(move || {
+        for n in 0..300 {
+            show(&mut screen, n % 30 == 0, &[9; 100_000]);
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let beside = delays(&ali, &sara, 200, 200);
+    let at = |d: &[Duration], percent: usize| d[(d.len() * percent / 100).min(d.len() - 1)];
+    println!("voice alone: {:?}, {:?}; beside a share: {:?}, {:?} (half, 95 %)", at(&alone, 50), at(&alone, 95), at(&beside, 50), at(&beside, 95));
+    assert!(at(&beside, 95) < Duration::from_millis(20), "{:?}", at(&beside, 95));
     let _ = std::fs::remove_dir_all(&dir);
 }

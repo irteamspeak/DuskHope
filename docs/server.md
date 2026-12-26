@@ -56,6 +56,15 @@ One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storag
 uploads are refused. The newest 1000 files are listed at login. Files stay on disk after a restart and still count, though they are no longer
 listed: delete them from the files directory (`/data/files` in Docker) and restart to free the space.
 
+## Shared screens
+
+People can show their screen to others in their channel. The server passes the pictures on as they come: it
+does not look into them and stores nothing. This takes far more internet than voice: up to 4000 kbit/s
+(`DUSKHOPE_VIDEO_KBPS` or `--video-kbps`) from whoever shares, and as much again to everyone who watches.
+Usually it is much less, and nothing while nobody watches or nothing on the screen changes. `0` turns it off.
+Four people can share in a channel at the same time, and 64 can watch each of them. Whoever has a slow
+connection sees fewer pictures; the others and the voice are not held up.
+
 ## Chat history
 
 The server keeps the last 200 messages of each channel and sends them to people who enter it. They are

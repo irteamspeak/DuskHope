@@ -26,6 +26,7 @@ use crate::{
     sounds::{Ask, Sounds},
     store::Settings,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
+    video_ui,
     wake_app,
 };
 
@@ -67,11 +68,17 @@ impl Panels {
     /// Go back one step on a narrow screen. False when already at the channels.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn back(&mut self, s: &mut Session) -> bool {
+        if self.page.is_none() && s.video.full() {
+            return s.video.back();
+        }
         if self.page.take().is_some() || s.viewing.take().is_some() || s.reply.take().is_some() || s.ask.take().is_some() || self.dock.take().is_some() {
             return true;
         }
         if s.search.open {
             s.search.close();
+            return true;
+        }
+        if self.chat && s.talk.is_none() && s.video.back() {
             return true;
         }
         // Both: a private chat is open and in front.
@@ -142,6 +149,9 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         settings::show(ui, panels, Some(&s.client), newer);
         return false;
     }
+    if video_ui::begin(ui, s) {
+        return false;
+    }
 
     // The music bot belongs to TeamSpeak servers.
     let open = panels.dock.filter(|d| *d != Dock::Music || s.client.kind == ServerKind::TeamSpeak);
@@ -160,6 +170,11 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         leave = server_header(ui, s);
         let foot = Frame::new().inner_margin(Margin::same(8));
         egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
+            #[cfg(not(target_os = "android"))]
+            if video_ui::sharing(s) {
+                video_ui::mine(ui, s);
+                ui.add_space(6.0);
+            }
             if signs::silent(s) {
                 signs::cant_speak(ui, s);
                 ui.add_space(6.0);
@@ -208,7 +223,15 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         None => channel_header(ui, s, my_ch, panels, narrow),
     }
     search_ui::bar(ui, s);
+    if s.talk.is_none() {
+        video_ui::above_chat(ui, s);
+    }
     chat_ui::composer(ui, s);
+    #[cfg(not(target_os = "android"))]
+    if narrow && video_ui::sharing(s) {
+        let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
+        egui::Panel::bottom("sharing").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| video_ui::mine(ui, s));
+    }
     // The voice controls are out of sight.
     if narrow && signs::silent(s) {
         let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
@@ -293,6 +316,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
     let mut to = None;
     let mut volume = None;
     let mut ask = None;
+    let mut watch = None;
     let mut manage = Vec::new();
     let rights = s.client.rights();
     let my_role = s.my_role();
@@ -465,6 +489,13 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 }
                 let x = r.left() + 40.0 + indent;
                 let mut right = r.right() - 18.0;
+                if let Some(info) = s.video.of(u.id) {
+                    let (end, clicked) = video_ui::sign(ui, Pos2::new(right, r.center().y), info, u.id == s.me);
+                    right = end;
+                    if clicked {
+                        watch = Some(info.clone());
+                    }
+                }
                 right = signs::paint(ui, Pos2::new(right, r.center().y), right - x - 35.0, u, muted, loud);
                 if let Some(symbol) = manage::role_icon(u.role) {
                     ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, symbol, theme::icons(14.0), ACCENT);
@@ -496,8 +527,12 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
     if let Some(c) = join {
         s.join(c);
     }
-    if open {
+    if open || watch.is_some() {
         s.talk = None;
+    }
+    if let Some(info) = watch {
+        s.video.watch(ui.ctx(), &s.client, info);
+        open = true;
     }
     if let Some((name, v, done)) = volume {
         s.set_volume(&name, v);
@@ -818,6 +853,8 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
                 search_ui::button(ui, s);
+                #[cfg(not(target_os = "android"))]
+                video_ui::button(ui, s);
                 toggle(ui, icon::CONFETTI, tr("Soundboard"), Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, tr("Music bot"), Dock::Music);

@@ -10,7 +10,8 @@ use std::{
 };
 
 use duskhope_protocol::{
-    voice::VoiceCipher, Access, BanInfo, Channel, ChannelId, ChannelInfo, FileId, FileInfo, OldLine, Role, ServerMsg, UserId,
+    video::{ShareInfo, VideoKind},
+    voice::VoiceCipher, Access, BanInfo, Channel, ChannelId, ChannelInfo, FileId, FileInfo, OldLine, Role, ServerMsg, ShareId, UserId,
     Muted, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
 };
 use parking_lot::RwLock;
@@ -20,6 +21,7 @@ use crate::{
     history::History,
     limits::{Login, LoginGuard, Storage},
     roster::{fold, may_enter, rooms_of, Room, Roster},
+    video::{Share, Shares, MAX_SHARES},
 };
 
 /// What the writer of a connection gets to do.
@@ -187,11 +189,12 @@ pub struct State {
     pub logins: LoginGuard,
     status_file: Option<PathBuf>,
     history: History,
+    pub shares: Shares,
 }
 
 impl State {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>, history: usize, roster: Roster) -> Self {
+    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>, history: usize, roster: Roster, video_kbps: u32) -> Self {
         // What was changed in the app wins over the command line.
         let rooms = Some(roster.rooms()).filter(|r| !r.is_empty()).unwrap_or_else(|| rooms_of(&channels));
         Self {
@@ -208,6 +211,7 @@ impl State {
             storage,
             logins: LoginGuard::default(),
             status_file,
+            shares: Shares::new(video_kbps),
         }
     }
 
@@ -251,6 +255,7 @@ impl State {
         match &before {
             Some(before) => {
                 before.tx.end(None);
+                self.end_video(&t, id, channel);
                 t.members.entry(channel).or_default().retain(|u| u.id != id);
             }
             None => {
@@ -295,7 +300,11 @@ impl State {
                 }
             }
         }
+        if level >= 3 && self.shares.max_kbps > 0 {
+            s.tx.send(ServerMsg::Video { max_kbps: self.shares.max_kbps });
+        }
         self.send_history(&s, channel);
+        self.send_shares(&s, channel);
         if s.role() != Role::Guest && before.is_none() {
             self.tell_role(&t, &s);
         }
@@ -349,6 +358,7 @@ impl State {
         if let Some(m) = t.members.get_mut(&ch) {
             m.retain(|u| u.id != s.id);
         }
+        self.end_video(&t, s.id, ch);
         for u in t.sessions.values() {
             u.tx.send(ServerMsg::UserLeft(s.id));
         }
@@ -371,11 +381,86 @@ impl State {
         if let Some(m) = t.members.get_mut(&from) {
             m.retain(|u| u.id != s.id);
         }
+        self.end_video(t, s.id, from);
         t.members.entry(to).or_default().push(s.clone());
         self.send_history(s, to);
         for u in t.sessions.values() {
             u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
         }
+        self.send_shares(s, to);
+    }
+
+    /// What is shared in the channel that they came into. After they were told that they are in it.
+    fn send_shares(&self, to: &Session, channel: ChannelId) {
+        for info in self.shares.in_channel(channel).into_iter().filter(|_| to.level >= 3) {
+            to.tx.send(ServerMsg::ShareStarted(info));
+        }
+    }
+
+    /// Somebody left the channel: they neither share nor watch there any more.
+    fn end_video(&self, t: &Tables, user: UserId, channel: ChannelId) {
+        let mut shares = self.shares.all.lock();
+        shares.retain(|_, s| {
+            let ends = s.info.user == user;
+            if ends {
+                self.tell_ended(t, s);
+            } else if s.info.channel == channel {
+                s.end_viewer(user);
+            }
+            !ends
+        });
+    }
+
+    fn tell_ended(&self, t: &Tables, share: &Share) {
+        share.end();
+        for u in t.members.get(&share.info.channel).into_iter().flatten().filter(|u| u.level >= 3) {
+            u.tx.send(ServerMsg::ShareEnded(share.info.id));
+        }
+    }
+
+    pub fn start_share(&self, by: &Arc<Session>, kind: VideoKind) -> Result<Arc<Share>, &'static str> {
+        if self.shares.max_kbps == 0 {
+            return Err("sharing is turned off on this server");
+        }
+        // For writing, so that nobody comes or leaves meanwhile.
+        let t = self.tables.write();
+        if !t.has(by) {
+            return Err("unauthorized");
+        }
+        let channel = by.channel.load(Ordering::Relaxed);
+        let mut shares = self.shares.all.lock();
+        // Sharing the same again: the earlier connection was lost.
+        shares.retain(|_, s| {
+            let again = s.info.user == by.id && s.info.kind == kind;
+            if again {
+                self.tell_ended(&t, s);
+            }
+            !again
+        });
+        if shares.values().filter(|s| s.info.channel == channel).count() >= MAX_SHARES {
+            return Err("too many people are sharing in this channel");
+        }
+        let info = ShareInfo { id: self.shares.next_id(), user: by.id, channel, kind };
+        let share = Share::new(info.clone());
+        shares.insert(info.id, share.clone());
+        for u in t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 3) {
+            u.tx.send(ServerMsg::ShareStarted(info.clone()));
+        }
+        Ok(share)
+    }
+
+    pub fn end_share(&self, id: ShareId) {
+        let t = self.tables.write();
+        if let Some(share) = self.shares.all.lock().remove(&id) {
+            self.tell_ended(&t, &share);
+        }
+    }
+
+    /// Something that is shared in the channel they are in.
+    pub fn share_for(&self, to: &Arc<Session>, id: ShareId) -> Option<Arc<Share>> {
+        let t = self.tables.read();
+        let share = self.shares.all.lock().get(&id).cloned()?;
+        (t.has(to) && share.info.channel == to.channel.load(Ordering::Relaxed)).then_some(share)
     }
 
     /// After channels, or what people may do, changed: tell everyone, and put those out who are now
@@ -697,7 +782,7 @@ mod tests {
 
     #[test]
     fn login_works_however_many_files_are_shared() {
-        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, Roster::empty());
+        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, Roster::empty(), 0);
         let newcomer = |name: &str| Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role: Role::Guest, resume: None };
         let (up, _rx) = Outbox::new();
         let up = state.add_session(newcomer("up"), up);

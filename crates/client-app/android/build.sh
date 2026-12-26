@@ -22,9 +22,11 @@ export CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang
 export CXX_aarch64_linux_android=$CC_aarch64_linux_android++
 export AR_aarch64_linux_android=$bin/llvm-ar
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+# The video decoder is C++; its library goes into ours, instead of a second file next to it.
+export CXXSTDLIB_aarch64_linux_android=c++_static
 # Google Play wants libraries that work with memory pages of 16 KB.
 cargo rustc --locked --release -p duskhope-client-app --lib --crate-type cdylib --target aarch64-linux-android -- \
-    -C link-arg=-Wl,-z,max-page-size=16384
+    -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-lc++abi
 
 rm -rf "$out"
 mkdir -p "$out"/{gen,classes,apk/lib/arm64-v8a}

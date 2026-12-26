@@ -35,6 +35,9 @@ mod ts_link;
 mod ts_looks;
 #[cfg(test)]
 mod ts_looks_e2e;
+mod video;
+#[cfg(all(test, target_os = "linux"))]
+mod video_e2e;
 
 pub use audio::{devices, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
@@ -43,6 +46,9 @@ pub use ts_link::{clean_name, shared_files};
 pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
 pub use ts_bans::ServerBan;
+pub use video::{Frame, Watch, WatchStatus};
+#[cfg(not(target_os = "android"))]
+pub use video::{sources, Share, ShareStatus, Source, SourceKind};
 
 use std::{
     net::{SocketAddr, ToSocketAddrs},
@@ -67,6 +73,7 @@ use tokio::{
 };
 
 pub use duskhope_protocol::{
+    video::{ShareInfo, VideoKind}, ShareId,
     Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_NAME_LEN,
     MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN,
 };
@@ -242,6 +249,10 @@ pub enum Event {
     /// The channels as they are now (DuskHope; on TeamSpeak it is part of the [`Event::Snapshot`]).
     Channels(Vec<ChannelNode>),
     UserRole { user: UserId, role: Role },
+    /// Somebody in our channel shares something, maybe we. After a [`Event::Reconnected`] or a move, these
+    /// come again for all that is shared.
+    ShareStarted(ShareInfo),
+    ShareEnded(ShareId),
     /// The answer to [`Client::set_secret`].
     SecretSet(Result<(), String>),
     /// The answer to [`Manage::People`].
@@ -314,6 +325,10 @@ struct Shared {
     rights: Mutex<Rights>,
     looks: Mutex<Arc<Looks>>,
     stop: AtomicBool,
+    /// Where we are on a DuskHope server.
+    channel: AtomicU32,
+    /// What sharing may take on this server, in kbit/s. 0 if it can't be done.
+    video_kbps: AtomicU32,
     /// Soundboard clips going out with our voice.
     sounds: Mutex<sound::Player>,
     audio: Mutex<AudioSettings>,
@@ -363,6 +378,8 @@ fn new_shared() -> Arc<Shared> {
         rights: Mutex::default(),
         looks: Mutex::default(),
         stop: AtomicBool::new(false),
+        channel: AtomicU32::new(0),
+        video_kbps: AtomicU32::new(0),
         sounds: Mutex::default(),
         audio: Mutex::default(),
         check_devices: AtomicBool::new(false),
@@ -759,6 +776,24 @@ impl Client {
     /// The TeamSpeak server groups we are in.
     pub fn server_groups(&self) -> Vec<String> {
         self.shared.groups.lock().clone()
+    }
+
+    /// Whether people can share their screen here.
+    pub fn supports_video(&self) -> bool {
+        self.shared.video_kbps.load(Ordering::Relaxed) > 0
+    }
+
+    /// Share a screen or a window in our channel. It ends when we leave the channel.
+    #[cfg(not(target_os = "android"))]
+    pub fn share(&self, source: Source, wake: impl Fn() + Send + Sync + 'static) -> Option<Share> {
+        let Net::Dusk(n) = &self.net else { return None };
+        Some(Share::new(&n.rt, n.door.clone(), n.place.clone(), self.shared.clone(), source, wake))
+    }
+
+    /// See what somebody shares. `wake` is called for every picture.
+    pub fn watch(&self, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Option<Watch> {
+        let Net::Dusk(n) = &self.net else { return None };
+        Some(Watch::new(&n.rt, n.door.clone(), n.place.clone(), id, wake))
     }
 
     /// Look again which files there are. A TeamSpeak server does not tell when others change them.

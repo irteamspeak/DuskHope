@@ -1,4 +1,5 @@
-//! DuskHope server: SFU-style voice relay (UDP) + control/chat (TCP) + file transfer (TCP).
+//! DuskHope server: SFU-style voice relay (UDP) + control/chat (TCP) + file transfer (TCP) +
+//! video relay (TCP).
 //!
 //! Voice never gets decoded or mixed on the server: each Opus frame is authenticated,
 //! then re-encrypted and forwarded to the other members of the sender's channel.
@@ -9,6 +10,7 @@ mod limits;
 mod roster;
 mod state;
 mod tls;
+mod video;
 mod voice;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
@@ -72,6 +74,10 @@ struct Args {
     /// --files-dir (also DUSKHOPE_HISTORY).
     #[arg(long, env = "DUSKHOPE_HISTORY", default_value_t = 200)]
     history: usize,
+    /// Kilobits per second that sharing a screen or camera may take for each person who shares, and that again
+    /// for everyone who watches; 0 turns it off (also DUSKHOPE_VIDEO_KBPS).
+    #[arg(long, env = "DUSKHOPE_VIDEO_KBPS", default_value_t = 4000)]
+    video_kbps: u32,
     /// Keep the number of connected users in this file, so an update can wait for an empty server.
     #[arg(long)]
     status_file: Option<PathBuf>,
@@ -100,7 +106,7 @@ async fn main() -> anyhow::Result<()> {
     if let (false, Some(key)) = (roster.has_admin(), roster.admin_key()) {
         warn!("no admin yet. Make an account in the app, then enter this admin key there: {key}");
     }
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, roster));
+    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, roster, args.video_kbps));
     state.write_status(0);
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
@@ -225,6 +231,7 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
             drop(admitted);
             files::handle(state, sock, req).await
         }
+        Hello::Video(req) => video::handle(state, sock, req, admitted).await,
     }
 }
 
