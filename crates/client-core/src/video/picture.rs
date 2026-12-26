@@ -40,17 +40,17 @@ impl Decoder {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 pub use sending::*;
 
-#[cfg(not(target_os = "android"))]
 mod sending {
     use openh264::{
         encoder::{BitRate, Complexity, Encoder as H264Encoder, EncoderConfig, FrameRate, FrameType, QpRange, RateControlMode, UsageType},
-        formats::{BgraSliceU8, YUVBuffer},
+        formats::{BgraSliceU8, YUVBuffer, YUVSource},
         OpenH264API, Timestamp,
     };
     use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL};
+
+    use crate::video::chip::{self, Chip, Planes, TRIAL_MS};
 
     /// A picture in the order blue, green, red, nothing.
     #[derive(Default)]
@@ -130,17 +130,30 @@ mod sending {
     }
 
     pub struct Encoder {
-        h264: H264Encoder,
+        maker: Maker,
+        /// The graphics card may be asked.
+        card: bool,
         yuv: YUVBuffer,
         small: Image,
         size: (usize, usize),
         kbps: u32,
-        set_kbps: Option<u32>,
+        fps: u32,
         wants_key: bool,
     }
 
-    impl Encoder {
-        pub fn new(kbps: u32, fps: u32) -> Result<Self, String> {
+    enum Maker {
+        Card(Box<dyn Chip>),
+        Processor(Box<Processor>),
+    }
+
+    /// Without a graphics card that can do it.
+    struct Processor {
+        h264: H264Encoder,
+        kbps: u32,
+    }
+
+    impl Processor {
+        fn new(kbps: u32, fps: u32) -> Result<Self, String> {
             let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4)) as u16;
             let config = EncoderConfig::new()
                 .bitrate(BitRate::from_bps(kbps * 1000))
@@ -157,13 +170,38 @@ mod sending {
                 .adaptive_quantization(false)
                 .background_detection(false);
             let h264 = H264Encoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| e.to_string())?;
-            Ok(Self { h264, yuv: YUVBuffer::new(16, 16), small: Image::default(), size: (16, 16), kbps, set_kbps: None, wants_key: true })
+            Ok(Self { h264, kbps })
+        }
+
+        fn encode(&mut self, yuv: &YUVBuffer, ms: u64, key: bool, kbps: u32) -> Result<Option<(Vec<u8>, bool)>, String> {
+            if kbps != self.kbps {
+                self.kbps = kbps;
+                let mut to = SBitrateInfo { iLayer: SPATIAL_LAYER_ALL, iBitrate: kbps as i32 * 1000 };
+                // SAFETY: this option takes a pointer to such a value, and only reads it.
+                let failed = unsafe { self.h264.raw_api().set_option(ENCODER_OPTION_BITRATE, std::ptr::from_mut(&mut to).cast()) };
+                // For a small picture there is a most that H.264 allows; then it stays as it was.
+                if failed != 0 {
+                    tracing::debug!("the encoder does not take {kbps} kbit/s: {failed}");
+                }
+            }
+            if key {
+                self.h264.force_intra_frame();
+            }
+            let bits = self.h264.encode_at(yuv, Timestamp::from_millis(ms)).map_err(|e| e.to_string())?;
+            let (picture, key) = (bits.to_vec(), matches!(bits.frame_type(), FrameType::IDR));
+            Ok((!picture.is_empty()).then_some((picture, key)))
+        }
+    }
+
+    impl Encoder {
+        /// `card` if the graphics card may do it.
+        pub fn new(kbps: u32, fps: u32, card: bool) -> Result<Self, String> {
+            let maker = Maker::Processor(Processor::new(kbps, fps)?.into());
+            Ok(Self { maker, card, yuv: YUVBuffer::new(16, 16), small: Image::default(), size: (16, 16), kbps, fps, wants_key: true })
         }
 
         pub fn set_kbps(&mut self, kbps: u32) {
-            if kbps != self.kbps {
-                (self.kbps, self.set_kbps) = (kbps, Some(kbps));
-            }
+            self.kbps = kbps;
         }
 
         /// The next picture will need none before it.
@@ -177,6 +215,12 @@ mod sending {
             let size = fit(image.width, image.height);
             if size != self.size {
                 (self.yuv, self.size, self.wants_key) = (YUVBuffer::new(size.0, size.1), size, true);
+                let card = self.card.then(|| chip::open(size, self.kbps, self.fps)).flatten();
+                match (card, &self.maker) {
+                    (Some(c), _) => self.maker = Maker::Card(c),
+                    (None, Maker::Card(_)) => self.maker = Maker::Processor(Processor::new(self.kbps, self.fps)?.into()),
+                    (None, Maker::Processor(_)) => {}
+                }
             }
             let bgra = if size == (image.width, image.height) {
                 &image.bgra
@@ -186,30 +230,35 @@ mod sending {
                 &self.small.bgra
             };
             self.yuv.read_bgra8(BgraSliceU8::new(bgra, size));
-            if let Some(kbps) = self.set_kbps.take() {
-                let mut to = SBitrateInfo { iLayer: SPATIAL_LAYER_ALL, iBitrate: kbps as i32 * 1000 };
-                // SAFETY: this option takes a pointer to such a value, and only reads it.
-                let failed = unsafe { self.h264.raw_api().set_option(ENCODER_OPTION_BITRATE, std::ptr::from_mut(&mut to).cast()) };
-                // For a small picture there is a most that H.264 allows; then it stays as it was.
-                if failed != 0 {
-                    tracing::debug!("the encoder does not take {kbps} kbit/s: {failed}");
+            if let Maker::Card(c) = &mut self.maker {
+                let planes = Planes { size, y: self.yuv.y(), u: self.yuv.u(), v: self.yuv.v() };
+                match c.encode(planes, TRIAL_MS + ms, self.wants_key, self.kbps) {
+                    Ok(made) => return Ok(self.made(made)),
+                    Err(e) => {
+                        chip::give_up(&e);
+                        (self.maker, self.wants_key) = (Maker::Processor(Processor::new(self.kbps, self.fps)?.into()), true);
+                    }
                 }
             }
-            if self.wants_key {
-                self.h264.force_intra_frame();
-            }
-            let bits = self.h264.encode_at(&self.yuv, Timestamp::from_millis(ms)).map_err(|e| e.to_string())?;
-            let (picture, key) = (bits.to_vec(), matches!(bits.frame_type(), FrameType::IDR));
-            if picture.is_empty() {
-                return Ok(None);
-            }
-            self.wants_key &= !key;
-            Ok(Some((picture, key)))
+            let Maker::Processor(p) = &mut self.maker else { return Ok(None) };
+            let made = p.encode(&self.yuv, ms, self.wants_key, self.kbps)?;
+            Ok(self.made(made))
+        }
+
+        fn made(&mut self, picture: Option<(Vec<u8>, bool)>) -> Option<(Vec<u8>, bool)> {
+            self.wants_key &= !picture.as_ref().is_some_and(|(_, key)| *key);
+            picture
+        }
+
+        /// Whether the graphics card does it.
+        #[cfg(test)]
+        pub fn on_card(&self) -> bool {
+            matches!(self.maker, Maker::Card(_))
         }
     }
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(test)]
 pub mod tests {
     use super::*;
 
@@ -265,7 +314,7 @@ pub mod tests {
 
     #[test]
     fn small_windows_work_at_any_rate() {
-        let mut e = Encoder::new(4000, 15).unwrap();
+        let mut e = Encoder::new(4000, 15, false).unwrap();
         for (i, (w, h)) in [(1280, 720), (16, 16), (100, 40), (40, 300), (1920, 1080), (17, 19)].into_iter().enumerate() {
             e.set_kbps(3000 + i as u32 * 1000);
             let (picture, key) = e.encode(&page(w, h, 0), i as u64 * 500).unwrap().unwrap();
@@ -277,7 +326,7 @@ pub mod tests {
 
     #[test]
     fn what_is_encoded_can_be_seen() {
-        let (mut e, mut d) = (Encoder::new(4000, 15).unwrap(), Decoder::new().unwrap());
+        let (mut e, mut d) = (Encoder::new(4000, 15, false).unwrap(), Decoder::new().unwrap());
         let mut seen = None;
         let mut keys = Vec::new();
         for n in 0..40 {
@@ -313,11 +362,43 @@ pub mod tests {
             let junk: Vec<u8> = (0..len).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
             assert!(!matches!(d.decode(&junk, true), Ok(Some(_))));
         }
-        let (mut e, image) = (Encoder::new(4000, 15).unwrap(), page(640, 480, 0));
+        let (mut e, image) = (Encoder::new(4000, 15, false).unwrap(), page(640, 480, 0));
         let (mut picture, _) = e.encode(&image, 0).unwrap().unwrap();
         for i in (40..picture.len()).step_by(37) {
             picture[i] ^= 0x5a;
         }
         let _ = d.decode(&picture, true); // whatever it makes of it, it lives on
+    }
+
+    /// What the graphics card of this computer makes, next to what the processor does:
+    /// `cargo test --release -p duskhope-client-core card_or_processor -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a graphics card that makes H.264"]
+    fn card_or_processor() {
+        for kbps in [4000, 1000] {
+            for card in [false, true] {
+                let (mut e, mut d) = (Encoder::new(kbps, 15, card).unwrap(), Decoder::new().unwrap());
+                let (mut bytes, mut made, mut whole, mut took, mut off) = (0, 0, 0, std::time::Duration::ZERO, 0.0);
+                for n in 0..90 {
+                    let image = page(1920, 1080, n / 5);
+                    if n == 45 {
+                        e.want_key();
+                    }
+                    let start = std::time::Instant::now();
+                    let coded = e.encode(&image, n as u64 * 67).unwrap();
+                    if n > 0 {
+                        took += start.elapsed();
+                    }
+                    let Some((picture, key)) = coded else { continue };
+                    (bytes, made, whole) = (bytes + picture.len(), made + 1, whole + u32::from(key));
+                    if let Some(f) = d.decode(&picture, true).unwrap() {
+                        off = error(&image, &f);
+                    }
+                }
+                assert_eq!(e.on_card(), card, "no graphics card");
+                println!("{kbps} kbit/s, card: {card}: {made} pictures ({whole} whole), {} kbit/s, {:?} each, off by {off:.1}", bytes * 8 / 6000, took / 89);
+                assert!(!card || made > 40 && whole == 2 && off < 25.0);
+            }
+        }
     }
 }

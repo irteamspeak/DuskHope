@@ -6,6 +6,8 @@ mod dusk;
 #[cfg(test)]
 mod files_e2e;
 mod mixer;
+#[cfg(target_os = "linux")]
+pub mod portal;
 mod sound;
 #[cfg(test)]
 mod bans_e2e;
@@ -47,7 +49,8 @@ pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
 pub use ts_bans::ServerBan;
 pub use video::{Frame, Watch, WatchStatus};
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "android")]
+pub use video::phone;
 pub use video::{sound_possible, sources, Share, ShareStatus, Source, SourceKind};
 
 use std::{
@@ -856,7 +859,6 @@ impl Client {
     }
 
     /// Whether those who watch can hear the computer too.
-    #[cfg(not(target_os = "android"))]
     pub fn supports_shared_sound(&self) -> bool {
         self.supports_changes() && sound_possible()
     }
@@ -868,7 +870,6 @@ impl Client {
 
     /// Share a screen or a window in our channel, with `sound` also what the computer plays. It ends when we
     /// leave the channel.
-    #[cfg(not(target_os = "android"))]
     pub fn share(&self, source: Source, sound: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Share> {
         let Net::Dusk(n) = &self.net else { return None };
         Some(Share::new(&n.rt, n.door.clone(), n.place.clone(), self.shared.clone(), source, sound && self.supports_changes(), wake))

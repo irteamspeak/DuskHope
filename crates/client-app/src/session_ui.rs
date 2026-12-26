@@ -172,7 +172,6 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         leave = server_header(ui, s);
         let foot = Frame::new().inner_margin(Margin::same(8));
         egui::Panel::bottom("me").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
-            #[cfg(not(target_os = "android"))]
             if video_ui::sharing(s) {
                 video_ui::mine(ui, s);
                 ui.add_space(6.0);
@@ -229,7 +228,6 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         video_ui::above_chat(ui, s);
     }
     chat_ui::composer(ui, s);
-    #[cfg(not(target_os = "android"))]
     if narrow && video_ui::sharing(s) {
         let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
         egui::Panel::bottom("sharing").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| video_ui::mine(ui, s));
@@ -855,7 +853,6 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
                 search_ui::button(ui, s);
-                #[cfg(not(target_os = "android"))]
                 video_ui::button(ui, s);
                 toggle(ui, icon::CONFETTI, tr("Soundboard"), Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {

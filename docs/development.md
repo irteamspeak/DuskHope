@@ -20,7 +20,9 @@
   per speaker (`Client::set_spatial`) as the hook for 3D audio.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
 * So does a shared screen, one for whoever shares and one for each viewer (`client-core/src/video`,
-  `server/src/video.rs`). It is H.264, made and read by OpenH264 on the CPU. The server only passes pictures
+  `server/src/video.rs`). It is H.264, read by OpenH264 on the CPU, and made by it or by the graphics card
+  (`video/chip`: VideoToolbox, Media Foundation, MediaCodec), which first has to make a few pictures that OpenH264
+  reads back right. The server only passes pictures
   on. A viewer who falls behind is skipped until the next whole picture, which the server asks for. The sender
   measures how long pictures take to arrive and sends less before they pile up, as that would hold up voice.
   The computer's sound (Opus, stereo, 128 kbps) goes between the pictures (`client-core/src/video/listen`).
@@ -37,7 +39,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Some tests need more than this repository, so they only run by name with `-- --ignored`: the ones in
 `reconnect_e2e.rs` and `people_e2e.rs` need a TeamSpeak server and say how to use one. `sees_this_screen` and
-`hears_this_computer` need a real screen, and a computer that plays something.
+`hears_this_computer` need a real screen, and a computer that plays something. `hears_others_only` needs Linux with `pacat`,
+`hears_the_desktop` a Wayland desktop where somebody presses the keys, and `card_or_processor` compares both encoders.
 
 ## Texts and languages
 
@@ -61,7 +64,7 @@ crates/client-app/android/build.sh    # target/android/DuskHope.apk
 
 This also needs a JDK, CMake, `zip` and `unzip`. The C++ library of the NDK is linked into ours. The Java part is small: `TextInput` connects the on-screen
 keyboard, `CallService` keeps a call going while another app is in front or the screen is off, `Files` opens
-the file picker, and `Secrets` keeps passwords. The APK runs in an
+the file picker, `Screen` shares the screen, and `Secrets` keeps passwords. The APK runs in an
 x86_64 emulator with a Google Play image, which translates ARM code.
 
 For Google Play, set `BUNDLETOOL` to the `.jar` of [bundletool](https://github.com/google/bundletool/releases),
@@ -90,7 +93,7 @@ release, and keep the keystore somewhere safe.
 
 ## Roadmap
 
-1. Video: the camera, sharing on Wayland and from Android, the computer's sound on Linux, encoding on the graphics card.
+1. Video: the camera, encoding on the graphics card on Linux (VAAPI), and the sound of a phone that shares its screen.
 2. An iPhone app.
 3. `recvmmsg`/io_uring server path.
 

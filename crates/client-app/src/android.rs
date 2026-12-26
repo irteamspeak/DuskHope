@@ -10,11 +10,13 @@ use std::sync::{
 
 use eframe::egui::{self, epaint::MarginF32, Event, ImeEvent, Key, OutputCommand};
 use jni::{
-    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
+    objects::{GlobalRef, JByteBuffer, JClass, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint},
     JNIEnv, JavaVM, NativeMethod,
 };
 use winit::platform::android::activity::AndroidApp;
+
+use duskhope_client_core::phone;
 
 use crate::notify::{Kind, Note};
 
@@ -30,6 +32,8 @@ static FIELD: Mutex<Option<egui::Id>> = Mutex::new(None);
 static CALLS: Mutex<Option<GlobalRef>> = Mutex::new(None);
 /// The server CallService was last started for.
 static IN_CALL: Mutex<Option<String>> = Mutex::new(None);
+/// The Screen class (android/java).
+static SCREEN: Mutex<Option<GlobalRef>> = Mutex::new(None);
 static VISIBLE: AtomicBool = AtomicBool::new(true);
 /// Wakes the thread that stands in for the UI while that is stopped.
 static BACKGROUND: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
@@ -44,6 +48,17 @@ fn android_main(app: AndroidApp) {
         request_permissions(env, activity)?;
         let calls = load_class(env, activity, "app.duskhope.client.CallService")?;
         *CALLS.lock().unwrap() = Some(env.new_global_ref(calls)?);
+        let screen = load_class(env, activity, "app.duskhope.client.Screen")?;
+        env.register_native_methods(
+            &screen,
+            &[
+                NativeMethod { name: "onAnswer".into(), sig: "(Z)V".into(), fn_ptr: on_answer as *mut _ },
+                NativeMethod { name: "onPicture".into(), sig: "(Ljava/nio/ByteBuffer;III)V".into(), fn_ptr: on_picture as *mut _ },
+                NativeMethod { name: "onOver".into(), sig: "()V".into(), fn_ptr: on_over as *mut _ },
+            ],
+        )?;
+        *SCREEN.lock().unwrap() = Some(env.new_global_ref(screen)?);
+        phone::attach(Screen);
         let files = load_class(env, activity, "app.duskhope.client.Files")?;
         let on_chosen = NativeMethod { name: "onChosen".into(), sig: "([Ljava/lang/String;)V".into(), fn_ptr: on_chosen as *mut _ };
         env.register_native_methods(&files, &[on_chosen])?;
@@ -207,6 +222,57 @@ extern "system" fn on_chosen(mut env: JNIEnv, _: JClass, what: JObjectArray) {
     if let Some(ctx) = &*UI.lock().unwrap() {
         ctx.request_repaint();
     }
+}
+
+/// The screen of this phone, for others to see.
+struct Screen;
+
+impl Screen {
+    fn call<T>(what: &str, job: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<T>) -> Option<T> {
+        let class = SCREEN.lock().unwrap().clone()?;
+        here(|env, _| job(env, <&JClass>::from(class.as_obj()))).inspect_err(|e| tracing::warn!("screen, {what}: {e}")).ok()
+    }
+}
+
+impl phone::Phone for Screen {
+    fn ask(&self) {
+        on_main_thread(|env, activity| {
+            let Some(class) = SCREEN.lock().unwrap().clone() else { return Ok(()) };
+            let asked = env.call_static_method(<&JClass>::from(class.as_obj()), "ask", "(Landroid/app/Activity;)V", &[activity.into()]);
+            if asked.is_err() {
+                phone::answered(false);
+            }
+            asked.map(drop)
+        });
+    }
+
+    fn show(&self, on: bool) {
+        Self::call("show", |env, class| env.call_static_method(class, "show", "(Z)V", &[on.into()]).map(drop));
+    }
+
+    fn take(&self) -> bool {
+        Self::call("take", |env, class| env.call_static_method(class, "take", "()Z", &[])?.z()).unwrap_or(false)
+    }
+
+    fn stop(&self) {
+        Self::call("stop", |env, class| env.call_static_method(class, "stop", "()V", &[]).map(drop));
+    }
+}
+
+/// These three are called by Screen.
+extern "system" fn on_answer(_: JNIEnv, _: JClass, yes: jboolean) {
+    phone::answered(yes != 0);
+}
+
+extern "system" fn on_picture(env: JNIEnv, _: JClass, pixels: JByteBuffer, width: jint, height: jint, row: jint) {
+    let (Ok(data), Ok(len)) = (env.get_direct_buffer_address(&pixels), env.get_direct_buffer_capacity(&pixels)) else { return };
+    // SAFETY: Java keeps the picture until we return.
+    let data = unsafe { std::slice::from_raw_parts(data, len) };
+    phone::picture(width.max(0) as usize, height.max(0) as usize, row.max(0) as usize, data);
+}
+
+extern "system" fn on_over(_: JNIEnv, _: JClass) {
+    phone::over();
 }
 
 fn with_view(job: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<()> + Send + 'static) {

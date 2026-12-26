@@ -1,6 +1,9 @@
 //! What can be shared on this computer.
 
 #[cfg(target_os = "linux")]
+#[path = "wayland.rs"]
+mod wayland;
+#[cfg(target_os = "linux")]
 #[path = "x11.rs"]
 mod system;
 #[cfg(windows)]
@@ -10,7 +13,12 @@ mod system;
 #[path = "mac.rs"]
 mod system;
 
-pub use system::sources;
+/// Also in the tests of other systems.
+#[cfg(any(test, target_os = "android"))]
+#[path = "phone.rs"]
+pub mod phone;
+#[cfg(target_os = "android")]
+use phone as system;
 
 use super::picture::Image;
 
@@ -18,6 +26,8 @@ use super::picture::Image;
 pub enum SourceKind {
     Screen,
     Window,
+    /// Whatever the user picks when the system asks.
+    Asks,
 }
 
 /// A screen or a window that can be shared.
@@ -28,12 +38,40 @@ pub struct Source {
     pub id: u64,
 }
 
-pub fn open(source: &Source) -> Result<Box<dyn Capture>, String> {
-    #[cfg(test)]
-    if source.id >= pretend::CLOSES {
-        return Ok(Box::new(pretend::Page::new(source.id)));
+pub fn sources() -> Result<Vec<Source>, String> {
+    #[cfg(target_os = "linux")]
+    if crate::portal::wayland() {
+        return Ok(wayland::sources());
     }
-    system::open(source)
+    system::sources()
+}
+
+/// Something that the user agreed to share. It is captured only while somebody watches.
+pub trait Opener {
+    fn open(&mut self) -> Result<Box<dyn Capture>, String>;
+}
+
+impl Opener for Source {
+    fn open(&mut self) -> Result<Box<dyn Capture>, String> {
+        #[cfg(test)]
+        if self.id >= pretend::CLOSES {
+            return Ok(Box::new(pretend::Page::new(self.id)));
+        }
+        system::open(self)
+    }
+}
+
+/// May wait for the user, where the system asks them.
+pub fn prepare(source: &Source) -> Result<Box<dyn Opener>, String> {
+    #[cfg(target_os = "linux")]
+    if source.kind == SourceKind::Asks {
+        return wayland::ask();
+    }
+    #[cfg(target_os = "android")]
+    if source.kind == SourceKind::Asks {
+        return phone::ask();
+    }
+    Ok(Box::new(source.clone()))
 }
 
 pub trait Capture {
@@ -42,7 +80,11 @@ pub trait Capture {
 }
 
 /// Why something can't be captured (any more).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub const GONE: &str = "the window was closed";
+
+/// The user changed their mind, which is no problem to tell them about.
+pub const CANCELLED: &str = "cancelled";
 
 /// Something to share where there is no screen: a page that scrolls, or stands still if `id` is odd.
 #[cfg(test)]
@@ -54,6 +96,7 @@ pub mod pretend {
     /// Closed as soon as somebody watches it for a second.
     pub const CLOSES: u64 = FROM - 1;
 
+        #[cfg_attr(windows, allow(dead_code))] // for the tests that need a server
     pub fn source(moves: bool) -> Source {
         Source { kind: SourceKind::Screen, name: "test".into(), id: FROM + u64::from(!moves) }
     }
@@ -94,13 +137,15 @@ mod tests {
     #[ignore = "takes a picture of this computer's screen, which has to allow it"]
     fn sees_this_screen() {
         let sources = sources().unwrap();
-        for kind in [SourceKind::Screen, SourceKind::Window] {
-            let Some(source) = sources.iter().find(|s| s.kind == kind) else {
-                assert!(kind == SourceKind::Window, "no screen");
+        let asks = sources.iter().any(|s| s.kind == SourceKind::Asks);
+        for kind in if asks { &[SourceKind::Asks][..] } else { &[SourceKind::Screen, SourceKind::Window] } {
+            let Some(source) = sources.iter().find(|s| s.kind == *kind) else {
+                assert!(*kind == SourceKind::Window, "no screen");
                 println!("no window to try");
                 continue;
             };
-            let (mut capture, mut image) = (open(source).unwrap(), Image::default());
+            let mut opener = prepare(source).unwrap();
+            let (mut capture, mut image) = (opener.open().unwrap(), Image::default());
             let started = std::time::Instant::now();
             while !capture.grab(&mut image).unwrap() {
                 assert!(started.elapsed().as_secs() < 10, "no picture of {kind:?}");
@@ -109,7 +154,12 @@ mod tests {
             let pixels = image.bgra.as_chunks::<4>().0;
             println!("{kind:?}: {}×{} after {:?}", image.width, image.height, started.elapsed());
             assert_eq!(pixels.len(), image.width * image.height);
-            assert!(kind == SourceKind::Window || pixels.iter().any(|p| p[..3] != pixels[0][..3]), "all of one color");
+            assert!(*kind == SourceKind::Window || pixels.iter().any(|p| p[..3] != pixels[0][..3]), "all of one color");
+            // And once more, as when the next one comes to watch; then all over, as when it is shared again.
+            drop(capture);
+            opener.open().unwrap().grab(&mut image).unwrap();
+            drop(opener);
+            prepare(source).unwrap().open().unwrap().grab(&mut image).unwrap();
         }
     }
 }

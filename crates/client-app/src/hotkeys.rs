@@ -1,6 +1,10 @@
 //! System-wide hotkeys, for the soundboard and our microphone and speakers: they work while a game is in front. The press is handled right
 //! on the hotkey thread, not by the UI, which may be asleep.
 
+#[cfg(target_os = "linux")]
+#[path = "hotkeys_wayland.rs"]
+mod wayland;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -16,6 +20,8 @@ use crate::i18n::tr;
 #[derive(Clone)]
 pub struct Bound {
     pub id: SoundId,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub name: String,
     pub clip: Clip,
     pub gain: f32,
 }
@@ -73,7 +79,15 @@ pub enum Action {
 
 /// Whether the system lets apps have such keys.
 pub fn possible() -> bool {
-    !cfg!(target_os = "android") && (!cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty()))
+    !cfg!(target_os = "android")
+}
+
+/// Whether the desktop has the last word on which keys they are.
+pub fn asks() -> bool {
+    #[cfg(target_os = "linux")]
+    return duskhope_client_core::portal::wayland();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 #[derive(Default)]
@@ -84,11 +98,19 @@ pub struct Live {
     pub hear: bool,
     /// By system hotkey id.
     pub bound: HashMap<u32, Action>,
+    /// Why the desktop gives us no keys.
+    pub problem: Option<&'static str>,
+    #[cfg(all(test, target_os = "linux"))]
+    heard: Vec<(Voice, bool)>,
 }
 
 impl Live {
     /// A hotkey went down or up.
-    pub fn press(&self, hotkey: u32, down: bool) {
+    pub fn press(&mut self, hotkey: u32, down: bool) {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(Action::Voice(v)) = self.bound.get(&hotkey) {
+            self.heard.push((*v, down));
+        }
         match (self.bound.get(&hotkey), down) {
             (Some(Action::Sound(b)), true) => self.sound(b),
             (Some(Action::Voice(v)), _) => {
@@ -143,6 +165,8 @@ pub fn captured(ctx: &egui::Context) -> Option<Result<String, &'static str>> {
 pub struct Hotkeys {
     manager: Option<global_hotkey::GlobalHotKeyManager>,
     registered: Vec<global_hotkey::hotkey::HotKey>,
+    #[cfg(target_os = "linux")]
+    desktop: Option<wayland::Desktop>,
     pub live: Arc<Mutex<Live>>,
 }
 
@@ -151,6 +175,11 @@ impl Hotkeys {
     /// Must be called on the main thread, once the event loop exists.
     pub fn new(ctx: egui::Context) -> Self {
         let live = Arc::new(Mutex::new(Live::default()));
+        #[cfg(target_os = "linux")]
+        if asks() {
+            let desktop = Some(wayland::Desktop::new(live.clone(), ctx));
+            return Self { manager: None, registered: Vec::new(), desktop, live };
+        }
         let target = live.clone();
         global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |e: global_hotkey::GlobalHotKeyEvent| {
             target.lock().unwrap().press(e.id(), e.state() == global_hotkey::HotKeyState::Pressed);
@@ -159,11 +188,23 @@ impl Hotkeys {
         let manager = global_hotkey::GlobalHotKeyManager::new()
             .inspect_err(|e| tracing::warn!("no global hotkeys: {e}"))
             .ok();
-        Self { manager, registered: Vec::new(), live }
+        Self {
+            manager,
+            registered: Vec::new(),
+            #[cfg(target_os = "linux")]
+            desktop: None,
+            live,
+        }
     }
 
     /// Replace all hotkeys. Returns the shortcuts that could not be used.
     pub fn set(&mut self, wanted: Vec<(String, Action)>) -> Vec<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &self.desktop {
+            let bound = desktop.set(wanted);
+            self.live.lock().unwrap().bound = bound;
+            return Vec::new();
+        }
         let Some(m) = &self.manager else { return wanted.into_iter().map(|(k, _)| k).collect() };
         for k in self.registered.drain(..) {
             let _ = m.unregister(k);

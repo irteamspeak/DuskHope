@@ -413,6 +413,7 @@ dependencies = [
  "getrandom 0.4.4",
  "serde",
  "serde_repr",
+ "tokio",
  "zbus 6.8.0",
 ]
 
@@ -1714,12 +1715,14 @@ name = "duskhope-client-app"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "base64 0.22.1",
  "chrono",
  "crossbeam-channel",
  "duskhope-client-core",
  "eframe",
  "egui-phosphor",
+ "futures",
  "global-hotkey",
  "image",
  "jni 0.21.1",
@@ -1731,6 +1734,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sys-locale",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "tray-icon",
@@ -1745,6 +1749,7 @@ name = "duskhope-client-core"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "audiopus",
  "audiopus_sys",
  "block2 0.6.2",
@@ -1756,15 +1761,19 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "libc",
+ "ndk",
  "objc2 0.6.5",
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-media",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "objc2-video-toolbox",
  "openh264",
  "openh264-sys2",
  "parking_lot 0.13.0",
+ "pulseaudio",
  "rustls",
  "serde",
  "serde_json",
@@ -1781,6 +1790,7 @@ dependencies = [
  "tsproto-types",
  "wasapi",
  "webpki-roots",
+ "windows 0.62.2",
  "windows-capture",
  "x11rb",
  "xcap",
@@ -4084,10 +4094,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-io-surface",
+ "objc2-metal 0.3.2",
 ]
 
 [[package]]
@@ -4291,6 +4303,23 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-video-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05bf9a3c14831a7d9641b0d81d87dd913ee238a012b2fde27db5a84b56f5df3e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
 ]
 
 [[package]]
@@ -8210,6 +8239,7 @@ dependencies = [
  "ordered-stream",
  "serde",
  "serde_repr",
+ "tokio",
  "uds_windows",
  "uuid",
  "windows-sys 0.101.0",

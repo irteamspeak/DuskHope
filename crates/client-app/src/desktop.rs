@@ -100,7 +100,10 @@ mod system {
 
     pub fn open_links(program: &str) -> Result<(), String> {
         let applications = folder("XDG_DATA_HOME", ".local/share")?.join("applications");
-        let path = applications.join("duskhope.desktop");
+        // Desktops know the app by this name: see `portal::APP_ID`. It was another before 0.5.0.
+        const FILE: &str = "VoiceTeam.DuskHope.desktop";
+        let _ = fs::remove_file(applications.join("duskhope.desktop"));
+        let path = applications.join(FILE);
         let text = entry(program, "%u", &format!("MimeType=x-scheme-handler/{SCHEME};\n"));
         if fs::read_to_string(&path).is_ok_and(|t| t == text) {
             return Ok(());
@@ -108,7 +111,7 @@ mod system {
         write(&path, &text)?;
         // Not every desktop has it, and those that don't look at the file themselves.
         let _ = Command::new("update-desktop-database").arg(&applications).status();
-        let set = Command::new("xdg-mime").args(["default", "duskhope.desktop", &format!("x-scheme-handler/{SCHEME}")]).status();
+        let set = Command::new("xdg-mime").args(["default", FILE, &format!("x-scheme-handler/{SCHEME}")]).status();
         set.map(drop).map_err(|e| format!("xdg-mime: {e}"))
     }
 
