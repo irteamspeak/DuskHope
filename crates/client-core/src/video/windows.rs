@@ -115,6 +115,7 @@ pub fn open(source: &Source) -> Result<Box<dyn Capture>, String> {
     let control = match source.kind {
         SourceKind::Screen => start(Monitor::from_raw_hmonitor(raw), &slot)?,
         SourceKind::Window => start(Window::from_raw_hwnd(raw), &slot)?,
+        SourceKind::Asks => return Err("the screen can't be captured".into()),
     };
     let capture = Graphics { slot, control: Some(control) };
     // The first picture comes by itself, but not at once.

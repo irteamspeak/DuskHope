@@ -96,6 +96,7 @@ pub mod pretend {
     /// Closed as soon as somebody watches it for a second.
     pub const CLOSES: u64 = FROM - 1;
 
+        #[cfg_attr(windows, allow(dead_code))] // for the tests that need a server
     pub fn source(moves: bool) -> Source {
         Source { kind: SourceKind::Screen, name: "test".into(), id: FROM + u64::from(!moves) }
     }

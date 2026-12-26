@@ -4,7 +4,7 @@ mod chip;
 mod listen;
 mod picture;
 mod screen;
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub use screen::pretend;
 mod share;
 mod watch;
