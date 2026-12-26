@@ -12,6 +12,8 @@ services:
       DUSKHOPE_CHANNELS: ${DUSKHOPE_CHANNELS:-}
       # Messages kept per channel, on disk. 0 keeps none.
       DUSKHOPE_HISTORY: ${DUSKHOPE_HISTORY:-200}
+      # Most kbit/s for each shared screen, and that again for everyone who watches it. 0 turns sharing off.
+      DUSKHOPE_VIDEO_KBPS: ${DUSKHOPE_VIDEO_KBPS:-4000}
     volumes:
       - duskhope-data:/data
 volumes:

@@ -56,6 +56,21 @@ while you are in another window. It can't be clicked and never takes the keyboar
 the app again. A game that takes the whole screen for itself ("exclusive fullscreen") covers it: use its
 "borderless window" mode. Not on Android, nor on Wayland, where no window may choose its place.
 
+## Sharing the screen
+
+On DuskHope servers, the button with the screen above the chat shares a screen or a window with your channel.
+While you share, a red box above your name says so and how many are watching, and has the button to stop.
+Changing the channel or leaving also stops it. Nothing is sent while nobody watches, and only pictures: the
+sound of the computer is not shared.
+
+Whoever shares has a small screen next to their name. Click it, or **Watch** above the chat, to see it; the
+button with the corners, or a double click, gives it the whole window. On Android you can watch, but not share.
+
+The picture has up to 1920×1080 pixels, 15 times per second, and adapts to the slower one of your connection
+and what the server allows. On Linux, sharing needs X11: on Wayland you can only watch. On a Mac, allow
+DuskHope to record the screen in the System Settings first; a shared window is shown there without the mouse
+pointer. TeamSpeak 3 servers have nothing like it, so the button is not there.
+
 ## Notifications
 
 While you are in another app, you get a notification when somebody writes or pokes you, when somebody comes into your

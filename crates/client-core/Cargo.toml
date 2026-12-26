@@ -15,6 +15,9 @@ dirs = "7.0.0"
 duskhope-protocol = { path = "../protocol" }
 futures = "0.3.34"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
+# With `nasm` on x86 it is several times faster; the build does without if there is none.
+openh264 = "0.9.10"
+openh264-sys2 = "0.9.10"
 parking_lot = "0.13.0"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -36,3 +39,11 @@ webpki-roots = "1.0.12"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
+libc = "0.2"
+x11rb = { version = "0.13.2", features = ["composite", "randr", "shm", "xfixes"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-capture = "2.0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xcap = "0.11.0"

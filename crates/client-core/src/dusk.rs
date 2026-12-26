@@ -16,6 +16,7 @@ use anyhow::{bail, Context};
 use crossbeam_channel::Sender;
 use duskhope_protocol::{
     encode_frame, encode_login,
+    video::{VideoReq, VideoResp},
     voice::{VoiceCipher, MAX_PACKET},
     ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId,
 };
@@ -31,6 +32,7 @@ use crate::{
     mixer::Mixer,
     now_us, read_msg,
     transfer::{self, Report},
+    video::NoWay,
     ChannelNode, Event, Shared, UserInfo, VoiceSink, Welcome,
 };
 
@@ -40,7 +42,7 @@ const SILENCE: Duration = Duration::from_secs(8);
 /// How long to try to get back.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
-type Conn = TlsStream<TcpStream>;
+pub type Conn = TlsStream<TcpStream>;
 
 /// How to get in.
 pub struct Door {
@@ -205,6 +207,29 @@ impl Door {
     }
 }
 
+/// What people share, over a connection for each.
+impl Door {
+    pub async fn video(&self, to: Place, ask: VideoReq) -> Result<Conn, NoWay> {
+        let ready = async {
+            let sock = TcpStream::connect(to.server).await?;
+            sock.set_nodelay(true)?;
+            let mut sock = self.connector.connect(self.server_name.clone(), sock).await?;
+            sock.write_all(&encode_frame(&Hello::Video(ask))?).await?;
+            let answer = read_msg::<VideoResp>(&mut sock).await?;
+            anyhow::Ok((sock, answer))
+        };
+        match tokio::time::timeout(transfer::PATIENCE, ready).await {
+            Ok(Ok((sock, VideoResp::Ok { .. }))) => Ok(sock),
+            Ok(Ok((_, VideoResp::Err(e)))) => Err(NoWay::Refused(e)),
+            Ok(Err(e)) => {
+                tracing::info!("video connection: {e:#}");
+                Err(NoWay::Lost)
+            }
+            Err(_) => Err(NoWay::Lost),
+        }
+    }
+}
+
 /// Whether nothing but the way to the server can have been the problem.
 fn worth_another_try(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>().is_none()
@@ -298,6 +323,7 @@ impl Line {
             // Only the next keep-alive would tell the server where our voice comes from now.
             entered.voice.send(1, &[], &mut Vec::new());
             self.level.store(0, Ordering::Relaxed);
+            self.shared.video_kbps.store(0, Ordering::Relaxed);
             (rd, wr) = (entered.rd, entered.wr);
 
             let Welcome { user, channels, mut users, files, .. } = entered.welcome;
@@ -403,6 +429,7 @@ impl Line {
             ServerMsg::UserMoved { user, channel } => {
                 if user == me.id {
                     me.channel = channel;
+                    self.shared.channel.store(channel, Ordering::Relaxed);
                     if me.known.take() == Some(channel) {
                         return None;
                     }
@@ -444,6 +471,12 @@ impl Line {
             }
             ServerMsg::KeyUsed(r) => Event::PrivilegeKey(r),
             ServerMsg::People { accounts, bans } => Event::People { accounts, bans },
+            ServerMsg::Video { max_kbps } => {
+                self.shared.video_kbps.store(max_kbps, Ordering::Relaxed);
+                return None;
+            }
+            ServerMsg::ShareStarted(info) => Event::ShareStarted(info),
+            ServerMsg::ShareEnded(id) => Event::ShareEnded(id),
             ServerMsg::Removed { by, reason, banned } => Event::Removed { by, reason, banned },
         })
     }

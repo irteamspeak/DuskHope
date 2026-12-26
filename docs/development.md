@@ -18,6 +18,10 @@
 * Receiver: per-speaker jitter buffer (40 ms, not adaptive), FEC/PLC on loss, constant-power stereo pan
   per speaker (`Client::set_spatial`) as the hook for 3D audio.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
+* So does a shared screen, one for whoever shares and one for each viewer (`client-core/src/video`,
+  `server/src/video.rs`). It is H.264, made and read by OpenH264 on the CPU. The server only passes pictures
+  on. A viewer who falls behind is skipped until the next whole picture, which the server asks for. The sender
+  measures how long pictures take to arrive and sends less before they pile up, as that would hold up voice.
 
 ## Checks
 
@@ -50,7 +54,7 @@ export ANDROID_KEYSTORE=/path/to/key.jks ANDROID_KEYSTORE_PASSWORD=...
 crates/client-app/android/build.sh    # target/android/DuskHope.apk
 ```
 
-This also needs a JDK, CMake, `zip` and `unzip`. The Java part is small: `TextInput` connects the on-screen
+This also needs a JDK, CMake, `zip` and `unzip`. The C++ library of the NDK is linked into ours. The Java part is small: `TextInput` connects the on-screen
 keyboard, `CallService` keeps a call going while another app is in front or the screen is off, `Files` opens
 the file picker, and `Secrets` keeps passwords. The APK runs in an
 x86_64 emulator with a Google Play image, which translates ARM code.
@@ -81,7 +85,7 @@ release, and keep the keystore somewhere safe.
 
 ## Roadmap
 
-1. Video (hardware H.264/AV1, simulcast through the same relay).
+1. Video: the camera, sharing on Wayland and from Android, the computer's sound, encoding on the graphics card.
 2. An iPhone app.
 3. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
 
@@ -89,3 +93,5 @@ release, and keep the keystore somewhere safe.
 
 The client embeds the [Inter](https://rsms.me/inter/) and [Vazirmatn](https://github.com/rastikerdar/vazirmatn)
 fonts (SIL Open Font License, see `LICENSE-Inter.txt` and `LICENSE-Vazirmatn.txt` in `crates/client-app/assets`) and [Phosphor](https://phosphoricons.com/) icons (MIT).
+It contains Cisco's [OpenH264](https://www.openh264.org/) (BSD-2-Clause), built from source. The patent licence that
+Cisco pays for covers only the binaries that Cisco itself hands out, not such a build.

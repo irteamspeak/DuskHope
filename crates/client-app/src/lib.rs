@@ -39,6 +39,7 @@ mod theme;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod update;
+mod video_ui;
 
 use std::{
     collections::HashMap,

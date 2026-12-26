@@ -3,9 +3,11 @@
 //! * **Control plane** (TCP): length-prefixed [`postcard`] frames carrying [`ClientMsg`] / [`ServerMsg`].
 //! * **Voice plane** (UDP): ChaCha20-Poly1305 encrypted Opus frames, see [`voice`].
 //! * **File plane** (TCP, one connection per transfer): see [`FileReq`] / [`FileResp`].
+//! * **Video plane** (TCP, one connection for everyone who shares or watches): see [`video`].
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod video;
 pub mod voice;
 
 pub const DEFAULT_PORT: u16 = 7878;
@@ -18,6 +20,7 @@ pub const FRAME_SAMPLES: usize = 960;
 pub type UserId = u32;
 pub type ChannelId = u32;
 pub type FileId = u64;
+pub type ShareId = u32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelInfo {
@@ -56,7 +59,8 @@ pub struct OldLine {
 ///
 /// * 1: away and history
 /// * 2: accounts, roles, channels that change, moderation, taking up a lost session again, and who is muted
-pub const LEVEL: u8 = 2;
+/// * 3: sharing the screen or a camera
+pub const LEVEL: u8 = 3;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -162,6 +166,8 @@ pub fn decode_hello(body: &[u8]) -> Result<(Hello, u8, Login), ProtoError> {
 pub enum Hello {
     Control { name: String, password: String },
     File(FileReq),
+    /// Level 3.
+    Video(video::VideoReq),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +240,13 @@ pub enum ServerMsg {
     Resumed,
     /// Also sent after the welcome for everyone who has turned something off.
     UserMuted { user: UserId, muted: Muted },
+    // The rest is level 3.
+    /// After the welcome: people may share their screen here, with at most so many kilobits per second.
+    Video { max_kbps: u32 },
+    /// Somebody in our channel shares something. Also sent for what is already shared when we come in.
+    ShareStarted(video::ShareInfo),
+    /// Leaving the channel ends all of them for us, without this.
+    ShareEnded(ShareId),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +300,27 @@ mod tests {
             let req = FileReq::Upload { token, name: "a.txt".into(), size: i as u64 + 1 };
             let f = encode_frame(&Hello::File(req)).unwrap();
             assert!(matches!(decode_body::<Hello>(&f[4..]).unwrap(), Hello::File(_)));
+        }
+    }
+
+    #[test]
+    fn video_hello_is_taken_for_nothing_else() {
+        use video::*;
+        /// As the versions before level 3 know it.
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        enum OldHello {
+            Control { name: String, password: String },
+            File(FileReq),
+        }
+        for i in 0..20_000u32 {
+            let token = std::array::from_fn(|j| (i.wrapping_mul(2654435761).rotate_left(j as u32 * 2) >> (j % 8)) as u8);
+            let kind = if i % 2 == 0 { VideoKind::Screen } else { VideoKind::Camera };
+            for req in [VideoReq::Share { token, kind }, VideoReq::Watch { token, id: i }] {
+                let f = encode_frame(&Hello::Video(req.clone())).unwrap();
+                assert!(matches!(decode_hello(&f[4..]).unwrap(), (Hello::Video(r), 0, _) if r == req));
+                assert!(decode_body::<OldHello>(&f[4..]).is_err(), "older servers refuse it");
+            }
         }
     }
 
