@@ -60,10 +60,12 @@ pub fn picture(width: usize, height: usize, row: usize, pixels: &[u8]) {
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 pub fn sources() -> Result<Vec<Source>, String> {
     Ok(vec![Source { kind: SourceKind::Asks, name: String::new(), id: 0 }])
 }
 
+#[cfg_attr(test, allow(dead_code))]
 pub fn open(_: &Source) -> Result<Box<dyn Capture>, String> {
     Err("the screen can't be captured".into())
 }

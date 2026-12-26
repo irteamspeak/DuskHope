@@ -14,7 +14,7 @@ use eframe::egui;
 use futures::StreamExt;
 use tokio::sync::watch;
 
-use super::{Action, Live, Voice};
+use super::{Action, Live};
 use crate::i18n::tr;
 
 /// The desktop's name for a key, its keys, and what it is for in words.
@@ -139,7 +139,7 @@ async fn hold(wanted: &Wanted, news: &mut watch::Receiver<Wanted>, live: &Mutex<
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::Voice, *};
 
     #[test]
     fn writes_keys_as_desktops_do() {

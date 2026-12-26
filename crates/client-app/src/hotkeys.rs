@@ -2,6 +2,7 @@
 //! on the hotkey thread, not by the UI, which may be asleep.
 
 #[cfg(target_os = "linux")]
+#[path = "hotkeys_wayland.rs"]
 mod wayland;
 
 use std::{

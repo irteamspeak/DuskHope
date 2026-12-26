@@ -21,7 +21,9 @@ hold `` ` `` in the client window.
 
 **Keys that work in games too**, in the same place, are for while another app is in front: one to hold for
 push-to-talk, one that mutes the microphone and one that deafens. An F key can be used alone, a letter or
-number needs Ctrl, Alt or Cmd with it. While connected, the key works only for DuskHope. Not on Android or Wayland.
+number needs Ctrl, Alt or Cmd with it. While connected, the key works only for DuskHope. Not on Android.
+On Linux with Wayland the desktop has the last word: it may ask you first, and lets you change the keys in its
+own settings. Some desktops don't let apps have such keys at all; the app then says so.
 
 How long the app waits before it plays somebody's voice depends on how evenly it arrives: 40 ms on a good
 connection, up to 240 ms on a bad one, and less again once it gets better.
@@ -70,17 +72,25 @@ While you share, a red box above your name says so and how many are watching, an
 Changing the channel or leaving also stops it. Nothing is sent while nobody watches.
 
 **Share what the computer plays too**, in the same dialog, sends the sound of all apps except DuskHope, so nobody
-hears themselves. It works on Windows 10 (version 2004 or newer) and macOS 13 or newer; on Linux and older
-systems only the picture is shared. Those who watch can turn it off with the speaker button on the picture. Server and
+hears themselves. It works on Windows 10 (version 2004 or newer), macOS 13 or newer, and Linux with
+PipeWire or PulseAudio; on Android and older systems only the picture is shared. Those who watch can turn it off with the speaker button on the picture. Server and
 viewers need DuskHope 0.4.0 or newer.
 
 Whoever shares has a small screen next to their name. Click it, or **Watch** above the chat, to see it; the
-button with the corners, or a double click, gives it the whole window. On Android you can watch, but not share.
+button with the corners, or a double click, gives it the whole window.
+
+On **Android** the same button shares the screen. Android asks you each time, and lets you choose a single app
+instead where it can. Everything on the screen is seen by those who watch, notifications too. It goes on while
+you are in other apps, and ends when you stop it in DuskHope or in Android's own menu.
 
 The picture has up to 1920×1080 pixels, 15 times per second, and adapts to the slower one of your connection
-and what the server allows. On Linux, sharing needs X11: on Wayland you can only watch. On a Mac, allow
+and what the server allows. On Linux with Wayland, the desktop asks you what to share. That needs PipeWire
+and a desktop portal, which the common desktops have. On a Mac, allow
 DuskHope to record the screen in the System Settings first; a shared window is shown there without the mouse
 pointer. TeamSpeak 3 servers have nothing like it, so the button is not there.
+
+On Windows, macOS and Android the graphics card makes the video if it can, so that it takes less from a game.
+The app tries it out first, and leaves it to the processor if anything is wrong. On Linux it is always the processor.
 
 ## Notifications
 
@@ -114,8 +124,8 @@ stay in your channel. It gives up after a while and says so.
 Open it with the confetti button above the chat. Drop audio files on it, or use **+** (MP3, WAV, OGG,
 FLAC, M4A, AAC; up to 2 minutes each), click one to play it to everyone in your channel, click again to
 stop. Hover a sound to preview it privately, mark it as a favorite or edit it: its name, emoji, volume,
-the part to play, and a hotkey. Hotkeys work while another app is in front, but only while connected,
-and not on Wayland. Sounds are mixed into your own voice stream, so they need no server support and
+the part to play, and a hotkey. Hotkeys work while another app is in front, but only while connected;
+on Wayland the desktop may ask you first. Sounds are mixed into your own voice stream, so they need no server support and
 work on TeamSpeak servers too. They play even while your microphone is muted, push-to-talk is up, or
 there is no microphone. Files are copied to `sounds/` in the config dir.
 
