@@ -265,9 +265,10 @@ fn friendly(error: &str) -> String {
 }
 
 /// Whether an error may be gone after a while, like that of a computer without network.
+/// After a crash, TeamSpeak counts our old connection for about half a minute and lets no second one in.
 pub fn may_pass(error: &str) -> bool {
     let e = error.to_lowercase();
-    ["not acked", "timed out", "timeout", "resolve", "lookup", "refused (os", "unreachable", "os error"].iter().any(|k| e.contains(k))
+    ["not acked", "timed out", "timeout", "resolve", "lookup", "refused (os", "unreachable", "os error", "toomanyclones"].iter().any(|k| e.contains(k))
 }
 
 /// The delete button shows under the pointer, or always on a `touch` screen, which has none.
@@ -326,6 +327,7 @@ mod tests {
     #[test]
     fn knows_what_may_pass() {
         assert!(may_pass("Connection refused (os error 111)") && may_pass("could not resolve x"));
+        assert!(may_pass("Server refused connection: ClientTooManyClonesConnected"));
         assert!(!may_pass("server refused login: wrong password") && !may_pass("ServerInvalidPassword"));
     }
 
