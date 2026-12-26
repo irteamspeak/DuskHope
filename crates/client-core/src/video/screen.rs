@@ -85,3 +85,31 @@ pub mod pretend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "takes a picture of this computer's screen, which has to allow it"]
+    fn sees_this_screen() {
+        let sources = sources().unwrap();
+        for kind in [SourceKind::Screen, SourceKind::Window] {
+            let Some(source) = sources.iter().find(|s| s.kind == kind) else {
+                assert!(kind == SourceKind::Window, "no screen");
+                println!("no window to try");
+                continue;
+            };
+            let (mut capture, mut image) = (open(source).unwrap(), Image::default());
+            let started = std::time::Instant::now();
+            while !capture.grab(&mut image).unwrap() {
+                assert!(started.elapsed().as_secs() < 10, "no picture of {kind:?}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let pixels = image.bgra.as_chunks::<4>().0;
+            println!("{kind:?}: {}×{} after {:?}", image.width, image.height, started.elapsed());
+            assert_eq!(pixels.len(), image.width * image.height);
+            assert!(kind == SourceKind::Window || pixels.iter().any(|p| p[..3] != pixels[0][..3]), "all of one color");
+        }
+    }
+}
