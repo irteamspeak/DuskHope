@@ -9,7 +9,7 @@ use crate::{
     bidi, chat_ui,
     faces::Faces,
     i18n::tr,
-    search::Search,
+    search::{Marks, Search},
     session::{ChatLine, Session},
     theme::{self, ACCENT, BG, CARD, MUTED, SUBTLE, TEXT},
 };
@@ -92,7 +92,8 @@ pub fn bar(ui: &mut Ui, s: &mut Session) {
                         search.close();
                     }
                     if !search.query.is_empty() {
-                        let all = search.hits.len().to_string();
+                        let more = if search.more || search.asked { "+" } else { "" };
+                        let all = format!("{}{more}", search.hits.len() + search.older.len());
                         let count = search.current().map_or(all.clone(), |i| format!("{} / {all}", i + 1));
                         ui.label(RichText::new(count).size(12.5).color(MUTED));
                     }
@@ -100,7 +101,24 @@ pub fn bar(ui: &mut Ui, s: &mut Session) {
             });
         });
     });
+    // The server has more than what is here.
+    if s.talk.is_none() && s.client.supports_changes() {
+        match search.due() {
+            Some(wait) if wait.is_zero() => ask(s, &mut search),
+            Some(wait) => ui.ctx().request_repaint_after(wait),
+            None => {}
+        }
+    }
+    let gone_to = search.jump.as_ref().map(|j| j.line);
+    if s.past.as_ref().is_some_and(|p| gone_to.is_some_and(|to| p.lines.iter().all(|l| l.id != to))) {
+        s.past = None;
+    }
     s.search = search;
+}
+
+fn ask(s: &Session, search: &mut Search) {
+    let (text, before) = search.ask(lines(s));
+    s.client.search(text, before);
 }
 
 /// What was found, in place of the chat. False if the chat is to be shown.
@@ -108,25 +126,56 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
     if !s.search.covers() {
         return false;
     }
-    if s.search.hits.is_empty() {
+    let (here, older) = (s.search.hits.len(), s.search.older.len());
+    if here + older == 0 && !s.search.more {
+        if s.search.asked || s.search.due().is_some_and(|_| s.talk.is_none() && s.client.supports_changes()) {
+            theme::empty_state(ui, icon::MAGNIFYING_GLASS, tr("Searching…"), "");
+            return true;
+        }
         theme::empty_state(ui, icon::MAGNIFYING_GLASS, tr("Nothing found"), tr("Only the open chat is searched."));
         return true;
     }
-    let mut go = None;
+    let (mut go, mut look, mut further) = (None, None, false);
     let mut area = egui::ScrollArea::vertical().id_salt("results").auto_shrink([false, false]);
     if std::mem::take(&mut s.search.fresh) {
         area = area.vertical_scroll_offset(0.0);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    area.show_rows(ui, ROW, s.search.hits.len(), |ui, rows| {
-        for &hit in &s.search.hits[rows] {
-            let Some(l) = lines(s).get(hit) else { continue };
-            if row(ui, l, &s.search, &s.faces) {
-                go = Some(l.id);
+    let last = usize::from(s.search.more || s.search.asked);
+    area.show_rows(ui, ROW, here + older + last, |ui, rows| {
+        for i in rows {
+            if i < here {
+                let Some(l) = lines(s).get(s.search.hits[i]) else { continue };
+                if row(ui, l, &s.search, &s.faces) {
+                    go = Some(l.id);
+                }
+            } else if let Some(l) = s.search.older.get(i - here) {
+                if row(ui, l, &s.search, &s.faces) {
+                    look = l.kept.as_ref().map(|k| k.id);
+                }
+            } else {
+                ui.allocate_ui(egui::vec2(ui.available_width(), ROW), |ui| {
+                    ui.centered_and_justified(|ui| {
+                        if s.search.asked {
+                            ui.label(RichText::new(tr("Searching…")).color(MUTED));
+                        } else {
+                            further = ui.add(egui::Button::new(RichText::new(tr("Search in older messages")).color(ACCENT)).frame(false)).clicked();
+                        }
+                    });
+                });
             }
         }
     });
+    if further {
+        let mut search = std::mem::take(&mut s.search);
+        ask(s, &mut search);
+        s.search = search;
+    }
+    if let Some(id) = look {
+        s.look_at(id);
+    }
     if let Some(line) = go {
+        s.past = None;
         s.search.go(line);
         ui.ctx().request_repaint();
     }

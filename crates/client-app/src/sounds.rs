@@ -19,7 +19,7 @@ use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    hotkeys::{captured, Bound, Hotkeys},
+    hotkeys::{captured, Action, Bound, Hotkeys, Keys},
     i18n::{problem, tr, trf},
     mirror,
     session_ui::dock_header,
@@ -121,6 +121,10 @@ pub struct Sounds {
     tab: Tab,
     site: SiteSounds,
     hotkeys: Hotkeys,
+    /// The other hotkeys, which are not for sounds.
+    voice: Keys,
+    /// Those that can't be used.
+    pub failed: Vec<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: egui::Context,
@@ -183,6 +187,8 @@ impl Sounds {
             tab: Tab::Mine,
             site: SiteSounds::new(ctx.clone()),
             hotkeys: Hotkeys::new(ctx.clone()),
+            voice: Keys::default(),
+            failed: Vec::new(),
             tx,
             rx,
             ctx,
@@ -201,16 +207,27 @@ impl Sounds {
     }
 
     /// Apply our settings to a fresh connection.
-    pub fn attach(&mut self, client: &Client) {
+    pub fn attach(&mut self, client: &Client, voice: &Keys) {
         client.sounds().set_volume(self.volume);
-        self.hotkeys.live.lock().unwrap().player = Some(client.sounds());
+        {
+            let mut live = self.hotkeys.live.lock().unwrap();
+            (live.player, live.controls) = (Some(client.sounds()), Some(client.controls()));
+        }
+        self.set_voice(voice);
+    }
+
+    /// The voice keys were changed.
+    pub fn set_voice(&mut self, voice: &Keys) {
+        self.voice = voice.clone();
         self.rebind();
     }
 
     /// The connection is gone: do not keep it alive, and give the keys back to other apps.
     pub fn detach(&mut self) {
-        self.hotkeys.live.lock().unwrap().player = None;
         self.hotkeys.set(Vec::new());
+        let mut live = self.hotkeys.live.lock().unwrap();
+        (live.player, live.controls) = (None, None);
+        drop(live);
         self.site.detach();
     }
 
@@ -223,12 +240,15 @@ impl Sounds {
                 return;
             }
         }
-        let wanted = self
+        // The voice keys first: they matter more.
+        let sounds = self
             .list
             .iter()
-            .filter_map(|s| Some((s.entry.hotkey.clone()?, Bound { id: s.id, clip: s.clip()?, gain: s.entry.volume })))
-            .collect();
-        let failed = self.hotkeys.set(wanted);
+            .filter_map(|s| Some((s.entry.hotkey.clone()?, Action::Sound(Bound { id: s.id, clip: s.clip()?, gain: s.entry.volume }))));
+        let voice = self.voice.all();
+        let voices: Vec<String> = voice.iter().map(|(k, _)| k.clone()).collect();
+        let mut failed = self.hotkeys.set(voice.into_iter().chain(sounds).collect());
+        self.failed = failed.extract_if(.., |k| voices.contains(k) && self.list.iter().all(|s| s.entry.hotkey.as_ref() != Some(k))).collect();
         let text = |k: &String| trf("{} is used by another app or not available here", &[k]);
         match &mut self.edit {
             Some(e) => {
@@ -375,7 +395,7 @@ impl Sounds {
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
             let tip = tr("Off: only the others in the channel hear them");
-            if ui.checkbox(&mut self.hear, RichText::new(tr("I hear them too")).size(13.0).color(SUBTLE)).on_hover_text(tip).changed() {
+            if theme::checkbox(ui, &mut self.hear, RichText::new(tr("I hear them too")).size(13.0).color(SUBTLE)).on_hover_text(tip).changed() {
                 changed = true;
                 self.rebind();
             }

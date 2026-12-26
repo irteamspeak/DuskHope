@@ -1,8 +1,16 @@
 //! Searching in the open chat: what counts as the same text, which lines have it, and getting there.
 
-use std::{collections::HashMap, ops::Range, time::Instant};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    time::{Duration, Instant},
+};
 
-use duskhope_client_core::ChannelId;
+pub use duskhope_client_core::text::{fold, Query};
+use duskhope_client_core::{
+    text::{letters, unseen},
+    Change, ChannelId, LineId,
+};
 
 use crate::{bidi, session::ChatLine};
 
@@ -11,64 +19,18 @@ const LIT: (f32, f32) = (1.2, 0.8);
 /// Letters of a message in a result, and at most how many of them in front of what was found.
 const SNIPPET: (usize, usize) = (160, 24);
 
-/// The letters a sign stands for in a search, so that people find what others typed on another keyboard.
-fn letters(c: char) -> impl Iterator<Item = char> {
-    let same = match c {
-        'ي' | 'ى' | 'ئ' => Some('ی'),
-        'ك' => Some('ک'),
-        'أ' | 'إ' | 'آ' | 'ٱ' => Some('ا'),
-        'ؤ' => Some('و'),
-        'ة' | 'ۀ' | 'ۂ' => Some('ه'),
-        '٠'..='٩' => char::from_digit(c as u32 - '٠' as u32, 10),
-        '۰'..='۹' => char::from_digit(c as u32 - '۰' as u32, 10),
-        _ if unseen(c) => None,
-        _ if c.is_whitespace() => Some(' '),
-        _ => Some(c),
-    };
-    same.into_iter().flat_map(char::to_lowercase)
+/// How long after the last letter the server is asked.
+const TYPED: Duration = Duration::from_millis(400);
+/// The server looks for no more letters than this.
+const LETTERS: usize = 100;
+
+/// How a found message is shown.
+pub trait Marks {
+    fn marks(&self, text: &str) -> Vec<Range<usize>>;
+    fn snippet(&self, text: &str) -> (String, Vec<Range<usize>>);
 }
 
-/// Half-spaces, diacritics, stretching, and signs that only change the direction. Also the hair space of
-/// [`bidi::apart`].
-fn unseen(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{0300}'..='\u{036F}' | '\u{0610}'..='\u{061A}' | '\u{061C}' | '\u{0640}' | '\u{064B}'..='\u{065F}' | '\u{0670}'
-        | '\u{06D6}'..='\u{06ED}' | '\u{200A}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-}
-
-/// A text as it is compared.
-pub fn fold(text: &str) -> String {
-    text.chars().flat_map(letters).collect()
-}
-
-/// What is looked for: every word, in any order.
-#[derive(Default)]
-pub struct Query {
-    /// Each in the ways it may be written.
-    words: Vec<Vec<String>>,
-}
-
-impl Query {
-    pub fn new(text: &str) -> Self {
-        let ways = |word: &str| {
-            // Many type a space where a half-space belongs.
-            let mut ways = vec![fold(word), fold(&word.replace('\u{200C}', " ")).trim().to_string()];
-            ways.dedup();
-            ways.retain(|w| !w.is_empty());
-            ways
-        };
-        Self { words: text.split_whitespace().map(ways).filter(|w| !w.is_empty()).collect() }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
-    }
-
-    /// `text` has gone through [`fold`].
-    pub fn finds(&self, text: &str) -> bool {
-        self.words.iter().all(|ways| ways.iter().any(|w| text.contains(w.as_str())))
-    }
-
+impl Marks for Query {
     /// The words of a text that have what is looked for. Whole ones: a Persian word can't be drawn in pieces.
     fn marks(&self, text: &str) -> Vec<Range<usize>> {
         let mut folded = String::new();
@@ -103,7 +65,7 @@ impl Query {
     }
 
     /// The part of a message to show as a result, on one line, and what to mark in it.
-    pub fn snippet(&self, text: &str) -> (String, Vec<Range<usize>>) {
+    fn snippet(&self, text: &str) -> (String, Vec<Range<usize>>) {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let first = self.marks(&line).first().map_or(0, |r| r.start);
         let start = match line[..first].char_indices().rev().nth(SNIPPET.1) {
@@ -149,6 +111,13 @@ pub struct Search {
     place: Place,
     searched: String,
     index: Vec<Entry>,
+    /// What the server found that is not in the chat here, the newest first.
+    pub older: Vec<ChatLine>,
+    /// It has not looked at everything yet.
+    pub more: bool,
+    /// We wait for it.
+    pub asked: bool,
+    typed: Option<Instant>,
 }
 
 impl Search {
@@ -180,10 +149,50 @@ impl Search {
             self.searched.clone_from(&self.text);
             self.query = Query::new(&self.text);
             (self.fresh, self.at) = (true, None);
+            (self.older, self.more, self.asked, self.typed) = (Vec::new(), false, false, Some(Instant::now()));
         }
         if typed || new_lines {
             let found = self.index.iter().enumerate().rev().filter(|(_, e)| self.query.finds(&e.text) && !e.text.is_empty());
             self.hits = if self.query.is_empty() { Vec::new() } else { found.map(|(i, _)| i).collect() };
+        }
+    }
+
+    /// How long to wait until the server is to be asked. `None` if it was.
+    pub fn due(&self) -> Option<Duration> {
+        self.typed.filter(|_| !self.query.is_empty()).map(|at| TYPED.saturating_sub(at.elapsed()))
+    }
+
+    /// What to ask the server for: what is older than the chat here, or than what it found so far.
+    pub fn ask(&mut self, lines: &[ChatLine]) -> (String, Option<LineId>) {
+        (self.typed, self.asked) = (None, true);
+        let id = |l: &ChatLine| l.kept.as_ref().map(|k| k.id);
+        let before = self.older.last().and_then(id).or_else(|| lines.iter().find_map(id));
+        (self.text.chars().take(LETTERS).collect(), before)
+    }
+
+    /// The server's answer.
+    pub fn found(&mut self, text: &str, lines: Vec<ChatLine>, more: bool) {
+        if self.asked && self.text.chars().take(LETTERS).eq(text.chars()) {
+            self.asked = false;
+            self.more = more && !lines.is_empty();
+            self.older.extend(lines);
+        }
+    }
+
+    /// The server did not want to search now. It can be asked again.
+    pub fn refused(&mut self) {
+        self.more |= std::mem::take(&mut self.asked);
+    }
+
+    /// Look at all lines again.
+    pub fn forget(&mut self) {
+        self.index.clear();
+    }
+
+    pub fn changed(&mut self, id: LineId, change: &Change) {
+        self.forget();
+        if *change == Change::Gone {
+            self.older.retain(|l| l.kept.as_ref().is_none_or(|k| k.id != id));
         }
     }
 
@@ -201,14 +210,16 @@ impl Search {
     /// Which of the results was gone to last.
     pub fn current(&self) -> Option<usize> {
         let at = self.at?;
-        self.hits.iter().position(|&i| self.index[i].line == at)
+        self.hits.iter().position(|&i| self.index.get(i).is_some_and(|e| e.line == at))
     }
 
     /// Go to the next older result.
     pub fn next(&mut self) {
         let next = self.current().map_or(0, |i| i + 1);
         if let Some(&i) = self.hits.get(next).or(self.hits.first()) {
-            self.go(self.index[i].line);
+            if let Some(line) = self.index.get(i).map(|e| e.line) {
+                self.go(line);
+            }
         }
     }
 }

@@ -663,7 +663,7 @@ impl Music {
         ui.visuals_mut().widgets.inactive.bg_fill = BG;
         ui.visuals_mut().widgets.hovered.bg_fill = BG;
         ui.visuals_mut().widgets.inactive.weak_bg_fill = BG;
-        ui.checkbox(&mut self.options, RichText::new(tr("Server or channel has a password")).size(13.0).color(SUBTLE));
+        theme::checkbox(ui, &mut self.options, RichText::new(tr("Server or channel has a password")).size(13.0).color(SUBTLE));
         if self.options {
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.server_password, tr("Server password"), true);
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.channel_password, tr("Channel password"), true);

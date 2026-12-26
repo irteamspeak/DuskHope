@@ -1,6 +1,6 @@
 //! The messages of a channel or private talk, and the box to write one.
 
-use duskhope_client_core::{Client, FileInfo};
+use duskhope_client_core::{Client, FileInfo, LineId, Reaction};
 use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
@@ -18,7 +18,7 @@ use crate::{
     message::{self, Quote},
     mirror,
     pictures::{is_picture, shown, Look, Pictures, Source},
-    session::{ChatLine, Session},
+    session::{ChatLine, Question, Session},
     session_ui::file_row,
     theme::{self, ACCENT, ACCENT_HOVER, BG, CARD, DANGER, MUTED, SUBTLE, TEXT},
 };
@@ -35,6 +35,20 @@ enum Act {
     View(Source, Option<FileInfo>),
     Load(Source),
     Save(FileInfo),
+    Edit(LineId, String),
+    Drop(LineId, bool),
+    React(LineId, String, bool),
+}
+
+/// Those that are one click away.
+const QUICK: [&str; 6] = ["👍", "❤", "😂", "😮", "😢", "🎉"];
+
+/// What the messages need to know to be drawn.
+struct See<'a> {
+    client: &'a Client,
+    faces: &'a Faces,
+    me: String,
+    moderates: bool,
 }
 
 pub fn composer(ui: &mut Ui, s: &mut Session) {
@@ -49,6 +63,8 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
         Some(t) => (&mut t.input, trf("Message {}", &[&t.name])),
         None => (&mut s.input, tr("Message this channel").to_string()),
     };
+    let mut editing = s.editing.is_some() && talk.is_none();
+    let mut stop = false;
     let reply = &mut s.reply;
     let kind = s.client.kind;
     egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
@@ -61,6 +77,15 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
             let over = (len * 100).div_ceil(max) - 100;
             theme::notice(ui, icon::WARNING, &trf("This message is {}% too long. Shorten it, or send it in parts.", &[&over.to_string()]), DANGER);
             ui.add_space(6.0);
+        }
+        if editing {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(r.right() - 32.0, r.top()), r.max)));
+            stop = theme::icon_button(&mut child, icon::X, tr("Don't change it"), MUTED).clicked();
+            stop |= !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            ui.painter().text(Pos2::new(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, icon::PENCIL_SIMPLE, theme::icons(15.0), ACCENT);
+            theme::paint_line(ui, Pos2::new(r.left() + 26.0, r.center().y), tr("Change your message"), theme::semibold(12.5), SUBTLE, r.width() - 70.0);
+            ui.add_space(4.0);
         }
         if let Some(q) = reply {
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
@@ -75,7 +100,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
         Frame::new().fill(CARD).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if files {
+                if files && !editing {
                     attach = theme::icon_button(ui, icon::PAPERCLIP, tr("Share a file in this channel"), MUTED).clicked();
                 }
                 let width = ui.available_width() - 68.0;
@@ -94,6 +119,13 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                 });
                 if std::mem::take(&mut s.focus_composer) {
                     r.request_focus();
+                    if editing {
+                        // Behind the text, to go on with it.
+                        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        let end = egui::text::CCursor::new(input.chars().count());
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                        state.store(ui.ctx(), id);
+                    }
                 }
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let faces = theme::icon_button(ui, icon::SMILEY, tr("Emoji"), MUTED);
@@ -116,7 +148,14 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
             });
         });
     });
-    if send {
+    editing &= !stop;
+    if stop {
+        s.stop_editing();
+    } else if send && editing {
+        let text = std::mem::take(input);
+        s.save_edit(text);
+    } else if send {
+        s.past = None;
         let text = message::outgoing(kind, s.reply.take().as_ref(), &std::mem::take(input));
         match to.flatten() {
             Some(user) => s.client.send_private(user, text),
@@ -146,7 +185,20 @@ fn surround(ctx: &egui::Context, field: egui::Id, text: &mut String, mark: &str)
 /// the cost of a frame does not grow with the length of the history.
 pub fn chat(ui: &mut Ui, s: &mut Session) {
     let my_channel = s.my_channel();
+    let past = s.talk.is_none() && s.past.as_ref().is_some_and(|p| p.channel == my_channel);
+    if past {
+        let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 4));
+        let text = theme::with_icon(icon::ARROW_DOWN, tr("Back to the newest messages"), 13.0, ACCENT);
+        let bar = egui::Panel::bottom("past").resizable(false).show_separator_line(false).frame(frame);
+        if bar.show(ui, |ui| ui.add_sized([ui.available_width(), 32.0], egui::Button::new(text)).clicked()).inner {
+            s.past = None;
+            ui.ctx().request_repaint();
+            return;
+        }
+    }
+    let see = See { client: &s.client, faces: &s.faces, me: s.name(s.me), moderates: s.moderates() };
     let (lines, title, hint) = match s.talk.and_then(|i| s.talks.get_mut(i)) {
+        None if past => (s.past.as_mut().map(|p| &mut p.lines).unwrap(), "", ""),
         Some(t) => (&mut t.lines, tr("No messages yet"), tr("Only the two of you can read what you write here.")),
         None => (s.chat.entry(my_channel).or_default(), tr("It's quiet in here"), tr("Say something, or send the first message.")),
     };
@@ -154,13 +206,13 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         theme::empty_state(ui, icon::CHATS_CIRCLE, title, hint);
         return;
     }
-    let (pictures, client, faces) = (&mut s.pictures, &s.client, &s.faces);
+    let pictures = &mut s.pictures;
     pictures.poll(ui.ctx());
     let mut act = None;
     // Every chat has its own place to scroll to.
-    let place = (s.talk, my_channel);
+    let place = (s.talk, my_channel, past);
     let jump = &mut s.search.jump;
-    let mut area = egui::ScrollArea::vertical().id_salt(place).stick_to_bottom(true).auto_shrink([false, false]);
+    let mut area = egui::ScrollArea::vertical().id_salt(place).stick_to_bottom(!past).auto_shrink([false, false]);
     if let Some(to) = jump.as_ref().and_then(|j| j.offset()) {
         area = area.vertical_scroll_offset(to).stick_to_bottom(false);
     }
@@ -192,9 +244,9 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
                 // Around the text too, or it is hard to hit with a finger. Below what the message has in it.
                 if !l.system {
                     let whole = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
-                    ui.interact(whole, ui.scope_id().with("whole"), Sense::click()).context_menu(|ui| menu(ui, l, &mut act));
+                    ui.interact(whole, ui.scope_id().with("whole"), Sense::click()).context_menu(|ui| menu(ui, l, &see, &mut act));
                 }
-                message(ui, l, first, pictures, client, faces, &mut act);
+                message(ui, l, first, pictures, &see, &mut act);
             });
             let r = r.response.rect;
             l.height = Some(r.height());
@@ -224,12 +276,16 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
     }
     match act {
         Some(Act::Reply(q)) => {
+            s.stop_editing();
             s.reply = Some(q);
             s.focus_composer = true;
         }
         Some(Act::View(source, file)) => s.viewing = Some((source, file)),
         Some(Act::Load(source)) => s.pictures.ask(source),
         Some(Act::Save(file)) => files::save(ui.ctx(), file),
+        Some(Act::Edit(id, raw)) => s.edit(id, raw),
+        Some(Act::Drop(id, file)) => s.ask(Question::DropLine { id, file }),
+        Some(Act::React(id, emoji, on)) => s.client.react(id, emoji, on),
         None => {}
     }
 }
@@ -246,7 +302,25 @@ fn quote(ui: &Ui, r: Rect, q: &Quote) {
     theme::paint_line(ui, Pos2::new(x + 7.0, r.center().y), &q.text, theme::regular(12.5), SUBTLE, r.right() - x - 7.0);
 }
 
-fn menu(ui: &mut Ui, l: &ChatLine, act: &mut Option<Act>) {
+fn menu(ui: &mut Ui, l: &ChatLine, see: &See, act: &mut Option<Act>) {
+    let kept = l.kept.as_ref();
+    if let Some(k) = kept {
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for e in QUICK {
+                let b = ui.add_sized([30.0, 30.0], egui::Button::new(RichText::new(e).size(17.0)).frame(false));
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, e));
+                picked = picked.or(b.clicked().then_some(e));
+            }
+        });
+        ui.menu_button(theme::with_icon(icon::SMILEY, tr("Other emoji"), 13.5, TEXT), |ui| picked = picked.or(emoji::picker(ui)));
+        if let Some(e) = picked {
+            *act = Some(Act::React(k.id, e.into(), !reacted(&k.reactions, e, &see.me)));
+            ui.close();
+        }
+        ui.separator();
+    }
     let button = |ui: &mut Ui, symbol, text| ui.button(theme::with_icon(symbol, text, 13.5, TEXT)).clicked();
     if !l.system && button(ui, icon::ARROW_BEND_UP_LEFT, tr("Reply")) {
         *act = Some(Act::Reply(answer_to(l)));
@@ -260,9 +334,48 @@ fn menu(ui: &mut Ui, l: &ChatLine, act: &mut Option<Act>) {
         *act = Some(Act::Save(file.clone()));
         ui.close();
     }
+    let Some(k) = kept else { return };
+    if k.ours && l.file.is_none() && button(ui, icon::PENCIL_SIMPLE, tr("Change")) {
+        *act = Some(Act::Edit(k.id, k.raw.clone()));
+        ui.close();
+    }
+    if (k.ours || see.moderates) && ui.button(theme::with_icon(icon::TRASH, tr("Delete"), 13.5, DANGER)).clicked() {
+        *act = Some(Act::Drop(k.id, l.file.is_some()));
+        ui.close();
+    }
 }
 
-fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, client: &Client, faces: &Faces, act: &mut Option<Act>) {
+fn reacted(all: &[Reaction], emoji: &str, name: &str) -> bool {
+    all.iter().any(|r| r.emoji == emoji && r.by.iter().any(|b| b == name))
+}
+
+/// Below a message: whether it was changed, and what people think of it.
+fn foot(ui: &mut Ui, l: &ChatLine, width: f32, see: &See, act: &mut Option<Act>) {
+    let Some(k) = l.kept.as_ref().filter(|k| k.edited || !k.reactions.is_empty()) else { return };
+    ui.add_space(3.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(TEXT_X);
+        ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                if k.edited {
+                    ui.label(RichText::new(tr("changed")).size(11.5).color(MUTED));
+                }
+                for r in &k.reactions {
+                    let mine = reacted(std::slice::from_ref(r), &r.emoji, &see.me);
+                    let text = RichText::new(format!("{} {}", r.emoji, r.by.len())).size(13.0).color(if mine { TEXT } else { SUBTLE });
+                    let fill = if mine { ACCENT.gamma_multiply(0.3) } else { CARD };
+                    let chip = ui.add(egui::Button::new(text).fill(fill).corner_radius(CornerRadius::same(9)));
+                    if chip.on_hover_text(r.by.join(", ")).clicked() {
+                        *act = Some(Act::React(k.id, r.emoji.clone(), !mine));
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, see: &See, act: &mut Option<Act>) {
     let (left, width) = (ui.cursor().left(), ui.available_width());
     let text_width = width - TEXT_X - 20.0;
     let mut body = |ui: &mut Ui, top: f32, size: f32, color: Color32| {
@@ -277,7 +390,7 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
                 } else {
                     formatted(ui, l, size, color, text_width, true)
                 };
-                r.context_menu(|ui| menu(ui, l, act));
+                r.context_menu(|ui| menu(ui, l, see, act));
             });
         });
     };
@@ -289,7 +402,7 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
     if first {
         ui.add_space(12.0);
         let (r, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::hover());
-        faces.avatar(ui, Rect::from_min_size(Pos2::new(left + 16.0, r.top() + 1.0), egui::Vec2::splat(36.0)), l.uid.as_deref(), &l.from, false);
+        see.faces.avatar(ui, Rect::from_min_size(Pos2::new(left + 16.0, r.top() + 1.0), egui::Vec2::splat(36.0)), l.uid.as_deref(), &l.from, false);
         let x = theme::paint_line(ui, Pos2::new(left + TEXT_X, r.center().y), &l.from, theme::semibold(14.0), theme::color_for(&l.from), text_width - 120.0);
         theme::paint_line(ui, Pos2::new(x + 8.0, r.center().y + 0.5), &clock(l.ts_ms), theme::regular(11.5), MUTED, 120.0);
     }
@@ -305,19 +418,19 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
         for file in l.file.iter().chain(&l.more) {
             ui.add_space(5.0);
             if shown(file) {
-                picture(ui, l, Source::File(file.id), Some(file), pictures, client, act);
+                picture(ui, l, Source::File(file.id), Some(file), pictures, see, act);
                 continue;
             }
             ui.horizontal(|ui| {
                 ui.add_space(TEXT_X);
                 let card = file_row(ui, file, "", text_width.min(300.0), CARD);
-                card.context_menu(|ui| menu(ui, l, act));
+                card.context_menu(|ui| menu(ui, l, see, act));
                 if card.clicked() {
                     *act = Some(Act::Save(file.clone()));
                 }
             });
         }
-        return;
+        return foot(ui, l, text_width, see, act);
     }
     body(ui, 3.0, 14.0, TEXT);
     if let Some(link) = &l.link {
@@ -330,9 +443,10 @@ fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, clie
             }
         });
         if link.starts_with("https://") && is_picture(link) {
-            picture(ui, l, Source::Link(link.clone()), None, pictures, client, act);
+            picture(ui, l, Source::Link(link.clone()), None, pictures, see, act);
         }
     }
+    foot(ui, l, text_width, see, act);
 }
 
 /// The text of a message as its marks say, with links that can be clicked. `ordered`: [`mirror`] will move
@@ -420,9 +534,9 @@ fn style(look: Style, size: f32, color: Color32) -> TextFormat {
     }
 }
 
-fn picture(ui: &mut Ui, l: &ChatLine, source: Source, file: Option<&FileInfo>, pictures: &mut Pictures, client: &Client, act: &mut Option<Act>) {
+fn picture(ui: &mut Ui, l: &ChatLine, source: Source, file: Option<&FileInfo>, pictures: &mut Pictures, see: &See, act: &mut Option<Act>) {
     let ctx = ui.ctx().clone();
-    let look = pictures.look(&ctx, client, &source, file);
+    let look = pictures.look(&ctx, see.client, &source, file);
     ui.horizontal_top(|ui| {
         ui.add_space(TEXT_X);
         let button = |ui: &mut Ui, symbol, text: &str, color| ui.add(egui::Button::new(theme::with_icon(symbol, text, 12.5, color)));
@@ -449,7 +563,7 @@ fn picture(ui: &mut Ui, l: &ChatLine, source: Source, file: Option<&FileInfo>, p
                 let (r, resp) = ui.allocate_exact_size(size, Sense::click());
                 egui::Image::new(texture).corner_radius(CornerRadius::same(10)).paint_at(ui, r);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Show the picture")));
-                resp.context_menu(|ui| menu(ui, l, act));
+                resp.context_menu(|ui| menu(ui, l, see, act));
                 if resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     *act = Some(Act::View(source, file.cloned()));
                 }

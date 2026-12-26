@@ -11,14 +11,15 @@ use std::{
 
 use duskhope_protocol::{
     video::{ShareInfo, VideoKind},
-    voice::VoiceCipher, Access, BanInfo, Channel, ChannelId, ChannelInfo, FileId, FileInfo, OldLine, Role, ServerMsg, ShareId, UserId,
-    Muted, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
+    voice::VoiceCipher, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
+    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
 };
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
 
 use crate::{
-    history::History,
+    files::{Entry, Owner, Shelf},
+    history::{react, History},
     limits::{Login, LoginGuard, Storage},
     roster::{fold, may_enter, rooms_of, Room, Roster},
     video::{Share, Shares, MAX_SHARES},
@@ -116,7 +117,17 @@ impl Session {
     }
 
     fn refuse(&self) {
-        self.tx.send(ServerMsg::Error("you are not allowed to do that".into()));
+        self.tx.send(ServerMsg::Error(NOT_ALLOWED.into()));
+    }
+
+    /// Whose what they write is.
+    pub fn owner(&self) -> Owner {
+        Owner { account: self.account(), user: self.id }
+    }
+
+    /// What the client understands, see [`LEVEL`].
+    pub fn level(&self) -> u8 {
+        self.level
     }
 
     fn view(&self, rooms: &[Room]) -> ServerMsg {
@@ -128,13 +139,16 @@ impl Session {
             open_to_us: self.may_enter(r),
             access: details.then(|| r.access.clone()),
         };
+        if self.level >= 4 {
+            return ServerMsg::Tree(rooms.iter().map(|r| Branch { channel: channel(r), parent: r.parent }).collect());
+        }
         ServerMsg::Channels(rooms.iter().map(channel).collect())
     }
 }
 
 #[derive(Default)]
 struct Tables {
-    /// Everyone starts in the first one, so that one is open to everyone.
+    /// Everyone starts in the first one, so that one is open to everyone. Those inside others follow them.
     rooms: Vec<Room>,
     sessions: HashMap<UserId, Arc<Session>>,
     /// Members per channel, kept separately so the voice hot path only touches one channel.
@@ -160,6 +174,7 @@ fn infos(rooms: &[Room]) -> Vec<ChannelInfo> {
     rooms.iter().map(|r| ChannelInfo { id: r.id, name: r.name.clone() }).collect()
 }
 
+const NOT_ALLOWED: &str = "you are not allowed to do that";
 const DEFAULT_CHANNELS: [&str; 5] = ["Lobby", "General", "Gaming", "Music", "AFK"];
 const MAX_CHANNELS: usize = 64;
 /// Files listed at login, the newest ones. Even with the longest names they fit in one frame;
@@ -178,7 +193,7 @@ pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
 pub struct State {
     tables: RwLock<Tables>,
     pub roster: Roster,
-    files: RwLock<HashMap<FileId, FileInfo>>,
+    files: RwLock<Shelf>,
     next_user: AtomicU32,
     last_room: AtomicU32,
     next_file: AtomicU64,
@@ -189,19 +204,25 @@ pub struct State {
     pub logins: LoginGuard,
     status_file: Option<PathBuf>,
     history: History,
+    /// Held while something is said or changed, so that everybody hears of it in the same order. Locked after
+    /// the tables.
+    talk: Mutex<()>,
     pub shares: Shares,
 }
 
 impl State {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>, history: usize, roster: Roster, video_kbps: u32) -> Self {
+    pub fn new(files_dir: PathBuf, max_file_bytes: u64, password: Option<String>, storage: Storage, first_file: u64, channels: Vec<ChannelInfo>, status_file: Option<PathBuf>, history: usize, older: usize, roster: Roster, video_kbps: u32) -> Self {
         // What was changed in the app wins over the command line.
-        let rooms = Some(roster.rooms()).filter(|r| !r.is_empty()).unwrap_or_else(|| rooms_of(&channels));
+        let mut rooms = Some(roster.rooms()).filter(|r| !r.is_empty()).unwrap_or_else(|| rooms_of(&channels));
+        Room::arrange(&mut rooms);
+        let files = Shelf::load(&files_dir, &infos(&rooms));
         Self {
-            history: History::load(files_dir.join("chat-history"), history, &infos(&rooms)),
+            history: History::load(&files_dir, history, older, &infos(&rooms), |id| files.files.contains_key(&id)),
+            talk: Mutex::default(),
             tables: RwLock::new(Tables { rooms, ..Default::default() }),
             roster,
-            files: RwLock::default(),
+            files: RwLock::new(files),
             next_user: AtomicU32::new(1),
             last_room: AtomicU32::new(0),
             next_file: AtomicU64::new(first_file),
@@ -268,9 +289,12 @@ impl State {
         t.sessions.insert(id, s.clone());
         t.members.entry(channel).or_default().push(s.clone());
         self.write_status(t.sessions.len());
-        let mut files: Vec<FileInfo> = self.files.read().values().filter(|f| t.room(f.channel).is_some_and(|r| s.may_enter(r))).cloned().collect();
-        files.sort_unstable_by_key(|f| f.id);
+        let mut files: Vec<Entry> = self.files.read().files.values().filter(|f| t.room(f.info.channel).is_some_and(|r| s.may_enter(r))).cloned().collect();
+        files.sort_unstable_by_key(|f| f.info.id);
         files.drain(..files.len().saturating_sub(MAX_LISTED));
+        // Newer clients get a list that says more.
+        let (plain, shared) = if level >= 4 { (Vec::new(), files) } else { (files, Vec::new()) };
+        let files = plain.into_iter().map(|f| f.info).collect();
         if before.is_some() {
             s.tx.send(ServerMsg::Resumed);
         }
@@ -303,6 +327,10 @@ impl State {
         if level >= 3 && self.shares.max_kbps > 0 {
             s.tx.send(ServerMsg::Video { max_kbps: self.shares.max_kbps });
         }
+        if level >= 4 {
+            let me = s.owner();
+            s.tx.send(ServerMsg::Files(shared.into_iter().map(|f| Shared { ours: f.owner.is(&me), file: f.info, by: f.by }).collect()));
+        }
         self.send_history(&s, channel);
         self.send_shares(&s, channel);
         if s.role() != Role::Guest && before.is_none() {
@@ -320,8 +348,11 @@ impl State {
 
     /// Called under the tables lock, so nothing said meanwhile is missing or comes twice.
     fn send_history(&self, to: &Session, channel: ChannelId) {
-        let lines = self.history.of(channel);
-        if to.level >= 1 && !lines.is_empty() {
+        let Some(lines) = self.history.of(channel, &to.owner()) else { return };
+        if to.level >= 4 {
+            to.tx.send(ServerMsg::Lines { channel, lines });
+        } else if to.level >= 1 && !lines.is_empty() {
+            let lines = lines.into_iter().map(|l| OldLine { from: l.from, text: l.text, ts_ms: l.ts_ms, file: l.file }).collect();
             to.tx.send(ServerMsg::History { channel, lines });
         }
     }
@@ -482,6 +513,7 @@ impl State {
     fn save_rooms(&self, t: &Tables) {
         self.roster.set_rooms(&t.rooms);
         self.history.follow(&infos(&t.rooms));
+        self.files.write().follow(&infos(&t.rooms));
     }
 
     /// The name and access as they will be, or what is wrong with them.
@@ -510,44 +542,61 @@ impl State {
         Ok((name, access))
     }
 
-    pub fn add_channel(&self, by: &Session, name: &str, access: Access) {
+    /// Change a channel, or make one. `parent` is the channel that it is to be in; without one it stays where it is.
+    pub fn put_channel(&self, by: &Session, id: Option<ChannelId>, name: &str, access: Access, parent: Option<Option<ChannelId>>) {
         if by.role() < Role::Admin {
             return by.refuse();
         }
         let mut t = self.tables.write();
-        if t.rooms.len() >= MAX_CHANNELS {
-            return by.tx.send(ServerMsg::Error("this server has no room for more channels".into()));
+        if let Err(e) = self.try_put(&mut t, id, name, access, parent) {
+            return by.tx.send(ServerMsg::Error(e.into()));
         }
-        match self.check_room(&t, None, name, access) {
-            Ok((name, access)) => {
-                // Never one that was used in this run: files and moves may still name it.
-                let highest = t.rooms.iter().map(|r| r.id).max().unwrap_or(0);
-                let id = self.last_room.fetch_max(highest, Ordering::Relaxed).max(highest) + 1;
-                self.last_room.store(id, Ordering::Relaxed);
-                t.rooms.push(Room { id, name, access });
-                self.save_rooms(&t);
-                self.settle(&mut t);
-            }
-            Err(e) => by.tx.send(ServerMsg::Error(e.into())),
-        }
+        Room::arrange(&mut t.rooms);
+        self.save_rooms(&t);
+        self.settle(&mut t);
     }
 
-    pub fn edit_channel(&self, by: &Session, id: ChannelId, name: &str, access: Access) {
-        if by.role() < Role::Admin {
-            return by.refuse();
+    fn try_put(&self, t: &mut Tables, id: Option<ChannelId>, name: &str, access: Access, parent: Option<Option<ChannelId>>) -> Result<(), &'static str> {
+        const GONE: &str = "this channel is not there any more";
+        if id.is_none() && t.rooms.len() >= MAX_CHANNELS {
+            return Err("this server has no room for more channels");
         }
-        let mut t = self.tables.write();
-        match self.check_room(&t, Some(id), name, access) {
-            Ok((name, access)) => {
-                let Some(room) = t.rooms.iter_mut().find(|r| r.id == id) else { return };
-                (room.name, room.access) = (name, access);
-                self.save_rooms(&t);
-                self.settle(&mut t);
+        let (name, access) = self.check_room(t, id, name, access)?;
+        let before = match id {
+            Some(id) => t.room(id).ok_or(GONE)?.parent,
+            None => None,
+        };
+        let parent = parent.unwrap_or(before);
+        if let Some(to) = parent.filter(|p| Some(*p) != before) {
+            if id == Some(t.start()) {
+                return Err("everyone starts in the first channel, so it can't be inside another");
             }
-            Err(e) => by.tx.send(ServerMsg::Error(e.into())),
+            let depth = |id| Room::depth(&t.rooms, id).unwrap_or(MAX_DEPTH);
+            t.room(to).ok_or(GONE)?;
+            // What is inside it moves along.
+            let below = id.map_or(0, |id| {
+                if Room::within(&t.rooms, to, id) {
+                    return MAX_DEPTH;
+                }
+                t.rooms.iter().filter(|r| Room::within(&t.rooms, r.id, id)).map(|r| depth(r.id)).max().unwrap_or(0) - depth(id)
+            });
+            if depth(to) + 1 + below > MAX_DEPTH {
+                return Err("a channel can't be in there");
+            }
         }
+        if let Some(room) = t.rooms.iter_mut().find(|r| Some(r.id) == id) {
+            (room.name, room.access, room.parent) = (name, access, parent);
+            return Ok(());
+        }
+        // Never one that was used in this run: files and moves may still name it.
+        let highest = t.rooms.iter().map(|r| r.id).max().unwrap_or(0);
+        let id = self.last_room.fetch_max(highest, Ordering::Relaxed).max(highest) + 1;
+        self.last_room.store(id, Ordering::Relaxed);
+        t.rooms.push(Room { id, name, access, parent });
+        Ok(())
     }
 
+    /// Those inside it go too.
     pub fn drop_channel(&self, by: &Session, id: ChannelId) {
         if by.role() < Role::Admin {
             return by.refuse();
@@ -556,10 +605,36 @@ impl State {
         if id == t.start() {
             return by.tx.send(ServerMsg::Error("everyone starts in the first channel, so it has to stay".into()));
         }
-        t.rooms.retain(|r| r.id != id);
-        self.files.write().retain(|_, f| f.channel != id);
+        let (gone, stay): (Vec<Room>, Vec<Room>) = t.rooms.iter().cloned().partition(|r| Room::within(&t.rooms, r.id, id));
+        t.rooms = stay;
+        let files: Vec<FileId> = self.files.read().files.values().filter(|f| gone.iter().any(|r| r.id == f.info.channel)).map(|f| f.info.id).collect();
+        self.drop_files(&t, &files);
         self.save_rooms(&t);
         self.settle(&mut t);
+    }
+
+    /// Off the list and off the disk.
+    fn drop_files(&self, t: &Tables, ids: &[FileId]) {
+        let mut shelf = self.files.write();
+        let gone: Vec<Entry> = ids.iter().filter_map(|id| shelf.files.remove(id)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        shelf.save();
+        drop(shelf);
+        let paths: Vec<PathBuf> = gone.iter().map(|f| self.files_dir.join(format!("{}.bin", f.info.id))).collect();
+        self.storage.free(gone.iter().map(|f| f.info.size).sum());
+        // Large ones take a moment, and voice must not wait for that.
+        std::thread::spawn(move || {
+            for path in paths {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    tracing::warn!("cannot delete {}: {e}", path.display());
+                }
+            }
+        });
+        for u in t.sessions.values().filter(|u| u.level >= 4) {
+            u.tx.send(ServerMsg::FilesGone(gone.iter().map(|f| f.info.id).collect()));
+        }
     }
 
     /// Somebody that `by` may move, kick or ban.
@@ -667,6 +742,8 @@ impl State {
                     self.save_rooms(&t);
                 }
             }
+            self.history.disown(account);
+            self.files.write().disown(account);
             self.restand(account, None);
         }
         self.people(by);
@@ -709,12 +786,86 @@ impl State {
 
     pub fn chat(&self, s: &Arc<Session>, text: String) {
         let channel = s.channel.load(Ordering::Relaxed);
-        let ts_ms = now_ms();
         let t = self.tables.read();
-        self.history.add(channel, OldLine { from: s.name.clone(), text: text.clone(), ts_ms, file: None });
+        let _talk = self.talk.lock();
+        let line = self.history.add(channel, &s.name, s.owner(), text, now_ms(), None);
         for u in t.members.get(&channel).into_iter().flatten() {
-            u.tx.send(ServerMsg::Chat { from: s.id, channel, text: text.clone(), ts_ms });
+            u.tx.send(if u.level >= 4 {
+                ServerMsg::Said { from: s.id, channel, line: Line { ours: u.id == s.id, ..line.clone() } }
+            } else {
+                ServerMsg::Chat { from: s.id, channel, text: line.text.clone(), ts_ms: line.ts_ms }
+            });
         }
+    }
+
+    /// Change a message in their channel.
+    fn change(&self, s: &Session, id: LineId, allow: impl FnOnce(&Line, &Owner) -> Result<Change, &'static str>) {
+        let t = self.tables.read();
+        let channel = s.channel.load(Ordering::Relaxed);
+        let talk = self.talk.lock();
+        let (change, before) = match self.history.change(channel, id, allow) {
+            Ok(done) => done,
+            Err(e) => return s.tx.send(ServerMsg::Error(e.into())),
+        };
+        for u in t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 4) {
+            u.tx.send(ServerMsg::Changed { channel, id, change: change.clone() });
+        }
+        drop(talk);
+        if let (Change::Gone, Some(file)) = (change, before.file) {
+            self.drop_files(&t, &[file.id]);
+        }
+    }
+
+    pub fn edit_line(&self, s: &Session, id: LineId, text: String) {
+        let me = s.owner();
+        self.change(s, id, |l, owner| match owner.is(&me) && l.file.is_none() {
+            true => Ok(Change::Text(text)),
+            false => Err(NOT_ALLOWED),
+        });
+    }
+
+    pub fn drop_line(&self, s: &Session, id: LineId) {
+        let me = s.owner();
+        self.change(s, id, |_, owner| if owner.is(&me) || s.role() >= Role::Moderator { Ok(Change::Gone) } else { Err(NOT_ALLOWED) });
+    }
+
+    pub fn react(&self, s: &Session, id: LineId, emoji: &str, on: bool) {
+        // Not a way to write something below what others say.
+        let plain = |c: char| c.is_alphabetic() || c.is_whitespace() || c.is_control();
+        if emoji.is_empty() || emoji.len() > MAX_EMOJI_LEN || emoji.contains(plain) {
+            return;
+        }
+        self.change(s, id, |l, _| react(l.reactions.clone(), &s.name, emoji, on).map(Change::Reactions));
+    }
+
+    pub fn drop_file(&self, s: &Session, id: FileId) {
+        let t = self.tables.read();
+        let found = self.files.read().files.get(&id).cloned();
+        let Some(f) = found.filter(|f| t.room(f.info.channel).is_some_and(|r| s.may_enter(r))) else { return };
+        if !f.owner.is(&s.owner()) && s.role() < Role::Moderator {
+            return s.refuse();
+        }
+        let channel = f.info.channel;
+        {
+            let _talk = self.talk.lock();
+            let line = self.history.of_file(channel, id);
+            if let Some((line, Ok(_))) = line.map(|l| (l, self.history.change(channel, l, |_, _| Ok(Change::Gone)))) {
+                for u in t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 4) {
+                    u.tx.send(ServerMsg::Changed { channel, id: line, change: Change::Gone });
+                }
+            }
+        }
+        self.drop_files(&t, &[id]);
+    }
+
+    /// For [`crate::history::search`], which takes a while.
+    pub fn all_said(&self, s: &Session) -> Vec<Arc<crate::history::Stored>> {
+        self.history.all(s.channel.load(Ordering::Relaxed))
+    }
+
+    pub fn around(&self, s: &Session, id: LineId) {
+        let lines = self.history.around(s.channel.load(Ordering::Relaxed), id, &s.owner());
+        s.tx.send(ServerMsg::Around { id, lines });
     }
 
     pub fn session_by_id(&self, id: UserId) -> Option<Arc<Session>> {
@@ -742,21 +893,30 @@ impl State {
 
     /// Tell everyone, like the list at login does: people can move to the file's channel later.
     /// Except those who may not be there.
-    pub fn publish_file(&self, from: &str, info: FileInfo) {
+    pub fn publish_file(&self, by: &Session, info: FileInfo) {
         // Taken first, so somebody logging in right now gets the file once, not twice.
         let t = self.tables.read();
         let Some(room) = t.room(info.channel) else { return };
-        self.files.write().insert(info.id, info.clone());
-        self.history.add(info.channel, OldLine { from: from.into(), text: String::new(), ts_ms: now_ms(), file: Some(info.clone()) });
+        {
+            let mut shelf = self.files.write();
+            shelf.files.insert(info.id, Entry { info: info.clone(), by: by.name.clone(), owner: by.owner() });
+            shelf.save();
+        }
+        let _talk = self.talk.lock();
+        let line = self.history.add(info.channel, &by.name, by.owner(), String::new(), now_ms(), Some(info.clone()));
         for u in t.sessions.values().filter(|u| u.may_enter(room)) {
-            u.tx.send(ServerMsg::FileShared(info.clone()));
+            u.tx.send(if u.level >= 4 {
+                ServerMsg::Said { from: by.id, channel: info.channel, line: Line { ours: u.id == by.id, ..line.clone() } }
+            } else {
+                ServerMsg::FileShared(info.clone())
+            });
         }
     }
 
     /// A file, if it is in a channel that they may enter.
     pub fn file(&self, to: &Session, id: FileId) -> Option<FileInfo> {
         let t = self.tables.read();
-        let file = self.files.read().get(&id).cloned()?;
+        let file = self.files.read().files.get(&id)?.info.clone();
         t.room(file.channel).filter(|r| to.may_enter(r)).map(|_| file)
     }
 }
@@ -782,19 +942,32 @@ mod tests {
 
     #[test]
     fn login_works_however_many_files_are_shared() {
-        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, Roster::empty(), 0);
+        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, 0, Roster::empty(), 0);
         let newcomer = |name: &str| Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role: Role::Guest, resume: None };
         let (up, _rx) = Outbox::new();
         let up = state.add_session(newcomer("up"), up);
         let shared = MAX_LISTED as u64 * 3;
         for _ in 0..shared {
-            state.publish_file("up", state.register_file(&up, "\u{1F600}".repeat(128), u64::MAX));
+            state.publish_file(&up, state.register_file(&up, "\u{1F600}".repeat(128), u64::MAX));
         }
         let (late, mut rx) = Outbox::new();
         state.add_session(newcomer("late"), late);
         let Ok(Out::Send(welcome)) = rx.try_recv() else { panic!("no message") };
         duskhope_protocol::encode_frame(&welcome).expect("the welcome must fit in a frame");
-        let ServerMsg::Welcome { files, .. } = welcome else { panic!("no welcome") };
-        assert_eq!((files.len(), files.last().unwrap().id), (MAX_LISTED, shared));
+        assert!(matches!(welcome, ServerMsg::Welcome { files, .. } if files.is_empty()), "they come later");
+        let files = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|m| match m {
+            Out::Send(m @ ServerMsg::Files(_)) => Some(m),
+            _ => None,
+        });
+        let files = files.expect("no files");
+        duskhope_protocol::encode_frame(&files).expect("the files must fit in a frame");
+        let ServerMsg::Files(files) = files else { unreachable!() };
+        assert_eq!((files.len(), files.last().unwrap().file.id), (MAX_LISTED, shared));
+        // An older client.
+        let (old, mut rx) = Outbox::new();
+        state.add_session(Newcomer { level: 3, ..newcomer("old") }, old);
+        let Ok(Out::Send(welcome)) = rx.try_recv() else { panic!("no message") };
+        duskhope_protocol::encode_frame(&welcome).expect("the welcome must fit in a frame");
+        assert!(matches!(welcome, ServerMsg::Welcome { files, .. } if files.len() == MAX_LISTED));
     }
 }

@@ -10,8 +10,10 @@ services:
       DUSKHOPE_PASSWORD: ${DUSKHOPE_PASSWORD:-}
       DUSKHOPE_OPEN: ${DUSKHOPE_OPEN:-false}
       DUSKHOPE_CHANNELS: ${DUSKHOPE_CHANNELS:-}
-      # Messages kept per channel, on disk. 0 keeps none.
+      # Messages per channel that people see when they enter it. 0 keeps none.
       DUSKHOPE_HISTORY: ${DUSKHOPE_HISTORY:-200}
+      # Messages kept per channel for searching, on disk.
+      DUSKHOPE_OLDER: ${DUSKHOPE_OLDER:-10000}
       # Most kbit/s for each shared screen, and that again for everyone who watches it. 0 turns sharing off.
       DUSKHOPE_VIDEO_KBPS: ${DUSKHOPE_VIDEO_KBPS:-4000}
     volumes:

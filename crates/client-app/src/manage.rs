@@ -2,7 +2,7 @@
 //! out; on TeamSpeak we don't always know, and the server refuses.
 
 use duskhope_client_core::{
-    Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Manage, Rights, Role, ServerKind, UserInfo, MAX_NAME_LEN,
+    Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Manage, Rights, Role, ServerKind, UserInfo, MAX_DEPTH, MAX_NAME_LEN,
     MAX_REASON_LEN, MIN_SECRET_LEN,
 };
 use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, RichText, Sense, Ui};
@@ -91,7 +91,7 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
         egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
             for g in &rights.groups {
                 let mut member = u.groups.contains(&g.id);
-                if ui.checkbox(&mut member, &g.name).changed() {
+                if theme::checkbox(ui, &mut member, &g.name).changed() {
                     out.push(Manage::Group { user: u.id, group: g.id, member });
                 }
             }
@@ -128,10 +128,10 @@ impl ChannelForm {
         Self { id: None, parent, access: Access::Everyone, names: Vec::new(), locked: false, change: true, password: String::new(), start: false }
     }
 
-    fn of(c: &ChannelNode, start: bool) -> Self {
+    fn of(c: &ChannelNode, all: &[ChannelNode], start: bool) -> Self {
         let access = c.access.clone().unwrap_or_default();
         let names = if let Access::Only(names) = &access { names.clone() } else { Vec::new() };
-        Self { id: Some(c.id), access, names, locked: c.locked, change: false, start, ..Self::new(None) }
+        Self { id: Some(c.id), parent: parent_of(all, c.id), access, names, locked: c.locked, change: false, start, ..Self::new(None) }
     }
 
     fn wish(self, name: &str) -> Manage {
@@ -144,6 +144,37 @@ impl ChannelForm {
             None => Manage::AddChannel(wish),
         }
     }
+}
+
+/// Whether channels can be inside others here.
+fn nests(s: &Session) -> bool {
+    s.client.kind == ServerKind::TeamSpeak || s.client.supports_changes()
+}
+
+/// Which channel one is in. They come in the order they are shown.
+fn parent_of(all: &[ChannelNode], id: ChannelId) -> Option<ChannelId> {
+    let at = all.iter().position(|c| c.id == id)?;
+    all[..at].iter().rev().find(|c| c.depth < all[at].depth).map(|c| c.id)
+}
+
+/// Where a channel can go: not into itself, and not too deep with what is inside it.
+fn places(all: &[ChannelNode], id: Option<ChannelId>) -> Vec<&ChannelNode> {
+    let at = all.iter().position(|c| Some(c.id) == id);
+    let inside = at.map_or(0..0, |at| at..at + 1 + all[at + 1..].iter().take_while(|c| c.depth > all[at].depth).count());
+    let below = at.map_or(0, |at| all[inside.clone()].iter().map(|c| c.depth - all[at].depth).max().unwrap_or(0));
+    all.iter().enumerate().filter(|(i, c)| !inside.contains(i) && usize::from(c.depth + 1 + below) <= MAX_DEPTH).map(|(_, c)| c).collect()
+}
+
+fn parent(ui: &mut Ui, form: &mut ChannelForm, all: &[ChannelNode]) {
+    theme::section(ui, tr("Inside of"));
+    let name = |c: &ChannelNode| format!("{}{}", "    ".repeat(c.depth.into()), c.name);
+    let chosen = all.iter().find(|c| Some(c.id) == form.parent).map_or(tr("No other channel"), |c| &c.name);
+    egui::ComboBox::from_id_salt("parent").width(WIDTH - 8.0).selected_text(chosen).show_ui(ui, |ui| {
+        ui.selectable_value(&mut form.parent, None, tr("No other channel"));
+        for c in places(all, form.id) {
+            ui.selectable_value(&mut form.parent, Some(c.id), name(c));
+        }
+    });
 }
 
 /// The menu of a channel.
@@ -160,9 +191,9 @@ pub fn channel_menu(ui: &mut Ui, s: &Session, c: &ChannelNode, rights: &Rights) 
     };
     let start = s.is_start(c.id);
     if rights.edit_channels {
-        button(icon::PENCIL_SIMPLE, tr("Edit channel"), TEXT, Question::Channel(ChannelForm::of(c, start)));
+        button(icon::PENCIL_SIMPLE, tr("Edit channel"), TEXT, Question::Channel(ChannelForm::of(c, &s.channels, start)));
     }
-    if rights.add_channels && s.client.kind == ServerKind::TeamSpeak {
+    if rights.add_channels && nests(s) && (s.client.kind == ServerKind::TeamSpeak || usize::from(c.depth) < MAX_DEPTH) {
         button(icon::PLUS, tr("Add a channel inside"), TEXT, Question::Channel(ChannelForm::new(Some(c.id))));
     }
     if rights.drop_channels && !start {
@@ -176,8 +207,7 @@ pub fn channel_menu(ui: &mut Ui, s: &Session, c: &ChannelNode, rights: &Rights) 
 
 /// Whether [`channel_menu`] has anything to offer.
 pub fn has_channel_menu(s: &Session, c: &ChannelNode, rights: &Rights) -> bool {
-    let teamspeak = s.client.kind == ServerKind::TeamSpeak;
-    rights.edit_channels || (rights.drop_channels && !s.is_start(c.id)) || (rights.add_channels && teamspeak)
+    rights.edit_channels || (rights.drop_channels && !s.is_start(c.id)) || (rights.add_channels && nests(s))
 }
 
 // ───────────────────────── dialogs ─────────────────────────
@@ -242,7 +272,7 @@ fn accessible(ui: &mut Ui, form: &mut ChannelForm, accounts: &[AccountInfo]) {
         // Admins get in anyway.
         for a in accounts.iter().filter(|a| a.role != Role::Admin) {
             let mut picked = form.names.contains(&a.name);
-            if ui.checkbox(&mut picked, &a.name).changed() {
+            if theme::checkbox(ui, &mut picked, &a.name).changed() {
                 form.names.retain(|n| *n != a.name);
                 form.names.extend(picked.then(|| a.name.clone()));
             }
@@ -311,10 +341,13 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 if s.client.kind == ServerKind::Dusk {
                     let accounts = s.people.as_ref().map_or(&[][..], |(a, _)| a);
                     accessible(ui, form, accounts);
+                    if s.client.supports_changes() && !form.start {
+                        parent(ui, form, &s.channels);
+                    }
                 } else {
                     if form.id.is_some() {
                         ui.visuals_mut().widgets.inactive.bg_fill = BG;
-                        ui.checkbox(&mut form.change, tr("Change the password"));
+                        theme::checkbox(ui, &mut form.change, tr("Change the password"));
                     }
                     if form.change {
                         let hint = if form.locked { tr("Empty: no password any more") } else { tr("Password (optional)") };
@@ -331,7 +364,21 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                     ServerKind::TeamSpeak => tr("The channels inside it are deleted too."),
                 };
                 ui.add(egui::Label::new(RichText::new(what).size(12.5).color(MUTED)).wrap());
+                if s.client.kind == ServerKind::Dusk && s.channels.iter().any(|c| parent_of(&s.channels, c.id) == Some(*channel)) {
+                    ui.add(egui::Label::new(RichText::new(tr("The channels inside it are deleted too.")).size(12.5).color(DANGER)).wrap());
+                }
                 (Some(tr("Delete channel")), DANGER)
+            }
+            Question::DropLine { file, .. } => {
+                title(ui, tr("Delete this message?"));
+                let what = if *file { tr("Its file is deleted too, for everyone.") } else { tr("It is gone for everyone.") };
+                ui.add(egui::Label::new(RichText::new(what).size(12.5).color(MUTED)).wrap());
+                (Some(tr("Delete")), DANGER)
+            }
+            Question::DropFile { file } => {
+                title(ui, &trf("Delete {}?", &[&file.name]));
+                ui.add(egui::Label::new(RichText::new(tr("It is gone for everyone.")).size(12.5).color(MUTED)).wrap());
+                (Some(tr("Delete")), DANGER)
             }
             Question::People => {
                 match s.client.kind {
@@ -370,6 +417,8 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
         Question::Ban { user, minutes } => s.client.manage(Manage::Ban { user, reason, minutes }),
         Question::Channel(form) => s.client.manage(form.wish(&ask.input)),
         Question::DropChannel { channel } => s.client.manage(Manage::DropChannel(channel)),
+        Question::DropLine { id, .. } => s.client.drop_line(id),
+        Question::DropFile { file } => s.client.drop_file(file.id),
         _ => {}
     }
     None
@@ -592,6 +641,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn channels_go_only_where_there_is_room() {
+        let all: Vec<ChannelNode> = [(1, 0), (2, 0), (3, 1), (4, 2), (5, 0)].map(|(id, depth)| ChannelNode { id, depth, ..Default::default() }).into();
+        assert_eq!([1, 3, 4, 5].map(|id| parent_of(&all, id)), [None, Some(2), Some(3), None]);
+        let ids = |id| places(&all, id).iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!((ids(None), ids(Some(3)), ids(Some(2))), (vec![1, 2, 3, 4, 5], vec![1, 2, 5], vec![1, 5]));
+        let deep: Vec<ChannelNode> = (0..=MAX_DEPTH as u8).map(|d| ChannelNode { id: d.into(), depth: d, ..Default::default() }).collect();
+        assert_eq!(places(&deep, None).len(), MAX_DEPTH);
+    }
+
+    #[test]
     fn offers_only_what_is_allowed() {
         let user = |role| UserInfo { role, ..Default::default() };
         let staff = Rights { people: true, ban: true, ..Default::default() };
@@ -613,9 +672,9 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let old = ChannelNode { id: 5, locked: true, access: Some(Access::Only(vec!["ali".into()])), ..Default::default() };
-        let same = edit(ChannelForm::of(&old, false));
+        let same = edit(ChannelForm::of(&old, &[], false));
         assert_eq!((same.name.as_str(), &same.password, &same.access), ("Games", &None, old.access.as_ref().unwrap()));
-        assert_eq!(edit(ChannelForm { change: true, ..ChannelForm::of(&old, false) }).password.as_deref(), Some(""), "takes the password away");
+        assert_eq!(edit(ChannelForm { change: true, ..ChannelForm::of(&old, &[], false) }).password.as_deref(), Some(""), "takes the password away");
         let new = edit(ChannelForm::new(Some(3)));
         assert_eq!((new.password, new.parent, new.access), (None, Some(3), Access::Everyone));
         assert_eq!(edit(ChannelForm { password: "x".into(), ..ChannelForm::new(None) }).password.as_deref(), Some("x"));

@@ -15,13 +15,17 @@
 * Voice: Opus 48 kHz mono, 20 ms frames, 32 kbps VoIP mode with in-band FEC; VAD / PTT / open mic.
 * Server forwards encrypted Opus frames per channel; per-session ChaCha20-Poly1305 keys, replay
   protection, nonce = packet counter.
-* Receiver: per-speaker jitter buffer (40 ms, not adaptive), FEC/PLC on loss, constant-power stereo pan
+* Receiver: per-speaker jitter buffer that follows how unevenly packets arrive (40 to 240 ms, `Jitter` in
+  `client-core/src/mixer.rs`), FEC/PLC on loss, constant-power stereo pan
   per speaker (`Client::set_spatial`) as the hook for 3D audio.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
 * So does a shared screen, one for whoever shares and one for each viewer (`client-core/src/video`,
   `server/src/video.rs`). It is H.264, made and read by OpenH264 on the CPU. The server only passes pictures
   on. A viewer who falls behind is skipped until the next whole picture, which the server asks for. The sender
   measures how long pictures take to arrive and sends less before they pile up, as that would hold up voice.
+  The computer's sound (Opus, stereo, 128 kbps) goes between the pictures (`client-core/src/video/listen`).
+* Messages of the protocol are only ever added at the end, and sent only to those whose `LEVEL` knows them, so
+  older clients and servers go on working with newer ones.
 
 ## Checks
 
@@ -32,7 +36,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Some tests need more than this repository, so they only run by name with `-- --ignored`: the ones in
-`reconnect_e2e.rs` and `people_e2e.rs` need a TeamSpeak server and say how to use one.
+`reconnect_e2e.rs` and `people_e2e.rs` need a TeamSpeak server and say how to use one. `sees_this_screen` and
+`hears_this_computer` need a real screen, and a computer that plays something.
 
 ## Texts and languages
 
@@ -85,9 +90,9 @@ release, and keep the keystore somewhere safe.
 
 ## Roadmap
 
-1. Video: the camera, sharing on Wayland and from Android, the computer's sound, encoding on the graphics card.
+1. Video: the camera, sharing on Wayland and from Android, the computer's sound on Linux, encoding on the graphics card.
 2. An iPhone app.
-3. Jitter-buffer adaptation, `recvmmsg`/io_uring server path.
+3. `recvmmsg`/io_uring server path.
 
 ## Third-party assets
 

@@ -8,6 +8,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rec
 use egui_phosphor::regular as icon;
 
 use crate::{
+    hotkeys::{self, Voice},
     i18n::{problem, tr, trf, Lang},
     mirror,
     session_ui::{Panels, NARROW},
@@ -77,7 +78,7 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Op
     let Some(mut section) = panels.page else { return };
     let before = panels.settings.clone();
     let narrow = ui.available_width() < NARROW;
-    let mut close = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut close = panels.choosing.is_none() && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if narrow {
         egui::Panel::top("settings title").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| close |= title(ui));
     } else {
@@ -110,6 +111,9 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Op
         });
     });
     panels.page = (!close).then_some(section);
+    if close {
+        panels.choosing = None;
+    }
 
     let settings = &mut panels.settings;
     #[cfg(not(target_os = "android"))]
@@ -122,6 +126,9 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Op
     if *settings != before {
         if let Some(c) = client {
             settings.apply(c, &before);
+        }
+        if settings.keys != before.keys {
+            panels.sounds.set_voice(&settings.keys);
         }
         panels.unsaved = true;
         ui.ctx().request_repaint();
@@ -181,6 +188,9 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                     hint(ui, tr("Connect to a server to see how loud you are."));
                 }
             });
+            if hotkeys::possible() {
+                card(ui, |ui| keys(ui, &mut settings.keys, &mut panels.choosing, &panels.sounds.failed));
+            }
             toggle(ui, &mut settings.audio.noise, tr("Reduce background noise"), tr("Turn it off to send music through your microphone."));
             toggle(ui, &mut settings.audio.echo, tr("Cancel echo"), tr("Keeps what your speakers play out of your microphone."));
             if CHOOSE_DEVICES {
@@ -240,6 +250,56 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 }
             });
         }
+    }
+}
+
+/// The keys for talking and muting while another app is in front.
+fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Option<&'static str>)>, failed: &[String]) {
+    heading(ui, tr("Keys that work in games too"));
+    hint(ui, tr("They work while another app is in front. The key to talk is for “Push to talk”."));
+    if let Some((what, wrong)) = choosing {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *choosing = None;
+        } else {
+            match hotkeys::captured(ui.ctx()) {
+                Some(Ok(key)) => {
+                    for other in Voice::ALL {
+                        keys.of(other).take_if(|k| *k == key);
+                    }
+                    *keys.of(*what) = Some(key);
+                    *choosing = None;
+                }
+                Some(Err(e)) => *wrong = Some(e),
+                None => {}
+            }
+        }
+    }
+    for what in Voice::ALL {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 210.0).max(80.0), 32.0), Sense::hover());
+            theme::paint_line(ui, r.left_center(), what.name(), theme::regular(13.5), TEXT, r.width());
+            let waits = choosing.is_some_and(|(w, _)| w == what);
+            let text = match keys.of(what) {
+                _ if waits => tr("Press the keys…").to_string(),
+                Some(k) => k.clone(),
+                None => tr("Set a hotkey").to_string(),
+            };
+            let button = egui::Button::new(RichText::new(text).size(13.0).color(if waits { ACCENT } else { TEXT })).fill(CARD);
+            let button = ui.add_sized([160.0, 32.0], button);
+            button.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, what.name()));
+            if button.clicked() {
+                *choosing = (!waits).then_some((what, None));
+            }
+            if keys.of(what).is_some() && theme::icon_button(ui, icon::X, tr("Remove the hotkey"), MUTED).clicked() {
+                *keys.of(what) = None;
+            }
+        });
+    }
+    if let Some((_, Some(wrong))) = choosing {
+        theme::notice(ui, icon::WARNING, wrong, DANGER);
+    }
+    for k in failed {
+        theme::notice(ui, icon::WARNING, &trf("{} is used by another app or not available here", &[k]), DANGER);
     }
 }
 

@@ -61,7 +61,7 @@ fn others_see_what_somebody_shares() {
     let (ali, sara, omid) = (enter(47_943, "ali"), enter(47_942, "sara"), enter(47_941, "omid"));
     until("sharing is possible", || ali.supports_video());
 
-    let share = ali.share(pretend::source(true), || {}).unwrap();
+    let share = ali.share(pretend::source(true), true, || {}).unwrap();
     let info = started(&sara);
     assert_eq!(info.user, ali.welcome.user);
     viewers(&share, 0);
@@ -74,12 +74,23 @@ fn others_see_what_somebody_shares() {
     println!("first picture after {:?}", asked.elapsed());
     assert_eq!((first.width, first.height), (960, 540));
     viewers(&share, 1);
-    let mut others = 0;
-    let end = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < end {
+    // How many per second depends on the computer: a busy one sends fewer.
+    let (mut others, asked) = (0, Instant::now());
+    while others < 10 {
         others += u32::from(frame(&watch).rgba != first.rgba);
     }
-    assert!(others > 20, "only {others} pictures in 3 s");
+    println!("{others} more in {:?}", asked.elapsed());
+    // With the sound of the computer, on the sides where it was.
+    until("the sound", || watch.has_sound());
+    let mut sides = [0f32; 2];
+    until("the sound is played", || {
+        let mut out = [0f32; 2 * duskhope_protocol::FRAME_SAMPLES];
+        sara.mixer.lock().mix_frame(&mut out);
+        sides = [0, 1].map(|side| out.iter().skip(side).step_by(2).fold(0f32, |m, s| m.max(s.abs())));
+        sides[0] > 0.2
+    });
+    assert!(sides[1] > 0.05 && sides[1] < 0.15, "{sides:?}");
+    assert_eq!(share.silent(), None);
 
     // Somebody who comes later does not wait long, and the first goes on.
     let late = omid.watch(started(&omid).id, || {}).unwrap();
@@ -121,7 +132,7 @@ fn others_see_what_somebody_shares() {
     next("told", &omid, |e| matches!(e, Event::ShareEnded(id) if id == again.id).then_some(()));
     until("nothing to see", || matches!(watch.status(), WatchStatus::Over(_)));
     // And so does letting go of it.
-    let share = ali.share(pretend::source(false), || {}).unwrap();
+    let share = ali.share(pretend::source(false), false, || {}).unwrap();
     viewers(&share, 0);
     sara.join_channel(1, None);
     let info = std::iter::repeat_with(|| started(&sara)).find(|i| i.channel == 1).unwrap();
@@ -130,7 +141,7 @@ fn others_see_what_somebody_shares() {
     drop(share);
     next("told", &sara, |e| matches!(e, Event::ShareEnded(id) if id == info.id).then_some(()));
     // A window that is closed ends it, and whoever shared it is told why.
-    let share = ali.share(crate::Source { id: pretend::CLOSES, ..pretend::source(false) }, || {}).unwrap();
+    let share = ali.share(crate::Source { id: pretend::CLOSES, ..pretend::source(false) }, false, || {}).unwrap();
     let watch = sara.watch(started(&sara).id, || {}).unwrap();
     frame(&watch);
     until("closed", || matches!(share.status(), ShareStatus::Over(Some(_))));

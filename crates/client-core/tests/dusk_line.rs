@@ -76,7 +76,8 @@ fn calls_survive_a_broken_connection() {
         until("bob hears ali again", || bob.speaking().contains(&me));
         ali.send_chat("still here".into());
         next("chat", &bob, |e| match e {
-            Event::Chat { from, .. } => {
+            Event::Said { from, line, .. } => {
+                assert_eq!(line.text, "still here");
                 assert_eq!(from, me);
                 Some(())
             }

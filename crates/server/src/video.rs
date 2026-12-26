@@ -12,7 +12,7 @@ use std::{
 
 use duskhope_protocol::{
     encode_frame,
-    video::{ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp, ALIVE_SECS, MAX_PICTURE},
+    video::{ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp, ALIVE_SECS, MAX_PICTURE, MAX_SOUND},
     ChannelId, ShareId, UserId,
 };
 use parking_lot::Mutex;
@@ -32,6 +32,8 @@ const ON_THE_WAY: u32 = 8;
 /// Pictures that wait for them to get through, about a second.
 const WAITING: usize = 15;
 const WAITING_BYTES: usize = MAX_PICTURE;
+/// Pieces of sound that wait, one second.
+const WAITING_SOUND: usize = 50;
 /// Somebody who takes nothing for this long is gone.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -40,6 +42,7 @@ type Picture = Arc<Vec<u8>>;
 #[derive(Default)]
 struct Queue {
     pictures: VecDeque<Picture>,
+    sound: VecDeque<Picture>,
     /// Pictures were dropped, or none came yet: the others make no sense before a whole one.
     needs_key: bool,
 }
@@ -61,6 +64,8 @@ impl Queue {
 }
 
 struct Viewer {
+    /// Their client knows what to do with sound.
+    hears: bool,
     queue: Mutex<Queue>,
     news: Notify,
     over: watch::Sender<bool>,
@@ -93,10 +98,23 @@ impl Share {
         self.change(|n| n.arrived = n.arrived.wrapping_add(1));
     }
 
+    fn sound(&self, sound: Vec<u8>) {
+        let sound = Arc::new(sound);
+        for v in self.viewers.lock().values().filter(|v| v.hears) {
+            let mut q = v.queue.lock();
+            if q.sound.len() >= WAITING_SOUND {
+                q.sound.pop_front();
+            }
+            q.sound.push_back(sound.clone());
+            drop(q);
+            v.news.notify_one();
+        }
+    }
+
     /// `None` if too many watch already.
-    fn add(&self, user: UserId) -> Option<Arc<Viewer>> {
+    fn add(&self, user: UserId, hears: bool) -> Option<Arc<Viewer>> {
         let queue = Mutex::new(Queue { needs_key: true, ..Default::default() });
-        let viewer = Arc::new(Viewer { queue, news: Notify::new(), over: watch::channel(false).0 });
+        let viewer = Arc::new(Viewer { hears, queue, news: Notify::new(), over: watch::channel(false).0 });
         let mut viewers = self.viewers.lock();
         if viewers.len() >= MAX_VIEWERS && !viewers.contains_key(&user) {
             return None;
@@ -199,7 +217,7 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: VideoReq, admitted: 
             let Some(share) = state.share_for(&user, id) else {
                 return reply(&mut sock, VideoResp::Err("this is not shared any more".into())).await;
             };
-            let Some(viewer) = share.add(user.id) else {
+            let Some(viewer) = share.add(user.id, user.level() >= 4) else {
                 return reply(&mut sock, VideoResp::Err("too many people are watching".into())).await;
             };
             // They may have left the channel in between.
@@ -236,18 +254,29 @@ impl Allowance {
     }
 }
 
-async fn read_picture(from: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<(Vec<u8>, bool)> {
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Picture { key: bool },
+    Sound,
+}
+
+async fn read_picture(from: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<(Vec<u8>, Kind)> {
     let mut head = [0; 5];
     from.read_exact(&mut head).await?;
-    let [a, b, c, d, key] = head;
+    let [a, b, c, d, kind] = head;
+    let (kind, most) = match kind {
+        0 | 1 => (Kind::Picture { key: kind == 1 }, MAX_PICTURE),
+        2 => (Kind::Sound, MAX_SOUND + head.len()),
+        _ => anyhow::bail!("not a picture"),
+    };
     let len = u32::from_le_bytes([a, b, c, d]) as usize;
-    anyhow::ensure!(len > 1 && len + 4 <= MAX_PICTURE && key <= 1, "not a picture");
+    anyhow::ensure!(len > 1 && len + 4 <= most, "not a picture");
     let mut picture = Vec::new();
     picture.extend_from_slice(&head);
     // Memory grows only with what really arrives.
     let got = from.take(len as u64 - 1).read_to_end(&mut picture).await?;
     anyhow::ensure!(got == len - 1, "connection lost");
-    Ok((picture, key == 1))
+    Ok((picture, kind))
 }
 
 async fn receive(sock: &mut Conn, share: &Share, max_kbps: u32) -> anyhow::Result<()> {
@@ -256,12 +285,15 @@ async fn receive(sock: &mut Conn, share: &Share, max_kbps: u32) -> anyhow::Resul
     let pictures = async {
         let mut allowance = Allowance::new(max_kbps);
         loop {
-            let (picture, key) = read_picture(&mut rd).await?;
+            let (picture, kind) = read_picture(&mut rd).await?;
             let wait = allowance.take(picture.len(), Instant::now());
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
             }
-            share.picture(picture, key);
+            match kind {
+                Kind::Picture { key } => share.picture(picture, key),
+                Kind::Sound => share.sound(picture),
+            }
         }
     };
     let notes = async {
@@ -300,10 +332,14 @@ async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer) -> anyhow::Result
         loop {
             let on_the_way = sent.load(Ordering::Relaxed).wrapping_sub(arrived.load(Ordering::Relaxed));
             anyhow::ensure!(on_the_way <= ON_THE_WAY, "more pictures arrived than were sent");
-            let (next, needs_key) = {
+            let (sound, next, needs_key) = {
                 let mut q = viewer.queue.lock();
-                (if on_the_way < ON_THE_WAY { q.pictures.pop_front() } else { None }, q.needs_key)
+                (std::mem::take(&mut q.sound), if on_the_way < ON_THE_WAY { q.pictures.pop_front() } else { None }, q.needs_key)
             };
+            // First: a large picture would make it late. A viewer never says that it arrived.
+            for piece in &sound {
+                write(&mut wr, piece).await?;
+            }
             if let Some(picture) = next {
                 sent.fetch_add(1, Ordering::Relaxed);
                 write(&mut wr, &picture).await?;
@@ -319,6 +355,9 @@ async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer) -> anyhow::Result
                 }
             }
             anyhow::ensure!(well.elapsed() < PATIENCE, "somebody who watched went silent");
+            if !sound.is_empty() {
+                continue;
+            }
             if tokio::time::timeout(Duration::from_secs(ALIVE_SECS), viewer.news.notified()).await.is_err() {
                 write(&mut wr, &[0; 4]).await?;
             }

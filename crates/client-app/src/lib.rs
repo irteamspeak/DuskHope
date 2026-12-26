@@ -151,6 +151,7 @@ impl App {
                 forget_chats: false,
                 page: None,
                 devices: Default::default(),
+                choosing: None,
             },
             watched: true,
             newer: update::check(ctx.clone()),
@@ -319,7 +320,7 @@ impl App {
             self.keep(id, f.password);
         }
         self.remember(last);
-        self.panels.sounds.attach(&client);
+        self.panels.sounds.attach(&client, &self.panels.settings.keys);
         files::forget();
         self.panels.music.reset();
         let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };

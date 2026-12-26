@@ -28,6 +28,12 @@ impl Storage {
         *used = next;
         Some(Reservation { storage: self, size })
     }
+
+    /// A file is gone.
+    pub fn free(&self, size: u64) {
+        let mut used = self.used.lock();
+        *used = used.saturating_sub(size);
+    }
 }
 
 pub struct Reservation<'a> {
