@@ -38,8 +38,10 @@ tsproto-types = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc6f
 webpki-roots = "1.0.12"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "tokio"] }
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 libc = "0.2"
+pulseaudio = "0.3.2"
 x11rb = { version = "0.13.2", features = ["composite", "randr", "shm", "xfixes"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -53,6 +55,8 @@ objc2 = "0.6.5"
 objc2-core-audio-types = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-screen-capture-kit = "0.3.2"
+objc2-video-toolbox = "0.3.2"
 xcap = "0.11.0"

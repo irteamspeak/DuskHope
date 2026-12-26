@@ -1,5 +1,7 @@
 //! What the computer plays, without what this app plays: those who watch would hear themselves.
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]
@@ -11,29 +13,27 @@ pub type Heard = Box<dyn FnMut(&[f32]) + Send>;
 /// Listens until it is dropped.
 pub trait Listening {}
 
-/// Whether this system can do it. On Linux nothing tells our own sound from that of the others.
+/// Whether this system can do it.
 pub fn possible() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::possible();
     #[cfg(target_os = "macos")]
     return mac::possible();
-    #[cfg(not(target_os = "macos"))]
-    cfg!(windows)
+    #[cfg(windows)]
+    true
 }
 
 pub fn listen(heard: Heard) -> Result<Box<dyn Listening>, String> {
     #[cfg(test)]
     return pretend::listen(heard);
+    #[cfg(all(not(test), target_os = "linux"))]
+    return linux::listen(heard);
     #[cfg(all(not(test), target_os = "macos"))]
     return mac::listen(heard);
     #[cfg(all(not(test), windows))]
     return windows::listen(heard);
-    #[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
-    {
-        drop(heard);
-        Err(FAILED.into())
-    }
 }
 
-#[allow(dead_code)] // not every system needs it
 const FAILED: &str = "the sound of the computer can't be shared";
 
 /// A computer that hums, louder on the left.
@@ -75,10 +75,11 @@ mod pretend {
 mod tests {
     /// On a real computer that plays something:
     /// `cargo test -p duskhope-client-core hears_this_computer -- --ignored --nocapture`
-    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     #[ignore = "needs a computer with sound, and on macOS the permission to record the screen"]
     fn hears_this_computer() {
+        #[cfg(target_os = "linux")]
+        use super::linux as real;
         #[cfg(target_os = "macos")]
         use super::mac as real;
         #[cfg(windows)]

@@ -196,7 +196,7 @@ impl Share {
             let (inner, source) = (inner.clone(), source.clone());
             let run = move || {
                 let result = produce(&inner, &source, max_kbps, ready_tx, &out);
-                inner.end(result.err());
+                inner.end(result.err().filter(|e| e != screen::CANCELLED));
             };
             if let Err(e) = std::thread::Builder::new().name("video-tx".into()).spawn(run) {
                 tracing::error!("no thread for sharing: {e}");
@@ -311,7 +311,8 @@ async fn exchange(on: &Inner, sock: Conn, line: u32, pictures: &mut mpsc::Unboun
 /// Takes pictures and makes them small, while somebody watches.
 fn produce(on: &Inner, source: &Source, max_kbps: u32, ready: tokio::sync::oneshot::Sender<()>, out: &mpsc::UnboundedSender<Outgoing>) -> Result<(), String> {
     // So that whoever shares hears at once if it does not work.
-    screen::open(source)?.grab(&mut Image::default())?;
+    let mut opener = screen::prepare(source)?;
+    opener.open()?.grab(&mut Image::default())?;
     let _ = ready.send(());
     let started = Instant::now();
     loop {
@@ -325,7 +326,7 @@ fn produce(on: &Inner, source: &Source, max_kbps: u32, ready: tokio::sync::onesh
             }
             s.line
         };
-        stream(on, line, screen::open(source)?.as_mut(), max_kbps, started, out)?;
+        stream(on, line, opener.open()?.as_mut(), max_kbps, started, out)?;
     }
 }
 
@@ -376,7 +377,7 @@ fn stream(on: &Inner, line: u32, capture: &mut dyn Capture, max_kbps: u32, start
     let tick = Duration::from_secs(1) / FPS;
     let mut next = Instant::now();
     let mut pace = Pace::new(max_kbps, next);
-    let mut encoder = Encoder::new(pace.kbps, FPS)?;
+    let mut encoder = Encoder::new(pace.kbps, FPS, true)?;
     let mut image = Image::default();
     // What the last change still needs: whether it was sent at all, and pictures that make it sharp.
     let (mut owed, mut settle) = (false, 0);

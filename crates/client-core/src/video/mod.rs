@@ -1,5 +1,6 @@
 //! Sharing the screen, and seeing what others share. Only on DuskHope servers.
 
+mod chip;
 #[cfg(not(target_os = "android"))]
 mod listen;
 mod picture;

@@ -20,10 +20,6 @@ fn failed(e: impl std::fmt::Display) -> String {
 }
 
 fn connect() -> Result<(RustConnection, Window)> {
-    // The X server that Wayland desktops start for older apps shows only those.
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()) || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland") {
-        return Err("sharing does not work on Wayland yet, only on X11".into());
-    }
     let (conn, screen) = x11rb::connect(None).map_err(failed)?;
     let root = conn.setup().roots[screen].root;
     Ok((conn, root))
