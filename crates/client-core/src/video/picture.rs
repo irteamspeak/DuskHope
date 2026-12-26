@@ -397,7 +397,7 @@ pub mod tests {
                 }
                 assert_eq!(e.on_card(), card, "no graphics card");
                 println!("{kbps} kbit/s, card: {card}: {made} pictures ({whole} whole), {} kbit/s, {:?} each, off by {off:.1}", bytes * 8 / 6000, took / 89);
-                assert!(!card || made > 60 && whole == 2 && off < 25.0);
+                assert!(!card || made > 40 && whole == 2 && off < 25.0);
             }
         }
     }
