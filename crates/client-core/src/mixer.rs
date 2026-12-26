@@ -1,7 +1,7 @@
 //! Per-speaker jitter buffer + Opus decoding + stereo mixing.
 //!
 //! The mixer is the single place where decoded voices become the output signal, which is
-//! also where 3D positioning (pan / gain / later HRTF) is applied per speaker.
+//! also where the side that somebody is heard from is applied.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -28,9 +28,37 @@ struct Peer {
     next: Option<u64>,
     starve: u32,
     last_rx: Instant,
+    side: Side,
+}
+
+/// Lets a voice come from one side, the way we hear it: later, duller and quieter in the other ear.
+#[derive(Default)]
+struct Side {
     /// -1.0 (left) … +1.0 (right)
     pan: f32,
-    gain: f32,
+    /// The end of the last frame, for the ear that hears it later.
+    tail: [f32; Self::LATEST],
+    /// State of the far ear's low-pass filter.
+    dull: f32,
+}
+
+impl Side {
+    /// 0.6 ms, about the width of a head.
+    const LATEST: usize = 29;
+
+    /// The frame at the near and at the far ear.
+    fn apply(&mut self, pcm: &[f32; FRAME_SAMPLES], mut to: impl FnMut(usize, f32, f32)) {
+        let much = self.pan.abs();
+        let late = (much * Self::LATEST as f32).round() as usize;
+        // At 0 both ears hear the same.
+        let (quieter, smooth) = (1.0 - 0.45 * much, 0.6 * much);
+        for (i, &near) in pcm.iter().enumerate() {
+            let far = if i >= late { pcm[i - late] } else { self.tail[Self::LATEST + i - late] };
+            self.dull = far * (1.0 - smooth) + self.dull * smooth;
+            to(i, near, self.dull * quieter);
+        }
+        self.tail.copy_from_slice(&pcm[FRAME_SAMPLES - Self::LATEST..]);
+    }
 }
 
 impl Peer {
@@ -41,8 +69,7 @@ impl Peer {
             next: None,
             starve: 0,
             last_rx: Instant::now(),
-            pan: 0.0,
-            gain: 1.0,
+            side: Side::default(),
         })
     }
 
@@ -123,6 +150,8 @@ pub struct Mixer {
     peers: HashMap<UserId, Peer>,
     /// How loud we want people, where that is not 1. Peers come and go with their voice.
     pub(crate) volumes: HashMap<UserId, f32>,
+    /// From which side people are heard, -1 to 1, where that is not the middle.
+    pub(crate) places: HashMap<UserId, f32>,
     /// Our own soundboard clips, played back locally so we hear them too.
     pub(crate) sounds: Player,
     /// Apart from the soundboard, whose volume and "stop all" are not meant for these.
@@ -146,19 +175,6 @@ impl Mixer {
         }
     }
 
-    /// Position a speaker in the stereo field. Hook for 3D audio.
-    pub fn set_spatial(&mut self, user: UserId, pan: f32, gain: f32) {
-        let p = match self.peers.entry(user) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(v) => match Peer::new() {
-                Some(peer) => v.insert(peer),
-                None => return,
-            },
-        };
-        p.pan = pan.clamp(-1.0, 1.0);
-        p.gain = gain.clamp(0.0, 4.0);
-    }
-
     /// Whose voice is arriving. Does not depend on playback, so it works without speakers too.
     pub fn speaking(&self) -> Vec<UserId> {
         let now = Instant::now();
@@ -175,15 +191,19 @@ impl Mixer {
         let mut pcm = [0f32; FRAME_SAMPLES];
         let now = Instant::now();
         for (user, p) in &mut self.peers {
+            // Only between two sentences: a jump would click.
+            if p.next.is_none() {
+                let pan = self.places.get(user).map_or(0.0, |p| p.clamp(-1.0, 1.0));
+                p.side = Side { pan, ..Default::default() };
+            }
             if p.pull(&mut pcm) {
-                let gain = p.gain * self.volumes.get(user).copied().unwrap_or(1.0);
-                let a = (p.pan + 1.0) * std::f32::consts::FRAC_PI_4;
-                // Constant-power pan; centre = 0.707 each side.
-                let (l, r) = (a.cos() * gain, a.sin() * gain);
-                for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
-                    o[0] += s * l;
-                    o[1] += s * r;
-                }
+                // Centre of the constant-power pan law.
+                let gain = std::f32::consts::FRAC_1_SQRT_2 * self.volumes.get(user).copied().unwrap_or(1.0);
+                let (near, far) = if p.side.pan < 0.0 { (0, 1) } else { (1, 0) };
+                p.side.apply(&pcm, |i, a, b| {
+                    out[2 * i + near] += a * gain;
+                    out[2 * i + far] += b * gain;
+                });
             }
         }
         if self.sounds.active() || self.cues.active() {
@@ -191,7 +211,7 @@ impl Mixer {
             self.sounds.mix_into(&mut pcm);
             self.cues.mix_into(&mut pcm);
             for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
-                // Centre of the constant-power pan law, like a voice.
+                // Like a voice in the middle.
                 o[0] += s * std::f32::consts::FRAC_1_SQRT_2;
                 o[1] += s * std::f32::consts::FRAC_1_SQRT_2;
             }
@@ -218,8 +238,7 @@ mod tests {
         assert!(out.iter().any(|s| s.abs() > 0.05));
     }
 
-    #[test]
-    fn people_have_their_own_volume() {
+    fn tone() -> Vec<Vec<u8>> {
         let enc = audiopus::coder::Encoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Mono, audiopus::Application::Voip).unwrap();
         let mut packets = Vec::new();
         for f in 0..20 {
@@ -228,6 +247,42 @@ mod tests {
             let n = enc.encode_float(&pcm, &mut buf).unwrap();
             packets.push(buf[..n].to_vec());
         }
+        packets
+    }
+
+    #[test]
+    fn people_are_heard_from_their_side() {
+        let ears = |pan: Option<f32>| {
+            let mut m = Mixer::default();
+            m.places.extend(pan.map(|p| (7, p)));
+            let (mut out, mut ears) = ([0f32; FRAME_SAMPLES * 2], [Vec::new(), Vec::new()]);
+            for (seq, p) in tone().iter().enumerate() {
+                m.push(7, seq as u64, p);
+                m.mix_frame(&mut out);
+                for (i, s) in out.iter().enumerate() {
+                    ears[i % 2].push(*s);
+                }
+            }
+            ears.map(|e| e[e.len() / 2..].to_vec())
+        };
+        let [l, r] = ears(None);
+        assert!(l == r);
+        let (middle, [l, r]) = (crate::rms(&l), ears(Some(-1.0)));
+        assert!((crate::rms(&l) - middle).abs() < 0.001 && crate::rms(&r) < 0.7 * middle, "louder on the left");
+        // Where the two fit best is how much later the right ear hears it.
+        let fit = |lag: usize| l.iter().zip(&r[lag..]).map(|(a, b)| a * b).sum::<f32>();
+        let best = (0..60).max_by(|a, b| fit(*a).total_cmp(&fit(*b))).unwrap();
+        assert!((27..=34).contains(&best), "{best}");
+        // No clicks where frames meet.
+        let jump = r.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.02, "{jump}");
+        let [l2, r2] = ears(Some(1.0));
+        assert!(l == r2 && r == l2);
+    }
+
+    #[test]
+    fn people_have_their_own_volume() {
+        let packets = tone();
         let loudness = |volume: Option<f32>| {
             let mut m = Mixer::default();
             m.volumes.extend(volume.map(|v| (7, v)));

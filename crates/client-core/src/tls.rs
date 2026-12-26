@@ -52,7 +52,7 @@ struct Verifier {
     result: Arc<Mutex<TlsTrust>>,
 }
 
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

@@ -2,27 +2,51 @@
 
 mod audio;
 mod clean;
+mod dusk;
+#[cfg(test)]
+mod files_e2e;
 mod mixer;
 mod sound;
 #[cfg(test)]
+mod bans_e2e;
+#[cfg(test)]
 mod key_e2e;
+#[cfg(test)]
+mod manage_e2e;
+#[cfg(test)]
+mod muted_e2e;
 #[cfg(test)]
 mod people_e2e;
 #[cfg(test)]
 mod reconnect_e2e;
 #[cfg(test)]
 mod soundboard_e2e;
+#[cfg(test)]
+mod status_e2e;
+mod status;
 mod tls;
+mod transfer;
 mod ts;
+mod ts_bans;
+mod ts_files;
+#[cfg(test)]
+mod ts_files_e2e;
+mod ts_link;
+mod ts_looks;
+#[cfg(test)]
+mod ts_looks_e2e;
 
 pub use audio::{devices, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
 pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
+pub use ts_link::{clean_name, shared_files};
+pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
+pub use ts_bans::ServerBan;
 
 use std::{
-    net::{SocketAddr, ToSocketAddrs, UdpSocket},
-    path::{Path, PathBuf},
+    net::{SocketAddr, ToSocketAddrs},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
         Arc,
@@ -31,21 +55,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, Context};
+use anyhow::Context;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use duskhope_protocol::{
-    decode_body, encode_frame, encode_login,
-    voice::{VoiceCipher, MAX_PACKET},
-    ClientMsg, FileReq, FileResp, Hello, ServerMsg, DEFAULT_PORT, FRAME_SAMPLES, MAX_FRAME,
+    decode_body, ClientMsg, DEFAULT_PORT, FRAME_SAMPLES, MAX_FRAME,
 };
 use parking_lot::Mutex;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    io::AsyncReadExt,
     sync::mpsc::{unbounded_channel, UnboundedSender},
 };
 
-pub use duskhope_protocol::{ChannelId, ChannelInfo, FileId, FileInfo, OldLine, UserId, MAX_AWAY_LEN};
+pub use duskhope_protocol::{
+    Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_NAME_LEN,
+    MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN,
+};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserInfo {
@@ -54,24 +78,112 @@ pub struct UserInfo {
     pub channel: ChannelId,
     /// Not at the computer; the text may be empty.
     pub away: Option<String>,
+    pub muted: Muted,
+    /// On DuskHope servers.
+    pub role: Role,
+    /// Ids of their server groups on TeamSpeak.
+    pub groups: Vec<u64>,
+    /// Their TeamSpeak identity: the same whenever they come, whatever their name.
+    pub uid: Option<String>,
+    /// The other signs of TeamSpeak.
+    pub status: Status,
+    /// On TeamSpeak: changes with their picture, and is empty if they have none.
+    pub avatar: String,
+    pub channel_group: u64,
+    /// The number of an icon of their own, or 0.
+    pub icon: u32,
 }
 
 impl From<duskhope_protocol::UserInfo> for UserInfo {
     fn from(u: duskhope_protocol::UserInfo) -> Self {
-        Self { id: u.id, name: u.name, channel: u.channel, away: None }
+        Self { id: u.id, name: u.name, channel: u.channel, ..Default::default() }
     }
 }
 
 use mixer::Mixer;
+pub use status::Status;
+use transfer::Report;
 
 /// A channel in display order; `depth` is its nesting level (TeamSpeak has sub-channels).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChannelNode {
     pub id: ChannelId,
     pub name: String,
     pub depth: u8,
-    /// It has a password.
+    /// Not everyone gets in: on TeamSpeak it has a password.
     pub locked: bool,
+    /// We may try to enter.
+    pub open: bool,
+    /// Who may enter, if we are an admin on a DuskHope server.
+    pub access: Option<Access>,
+    /// The number of its icon on TeamSpeak, or 0.
+    pub icon: u32,
+}
+
+/// A server group on TeamSpeak.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub id: u64,
+    pub name: String,
+}
+
+/// What we may do on this server. On TeamSpeak it does not tell everything, so the server may still refuse.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Rights {
+    pub add_channels: bool,
+    pub edit_channels: bool,
+    pub drop_channels: bool,
+    /// Move and kick people.
+    pub people: bool,
+    pub ban: bool,
+    /// See the bans and lift them.
+    pub bans: bool,
+    /// Ask to speak where not everyone may (TeamSpeak).
+    pub ask_to_speak: bool,
+    /// Let others speak there (TeamSpeak).
+    pub let_speak: bool,
+    /// Change who has which role, and who may enter which channel (DuskHope).
+    pub roles: bool,
+    /// Those that we may give and take (TeamSpeak).
+    pub groups: Vec<Group>,
+}
+
+/// How a channel is to be.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChannelWish {
+    pub name: String,
+    /// DuskHope.
+    pub access: Access,
+    /// TeamSpeak: `None` leaves it as it is, an empty one takes it away.
+    pub password: Option<String>,
+    /// TeamSpeak: a new channel goes into this one.
+    pub parent: Option<ChannelId>,
+}
+
+/// Something only some people may do. If the server refuses, an [`Event::ServerError`] says so.
+#[derive(Debug, Clone)]
+pub enum Manage {
+    AddChannel(ChannelWish),
+    EditChannel(ChannelId, ChannelWish),
+    DropChannel(ChannelId),
+    Move { user: UserId, channel: ChannelId },
+    Kick { user: UserId, reason: String },
+    /// For so many minutes, or for good.
+    Ban { user: UserId, reason: String, minutes: Option<u32> },
+    /// Put into a server group, or take out (TeamSpeak).
+    Group { user: UserId, group: u64, member: bool },
+    /// Ask to speak in our channel, or take that back (TeamSpeak).
+    AskToSpeak(bool),
+    /// Let somebody speak in their channel, or no longer (TeamSpeak).
+    LetSpeak { user: UserId, speak: bool },
+    /// Lift a ban with all its entries, which [`Event::BanLifted`] answers (TeamSpeak).
+    LiftBan(Vec<u32>),
+    /// Ask for [`Event::People`], or on TeamSpeak for [`Event::Bans`].
+    People,
+    // The rest is for DuskHope.
+    Unban(u32),
+    SetRole { account: String, role: Role },
+    DropAccount(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +198,8 @@ pub struct Welcome {
     pub channels: Vec<ChannelNode>,
     pub users: Vec<UserInfo>,
     pub files: Vec<FileInfo>,
+    /// The TeamSpeak server's identity, whatever its address.
+    pub server_uid: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,9 +231,27 @@ pub enum Event {
     PasswordNeeded { channel: ChannelId, wrong: bool },
     /// On TeamSpeak it is part of the [`Event::Snapshot`].
     UserAway { user: UserId, away: Option<String> },
+    UserMuted { user: UserId, muted: Muted },
     /// What was said in a channel we are about to be in, oldest first. Some of it we may know already.
     History { channel: ChannelId, lines: Vec<OldLine> },
     FileShared(FileInfo),
+    /// All that are shared: after a reconnect, and on TeamSpeak those of our channel whenever we look.
+    Files(Vec<FileInfo>),
+    /// We don't get to know which there are (TeamSpeak).
+    NoFiles(String),
+    /// The channels as they are now (DuskHope; on TeamSpeak it is part of the [`Event::Snapshot`]).
+    Channels(Vec<ChannelNode>),
+    UserRole { user: UserId, role: Role },
+    /// The answer to [`Client::set_secret`].
+    SecretSet(Result<(), String>),
+    /// The answer to [`Manage::People`].
+    People { accounts: Vec<AccountInfo>, bans: Vec<BanInfo> },
+    /// The answer to [`Manage::People`] on TeamSpeak. It also comes after a ban was lifted.
+    Bans(Result<Vec<ServerBan>, String>),
+    /// The answer to [`Manage::LiftBan`].
+    BanLifted(Result<(), String>),
+    /// We were kicked or banned, which ends the connection.
+    Removed { by: String, reason: String, banned: bool },
     Transfer(Transfer),
     /// Control-channel round trip time.
     Rtt(Duration),
@@ -148,7 +280,7 @@ impl Default for AudioSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum MicMode {
     /// Always transmit.
@@ -164,6 +296,8 @@ struct Shared {
     ptt: AtomicBool,
     muted: AtomicBool,
     deafened: Arc<AtomicBool>,
+    /// The server has to hear about the two above.
+    tell_muted: tokio::sync::Notify,
     /// f32 bits: linear RMS of the last captured frame.
     level: AtomicU32,
     /// f32 bits: VAD threshold (linear RMS).
@@ -174,6 +308,11 @@ struct Shared {
     dj: AtomicBool,
     /// Names of the TeamSpeak server groups we hold.
     groups: Mutex<Vec<String>>,
+    /// Ours on a DuskHope server.
+    role: Mutex<Role>,
+    /// On TeamSpeak.
+    rights: Mutex<Rights>,
+    looks: Mutex<Arc<Looks>>,
     stop: AtomicBool,
     /// Soundboard clips going out with our voice.
     sounds: Mutex<sound::Player>,
@@ -185,10 +324,8 @@ struct Shared {
 struct DuskNet {
     rt: tokio::runtime::Runtime,
     ctrl: UnboundedSender<ClientMsg>,
-    server: SocketAddr,
-    connector: tokio_rustls::TlsConnector,
-    server_name: rustls::pki_types::ServerName<'static>,
-    file_token: [u8; 16],
+    door: Arc<dusk::Door>,
+    place: Arc<Mutex<dusk::Place>>,
     /// What the server understands, see [`duskhope_protocol::LEVEL`].
     level: Arc<AtomicU8>,
 }
@@ -209,35 +346,33 @@ pub struct Client {
     audio_errors: Arc<Mutex<Vec<String>>>,
 }
 
-fn unsupported_transfer(tx: Sender<Transfer>, rx: Receiver<Transfer>, upload: bool) -> Receiver<Transfer> {
-    let _ = tx.send(Transfer {
-        name: String::new(),
-        upload,
-        done: 0,
-        total: 0,
-        finished: true,
-        error: Some("file sharing is not supported on TeamSpeak servers yet".into()),
-    });
-    rx
-}
-
 fn new_shared() -> Arc<Shared> {
     Arc::new(Shared {
         mode: AtomicU8::new(MicMode::Vad as u8),
         ptt: AtomicBool::new(false),
         muted: AtomicBool::new(false),
         deafened: Arc::new(AtomicBool::new(false)),
+        tell_muted: tokio::sync::Notify::new(),
         level: AtomicU32::new(0),
         vad_threshold: AtomicU32::new(0.015f32.to_bits()),
         transmitting: AtomicBool::new(false),
         udp_ok: AtomicBool::new(false),
         dj: AtomicBool::new(false),
         groups: Mutex::default(),
+        role: Mutex::default(),
+        rights: Mutex::default(),
+        looks: Mutex::default(),
         stop: AtomicBool::new(false),
         sounds: Mutex::default(),
         audio: Mutex::default(),
         check_devices: AtomicBool::new(false),
     })
+}
+
+impl Shared {
+    fn muted_now(&self) -> Muted {
+        Muted { microphone: self.muted.load(Ordering::Relaxed), speakers: self.deafened.load(Ordering::Relaxed) }
+    }
 }
 
 type SendVoice = Box<dyn FnMut(u64, &[u8]) + Send>;
@@ -384,12 +519,13 @@ impl SoundPlayer {
 }
 
 impl Client {
-    /// Connect, log in and start audio. `wake` is invoked whenever an event is queued
+    /// Connect, log in and start audio. `secret` is the password of our account, if we have one. `wake` is invoked whenever an event is queued
     /// (use it to request a UI repaint).
     pub fn connect(
         addr: &str,
         name: &str,
         password: &str,
+        secret: Option<&str>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let (host, port) = split_address(addr, DEFAULT_PORT).context("bad server address")?;
@@ -401,148 +537,33 @@ impl Client {
 
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string()).context("bad host name")?;
         let (connector, trust) = tls::connector(&pin_name(host, port), &server.to_string(), tls::known_hosts_path())?;
+        let door = Arc::new(dusk::Door {
+            host: host.into(),
+            port,
+            connector,
+            server_name,
+            name: name.into(),
+            password: password.into(),
+            secret: Mutex::new(secret.filter(|s| !s.is_empty()).map(Into::into)),
+        });
 
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let entered = rt.block_on(door.enter(None))?;
+        let (welcome, place) = (entered.welcome.clone(), Arc::new(Mutex::new(entered.place)));
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<Event>();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
-
-        let (ctrl_tx, mut ctrl_rx) = unbounded_channel::<ClientMsg>();
-        let (welcome, voice_key, file_token, mut rd, mut wr) = rt.block_on(async {
-            let sock = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(server))
-                .await
-                .context("connect timed out")??;
-            sock.set_nodelay(true)?;
-            let sock = tokio::time::timeout(Duration::from_secs(10), connector.connect(server_name.clone(), sock))
-                .await
-                .context("TLS handshake timed out")?
-                .map_err(|e| anyhow::anyhow!("TLS: {e}"))?;
-            let (mut rd, mut wr) = tokio::io::split(sock);
-            wr.write_all(&encode_login(name, password)?).await?;
-            let msg = tokio::time::timeout(Duration::from_secs(5), read_msg::<ServerMsg>(&mut rd))
-                .await
-                .context("login timed out")??;
-            match msg {
-                ServerMsg::Welcome { user, voice_key, file_token, channels, users, files } => Ok((
-                    Welcome {
-                        user,
-                        channels: channels.into_iter().map(|c| ChannelNode { id: c.id, name: c.name, depth: 0, locked: false }).collect(),
-                        users: users.into_iter().map(Into::into).collect(),
-                        files,
-                    },
-                    voice_key,
-                    file_token,
-                    rd,
-                    wr,
-                )),
-                ServerMsg::Error(e) => bail!("server refused login: {e}"),
-                _ => bail!("unexpected reply to login"),
-            }
-        })?;
-
-        // Control plane tasks.
+        let (ctrl, ctrl_rx) = unbounded_channel::<ClientMsg>();
         let level = Arc::new(AtomicU8::new(0));
-        {
-            let level = level.clone();
-            let ev = ev_tx.clone();
-            let wake2 = wake.clone();
-            rt.spawn(async move {
-                let reason = loop {
-                    match read_msg::<ServerMsg>(&mut rd).await {
-                        Ok(m) => {
-                            let e = match m {
-                                ServerMsg::UserJoined(u) => Event::UserJoined(u.into()),
-                                ServerMsg::UserLeft(u) => Event::UserLeft(u),
-                                ServerMsg::UserMoved { user, channel } => Event::UserMoved { user, channel },
-                                ServerMsg::Chat { from, channel, text, ts_ms } => {
-                                    Event::Chat { from, channel, text, ts_ms }
-                                }
-                                ServerMsg::FileShared(f) => Event::FileShared(f),
-                                ServerMsg::Pong(sent) => {
-                                    Event::Rtt(Duration::from_micros(now_us().saturating_sub(sent)))
-                                }
-                                ServerMsg::Error(e) => Event::ServerError(e),
-                                ServerMsg::UserAway { user, away } => Event::UserAway { user, away },
-                                ServerMsg::History { channel, lines } => Event::History { channel, lines },
-                                ServerMsg::Level(l) => {
-                                    level.store(l, Ordering::Relaxed);
-                                    continue;
-                                }
-                                ServerMsg::Welcome { .. } => continue,
-                            };
-                            let _ = ev.send(e);
-                            wake2();
-                        }
-                        Err(e) => break e.to_string(),
-                    }
-                };
-                let _ = ev.send(Event::Disconnected(reason));
-                wake2();
-            });
-            let ctrl_tx2 = ctrl_tx.clone();
-            rt.spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_secs(3));
-                loop {
-                    tokio::select! {
-                        Some(m) = ctrl_rx.recv() => {
-                            let Ok(f) = encode_frame(&m) else { continue };
-                            if wr.write_all(&f).await.is_err() { break; }
-                        }
-                        _ = tick.tick() => { let _ = ctrl_tx2.send(ClientMsg::Ping(now_us())); }
-                        else => break,
-                    }
-                }
-            });
-        }
-
-        // Voice plane.
         let shared = new_shared();
         let mixer = Arc::new(Mutex::new(Mixer::default()));
-        let cipher = VoiceCipher::new(&voice_key);
-
-        let udp = UdpSocket::bind(if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
-        udp.connect(server)?;
-        udp.set_read_timeout(Some(Duration::from_millis(250)))?;
-
-        // Receive thread: decrypt and hand to the jitter buffers.
-        {
-            let udp = udp.try_clone()?;
-            let (shared, mixer, cipher) = (shared.clone(), mixer.clone(), cipher.clone());
-            thread::Builder::new().name("voice-rx".into()).spawn(move || {
-                let mut buf = [0u8; MAX_PACKET];
-                while !shared.stop.load(Ordering::Relaxed) {
-                    let Ok(n) = udp.recv(&mut buf) else { continue };
-                    let Some((sender, seq, opus)) = cipher.open_s2c(&mut buf[..n]) else { continue };
-                    if opus.is_empty() {
-                        shared.udp_ok.store(true, Ordering::Relaxed);
-                    } else if !shared.deafened.load(Ordering::Relaxed) {
-                        mixer.lock().push(sender, seq, opus);
-                    }
-                }
-            })?;
-        }
-
-        // Encode/send thread: seal each Opus frame and fire it over UDP.
-        let user = welcome.user;
-        let (c1, u1) = (cipher.clone(), udp.try_clone()?);
-        let mut pkt = Vec::with_capacity(MAX_PACKET);
-        let mut pkt2 = Vec::with_capacity(MAX_PACKET);
-        let sink = VoiceSink {
-            send: Box::new(move |seq, opus| {
-                c1.seal_c2s(user, seq, opus, &mut pkt);
-                let _ = u1.send(&pkt);
-            }),
-            // Keep-alive / UDP hole punching, also the initial hello.
-            keepalive: Some(Box::new(move |seq| {
-                cipher.seal_c2s(user, seq, &[], &mut pkt2);
-                let _ = udp.send(&pkt2);
-            })),
-            end_talk: Box::new(|| {}),
-        };
+        let line = dusk::Line { door: door.clone(), place: place.clone(), level: level.clone(), shared: shared.clone(), events: ev_tx, wake: wake.clone() };
+        let (sink, voice) = line.voice(&entered, mixer.clone())?;
+        rt.spawn(line.run(entered, voice, ctrl_rx));
         let audio_errors = start_voice(&shared, &mixer, sink, wake)?;
 
         let tls_trust = trust.lock().clone();
         Ok(Self {
-            net: Net::Dusk(DuskNet { rt, ctrl: ctrl_tx, server, connector, server_name, file_token, level }),
+            net: Net::Dusk(DuskNet { rt, ctrl, door, place, level }),
             kind: ServerKind::Dusk,
             shared,
             mixer,
@@ -675,12 +696,64 @@ impl Client {
         }
     }
 
-    /// Redeem a TeamSpeak privilege key; the answer arrives as [`Event::PrivilegeKey`].
-    /// Does nothing on DuskHope servers.
+    /// Redeem a TeamSpeak privilege key or the admin key of a DuskHope server; the answer arrives
+    /// as [`Event::PrivilegeKey`].
     pub fn use_privilege_key(&self, key: String) {
-        if let Net::Ts(tx) = &self.net {
-            let _ = tx.send(ts::TsCmd::UseKey(key));
+        match &self.net {
+            Net::Dusk(n) => {
+                let _ = n.ctrl.send(ClientMsg::UseKey(key));
+            }
+            Net::Ts(tx) => {
+                let _ = tx.send(ts::TsCmd::UseKey(key));
+            }
         }
+    }
+
+    /// Whether this server has accounts: a name that nobody else can use, with a password.
+    pub fn supports_accounts(&self) -> bool {
+        matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 2)
+    }
+
+    /// Make an account out of our name, or give the one we have another password. The answer
+    /// arrives as [`Event::SecretSet`].
+    pub fn set_secret(&self, secret: String) {
+        if let Net::Dusk(n) = &self.net {
+            let _ = n.ctrl.send(ClientMsg::SetSecret(secret));
+        }
+    }
+
+    pub fn rights(&self) -> Rights {
+        match &self.net {
+            Net::Dusk(_) => {
+                let role = *self.shared.role.lock();
+                let (admin, staff) = (role == Role::Admin, role >= Role::Moderator);
+                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, ..Default::default() }
+            }
+            Net::Ts(_) => self.shared.rights.lock().clone(),
+        }
+    }
+
+    pub fn manage(&self, what: Manage) {
+        let n = match &self.net {
+            Net::Dusk(n) => n,
+            Net::Ts(tx) => {
+                let _ = tx.send(ts::TsCmd::Manage(what));
+                return;
+            }
+        };
+        let _ = n.ctrl.send(match what {
+            Manage::AddChannel(w) => ClientMsg::AddChannel { name: w.name, access: w.access },
+            Manage::EditChannel(id, w) => ClientMsg::EditChannel { id, name: w.name, access: w.access },
+            Manage::DropChannel(id) => ClientMsg::DropChannel(id),
+            Manage::Move { user, channel } => ClientMsg::Move { user, channel },
+            Manage::Kick { user, reason } => ClientMsg::Kick { user, reason },
+            Manage::Ban { user, reason, minutes } => ClientMsg::Ban { user, reason, minutes },
+            Manage::Unban(id) => ClientMsg::Unban(id),
+            Manage::SetRole { account, role } => ClientMsg::SetRole { account, role },
+            Manage::DropAccount(account) => ClientMsg::DropAccount(account),
+            Manage::People => ClientMsg::People,
+            Manage::Group { .. } | Manage::LiftBan(_) | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
+        });
     }
 
     /// The TeamSpeak server groups we are in.
@@ -688,9 +761,19 @@ impl Client {
         self.shared.groups.lock().clone()
     }
 
-    /// Whether this server supports file sharing (DuskHope does, TeamSpeak is not wired up yet).
-    pub fn supports_files(&self) -> bool {
-        self.kind == ServerKind::Dusk
+    /// Look again which files there are. A TeamSpeak server does not tell when others change them.
+    pub fn look_for_files(&self) {
+        if let Net::Ts(tx) = &self.net {
+            let _ = tx.send(ts::TsCmd::Files(ts_files::Ask::List));
+        }
+    }
+
+    /// Whether a file is on this server. A link in a chat can lead to any.
+    pub fn has_file(&self, file: &FileInfo) -> bool {
+        match (ts_link::Spot::of(file.id), &self.welcome.server_uid) {
+            (Some(spot), Some(server)) => spot.server.is_none_or(|s| ts_link::uid_hex(&s) == *server),
+            (spot, _) => spot.is_none() && self.kind == ServerKind::Dusk,
+        }
     }
 
     pub fn set_mode(&self, m: MicMode) {
@@ -708,12 +791,14 @@ impl Client {
     }
     pub fn set_muted(&self, v: bool) {
         self.shared.muted.store(v, Ordering::Relaxed);
+        self.shared.tell_muted.notify_one();
     }
     pub fn muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
     }
     pub fn set_deafened(&self, v: bool) {
         self.shared.deafened.store(v, Ordering::Relaxed);
+        self.shared.tell_muted.notify_one();
     }
     pub fn deafened(&self) -> bool {
         self.shared.deafened.load(Ordering::Relaxed)
@@ -746,9 +831,9 @@ impl Client {
         *self.shared.audio.lock() = settings;
         self.shared.check_devices.store(true, Ordering::Relaxed);
     }
-    /// Position a remote speaker: `pan` in -1..1, `gain` 0..4 (3D-audio hook).
-    pub fn set_spatial(&self, user: UserId, pan: f32, gain: f32) {
-        self.mixer.lock().set_spatial(user, pan, gain);
+    /// From which side we hear people: -1 is left, 1 is right. Those who are not in it are in the middle.
+    pub fn set_places(&self, places: std::collections::HashMap<UserId, f32>) {
+        self.mixer.lock().places = places;
     }
 
     /// Whether we have the DJ role on this TeamSpeak server.
@@ -766,44 +851,37 @@ impl Client {
         SoundPlayer { shared: self.shared.clone(), mixer: self.mixer.clone() }
     }
 
+    /// Share a file in our channel. The receiver hears how it is going until it is finished.
     pub fn upload_file(&self, path: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let Net::Dusk(n) = &self.net else { return unsupported_transfer(tx, rx, true) };
-        let (server, token) = (n.server, n.file_token);
-        let (conn, sn) = (n.connector.clone(), n.server_name.clone());
-        n.rt.spawn(async move {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let res = upload(server, (&conn, sn), token, &path, &name, &tx, &wake).await;
-            let _ = tx.send(Transfer {
-                name,
-                upload: true,
-                done: 0,
-                total: 0,
-                finished: true,
-                error: res.err().map(|e| e.to_string()),
-            });
-            wake();
-        });
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (mut report, rx) = Report::new(name, true, 0, Arc::new(wake));
+        match &self.net {
+            Net::Dusk(n) => {
+                let (door, place) = (n.door.clone(), *n.place.lock());
+                n.rt.spawn(async move {
+                    let result = door.upload(place, &path, &mut report).await;
+                    report.end(result);
+                });
+            }
+            Net::Ts(tx) => drop(tx.send(ts::TsCmd::Files(ts_files::Ask::Upload { path, report }))),
+        }
         rx
     }
 
-    pub fn download_file(&self, file: FileInfo, dest: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let Net::Dusk(n) = &self.net else { return unsupported_transfer(tx, rx, false) };
-        let (server, token) = (n.server, n.file_token);
-        let (conn, sn) = (n.connector.clone(), n.server_name.clone());
-        n.rt.spawn(async move {
-            let res = download(server, (&conn, sn), token, &file, &dest, &tx, &wake).await;
-            let _ = tx.send(Transfer {
-                name: file.name,
-                upload: false,
-                done: file.size,
-                total: file.size,
-                finished: true,
-                error: res.err().map(|e| e.to_string()),
-            });
-            wake();
-        });
+    /// Get a shared file, if it is not larger than `limit`.
+    pub fn download_file(&self, file: FileInfo, dest: PathBuf, limit: u64, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
+        let (mut report, rx) = Report::new(file.name, false, file.size, Arc::new(wake));
+        match (&self.net, ts_link::Spot::of(file.id)) {
+            (Net::Dusk(n), None) => {
+                let (door, place) = (n.door.clone(), *n.place.lock());
+                n.rt.spawn(async move {
+                    let result = door.download(place, file.id, &dest, limit, &mut report).await;
+                    report.end(result);
+                });
+            }
+            (Net::Ts(tx), Some(spot)) => drop(tx.send(ts::TsCmd::Files(ts_files::Ask::Download { spot, dest, limit, report }))),
+            _ => report.end(Err("no such file".into())),
+        }
         rx
     }
 }
@@ -1039,73 +1117,6 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
     }
 }
 
-async fn upload(
-    server: SocketAddr,
-    tls: (&tokio_rustls::TlsConnector, rustls::pki_types::ServerName<'static>),
-    token: [u8; 16],
-    path: &Path,
-    name: &str,
-    tx: &Sender<Transfer>,
-    wake: &(impl Fn() + Send + Sync),
-) -> anyhow::Result<()> {
-    let mut f = tokio::fs::File::open(path).await?;
-    let size = f.metadata().await?.len();
-    let mut s = tls.0.connect(tls.1, TcpStream::connect(server).await?).await?;
-    s.write_all(&encode_frame(&Hello::File(FileReq::Upload { token, name: name.into(), size }))?).await?;
-    match read_msg::<FileResp>(&mut s).await? {
-        FileResp::Ok { .. } => {}
-        FileResp::Err(e) => bail!(e),
-    }
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done = 0u64;
-    loop {
-        let n = f.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        s.write_all(&buf[..n]).await?;
-        done += n as u64;
-        let _ = tx.send(Transfer { name: name.into(), upload: true, done, total: size, finished: false, error: None });
-        wake();
-    }
-    s.flush().await?;
-    match read_msg::<FileResp>(&mut s).await? {
-        FileResp::Ok { .. } => Ok(()),
-        FileResp::Err(e) => bail!(e),
-    }
-}
-
-async fn download(
-    server: SocketAddr,
-    tls: (&tokio_rustls::TlsConnector, rustls::pki_types::ServerName<'static>),
-    token: [u8; 16],
-    file: &FileInfo,
-    dest: &Path,
-    tx: &Sender<Transfer>,
-    wake: &(impl Fn() + Send + Sync),
-) -> anyhow::Result<()> {
-    let mut s = tls.0.connect(tls.1, TcpStream::connect(server).await?).await?;
-    s.write_all(&encode_frame(&Hello::File(FileReq::Download { token, id: file.id }))?).await?;
-    let size = match read_msg::<FileResp>(&mut s).await? {
-        FileResp::Ok { size } => size,
-        FileResp::Err(e) => bail!(e),
-    };
-    let mut out = tokio::fs::File::create(dest).await?;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done = 0u64;
-    while done < size {
-        let want = buf.len().min((size - done) as usize);
-        let n = s.read(&mut buf[..want]).await?;
-        anyhow::ensure!(n > 0, "connection closed early");
-        out.write_all(&buf[..n]).await?;
-        done += n as u64;
-        let _ = tx.send(Transfer { name: file.name.clone(), upload: false, done, total: size, finished: false, error: None });
-        wake();
-    }
-    out.flush().await?;
-    Ok(())
-}
-
 /// Per-user config directory. `DUSKHOPE_CONFIG_DIR` overrides it (set on Android, where `dirs` has none).
 pub fn config_dir() -> std::path::PathBuf {
     std::env::var_os("DUSKHOPE_CONFIG_DIR")
@@ -1113,6 +1124,19 @@ pub fn config_dir() -> std::path::PathBuf {
         .or_else(dirs::config_dir)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("DuskHope")
+}
+
+/// For what can be downloaded again.
+pub fn cache_dir() -> std::path::PathBuf {
+    let config = config_dir();
+    if cfg!(target_os = "android") {
+        // The app's own folder for this, next to the one with its files.
+        if let Some(app) = config.ancestors().find(|p| p.ends_with("files")).and_then(|p| p.parent()) {
+            return app.join("cache").join("DuskHope");
+        }
+    }
+    let system = dirs::cache_dir().filter(|_| std::env::var_os("DUSKHOPE_CONFIG_DIR").is_none());
+    system.map_or(config.join("cache"), |d| d.join("DuskHope"))
 }
 
 #[cfg(test)]
@@ -1162,7 +1186,7 @@ mod tests {
         let server = |ts: bool, dusk: bool| {
             let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let at = tcp.local_addr().unwrap();
-            let udp = UdpSocket::bind(at).unwrap();
+            let udp = std::net::UdpSocket::bind(at).unwrap();
             thread::spawn(move || {
                 let mut buf = [0; 64];
                 while let Ok((n, from)) = udp.recv_from(&mut buf) {

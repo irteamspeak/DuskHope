@@ -27,6 +27,8 @@ const MAX_KEPT: usize = 20;
 pub enum Source {
     File(FileId),
     Link(String),
+    /// Somebody's own, which is on this device.
+    Kept(PathBuf),
 }
 
 enum State {
@@ -55,6 +57,11 @@ impl Default for Pictures {
     fn default() -> Self {
         Self { all: HashMap::new(), asked: HashSet::new(), done: channel() }
     }
+}
+
+/// Whether a shared file can be shown.
+pub fn shown(file: &FileInfo) -> bool {
+    is_picture(&file.name) && file.size <= MAX_BYTES
 }
 
 /// Whether we can show a file or link, by its ending.
@@ -103,9 +110,6 @@ impl Pictures {
     pub fn look(&mut self, ctx: &egui::Context, client: &Client, source: &Source, file: Option<&FileInfo>) -> Look<'_> {
         if !self.all.contains_key(source) {
             let size = file.map_or(0, |f| f.size);
-            if size > MAX_BYTES {
-                return Look::Failed;
-            }
             if !self.asked.contains(source) && (file.is_none() || size > MAX_AUTO) {
                 return Look::Offer;
             }
@@ -130,7 +134,9 @@ impl Pictures {
             (Source::File(id), Some(file)) => {
                 let path = folder().join(format!("{}-{id}", std::process::id()));
                 let _ = std::fs::create_dir_all(folder());
-                let progress = client.download_file(file.clone(), path.clone(), || {});
+                // What a message says about the size may be wrong.
+                let limit = if self.asked.contains(&source) { MAX_BYTES } else { MAX_AUTO };
+                let progress = client.download_file(file.clone(), path.clone(), limit, || {});
                 Box::new(move || {
                     let end = progress.iter().find(|t| t.finished);
                     let bytes = std::fs::read(&path);
@@ -138,6 +144,10 @@ impl Pictures {
                     anyhow::ensure!(end.is_some_and(|t| t.error.is_none()), "download failed");
                     Ok(bytes?)
                 })
+            }
+            (Source::Kept(path), _) => {
+                let path = path.clone();
+                Box::new(move || Ok(std::fs::read(&path)?))
             }
             (Source::File(_), None) => return,
         };
@@ -163,12 +173,17 @@ fn fetch(link: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 fn decode(bytes: &[u8]) -> anyhow::Result<ColorImage> {
+    decode_within(bytes, 12_000)
+}
+
+/// Nothing with a longer side than that.
+pub fn decode_within(bytes: &[u8], side: u32) -> anyhow::Result<ColorImage> {
     use image::ImageDecoder;
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     // A small file can claim to be a huge picture.
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(12_000);
-    limits.max_image_height = Some(12_000);
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
     limits.max_alloc = Some(400 << 20);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;

@@ -9,7 +9,8 @@ use std::{
 };
 
 use duskhope_protocol::{
-    decode_body, encode_frame, voice::VoiceCipher, ClientMsg, FileReq, FileResp, Hello, ServerMsg,
+    decode_body, encode_frame, voice::VoiceCipher, Access, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Role, ServerMsg,
+    UserInfo,
 };
 
 struct Guard(Child);
@@ -387,9 +388,9 @@ fn newer_clients_get_history_and_see_who_is_away() {
     };
     let new_login = |name: &str| {
         let mut tcp = tls_connect(port);
-        tcp.write_all(&duskhope_protocol::encode_login(name, "").unwrap()).unwrap();
+        tcp.write_all(&duskhope_protocol::encode_login(name, "", &Default::default()).unwrap()).unwrap();
         let ServerMsg::Welcome { user, .. } = read_msg(&mut tcp) else { panic!("no welcome") };
-        assert!(matches!(read_msg(&mut tcp), ServerMsg::Level(1)));
+        assert!(matches!(read_msg(&mut tcp), ServerMsg::Level(duskhope_protocol::LEVEL)));
         (tcp, user)
     };
     let send = |s: &mut Tls, m: ClientMsg| s.write_all(&encode_frame(&m).unwrap()).unwrap();
@@ -404,6 +405,9 @@ fn newer_clients_get_history_and_see_who_is_away() {
     let (mut ali, ali_id) = new_login("ali");
     send(&mut ali, ClientMsg::Away(Some(format!("  {}", "ن".repeat(100)))));
     next(&mut ali, |m| matches!(m, ServerMsg::UserAway { .. }).then_some(()));
+    let muted = Muted { microphone: true, speakers: false };
+    send(&mut ali, ClientMsg::Muted(muted));
+    next(&mut ali, |m| matches!(m, ServerMsg::UserMuted { .. }).then_some(()));
     send(&mut ali, ClientMsg::Chat { text: "in the lobby".into() });
     // A client of version 0.1.0 would end the connection at anything it does not know.
     loop {
@@ -431,4 +435,244 @@ fn newer_clients_get_history_and_see_who_is_away() {
     let _server = start();
     let (mut later, _) = new_login("later");
     assert_eq!(history(&mut later), (0, vec![said("ali", "in the lobby")]));
+}
+
+/// Logs in like the current app; the error if the server refuses.
+fn enter(port: u16, name: &str, login: &Login) -> Result<(Tls, u32, [u8; 16]), String> {
+    let mut tcp = tls_connect(port);
+    tcp.write_all(&duskhope_protocol::encode_login(name, "", login).unwrap()).unwrap();
+    let first = match read_msg(&mut tcp) {
+        ServerMsg::Resumed => {
+            assert!(login.resume.is_some());
+            read_msg(&mut tcp)
+        }
+        m => m,
+    };
+    match first {
+        ServerMsg::Welcome { user, file_token, .. } => Ok((tcp, user, file_token)),
+        ServerMsg::Error(e) => Err(e),
+        m => panic!("{m:?}"),
+    }
+}
+
+fn say(s: &mut Tls, m: ClientMsg) {
+    s.write_all(&encode_frame(&m).unwrap()).unwrap();
+}
+
+fn error(s: &mut Tls) -> String {
+    next(s, |m| if let ServerMsg::Error(e) = m { Some(e) } else { None })
+}
+
+fn with_secret(secret: &str) -> Login {
+    Login { account: Some(secret.into()), resume: None }
+}
+
+/// Makes an account for somebody who is logged in.
+fn register(s: &mut Tls, secret: &str) {
+    say(s, ClientMsg::SetSecret(secret.into()));
+    next(s, |m| if let ServerMsg::SecretSet(r) = m { Some(r) } else { None }).unwrap();
+}
+
+fn use_key(s: &mut Tls, key: &str) -> Result<(), String> {
+    say(s, ClientMsg::UseKey(key.into()));
+    next(s, |m| if let ServerMsg::KeyUsed(r) = m { Some(r) } else { None })
+}
+
+#[test]
+fn accounts_keep_their_name_and_the_admin_key_works_once() {
+    let (port, dir) = (47_890, temp("accounts"));
+    let server = serve(port, &dir, &["--open"]);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut ali, ali_id, _) = enter(port, "Ali", &Login::default()).unwrap();
+    let (mut sara, _, _) = enter(port, "sara", &Login::default()).unwrap();
+    assert!(use_key(&mut ali, &key).is_err(), "a guest has nothing to give the role to");
+    say(&mut ali, ClientMsg::SetSecret("short".into()));
+    assert!(next(&mut ali, |m| if let ServerMsg::SecretSet(r) = m { Some(r) } else { None }).is_err());
+    register(&mut ali, "correct horse");
+    assert!(use_key(&mut ali, "wrong").is_err());
+    use_key(&mut ali, &key).unwrap();
+    let role = |want| move |m| matches!(m, ServerMsg::UserRole { user, role } if user == ali_id && role == want).then_some(());
+    next(&mut sara, role(Role::Member));
+    next(&mut sara, role(Role::Admin));
+    register(&mut sara, "battery staple");
+    assert!(use_key(&mut sara, &key).is_err(), "every key works once");
+
+    let refused = |name: &str, login: &Login| enter(port, name, login).map(|_| ()).expect_err("let in");
+    assert_eq!(refused("ali", &Login::default()), "this name belongs to an account");
+    assert_eq!(refused(" ALI ", &with_secret("battery staple")), "wrong account password");
+    let ServerMsg::Error(_) = ({
+        let mut old = tls_connect(port);
+        old.write_all(&encode_frame(&Hello::Control { name: "ali".into(), password: String::new() }).unwrap()).unwrap();
+        read_msg(&mut old)
+    }) else {
+        panic!("an old client took the name of an account")
+    };
+
+    // Everything is still there after a restart.
+    drop(server);
+    let _server = serve(port, &dir, &["--open"]);
+    let (mut ali, ali_id, _) = enter(port, "Ali", &with_secret("correct horse")).unwrap();
+    next(&mut ali, move |m| matches!(m, ServerMsg::UserRole { user, role: Role::Admin } if user == ali_id).then_some(()));
+    say(&mut ali, ClientMsg::SetRole { account: "sara".into(), role: Role::Moderator });
+    let people = next(&mut ali, |m| if let ServerMsg::People { accounts, .. } = m { Some(accounts) } else { None });
+    assert_eq!(people.iter().map(|a| (a.name.as_str(), a.role)).collect::<Vec<_>>(), [("Ali", Role::Admin), ("sara", Role::Moderator)]);
+    say(&mut ali, ClientMsg::SetRole { account: "Ali".into(), role: Role::Member });
+    assert!(error(&mut ali).contains("not allowed"), "an admin can't step down");
+    say(&mut ali, ClientMsg::DropAccount("sara".into()));
+    next(&mut ali, |m| matches!(m, ServerMsg::People { accounts, .. } if accounts.len() == 1).then_some(()));
+    enter(port, "sara", &Login::default()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closed_channels_stay_closed() {
+    let (port, dir) = (47_891, temp("closed"));
+    let _server = serve(port, &dir, &["--open", "--channels", "Lobby,Games"]);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut ali, _, ali_token) = enter(port, "ali", &Login::default()).unwrap();
+    register(&mut ali, "correct horse");
+    use_key(&mut ali, &key).unwrap();
+    let (mut old, _) = login_as(port, "");
+    let (mut eve, eve_id, eve_token) = enter(port, "eve", &Login::default()).unwrap();
+    let channels = |s: &mut Tls, n: usize| next(s, |m| if let ServerMsg::Channels(c) = m { (c.len() == n).then_some(c) } else { None });
+    channels(&mut eve, 2);
+
+    say(&mut eve, ClientMsg::AddChannel { name: "Mine".into(), access: Access::Everyone });
+    assert!(error(&mut eve).contains("not allowed"));
+    say(&mut ali, ClientMsg::EditChannel { id: 0, name: "Lobby".into(), access: Access::Members });
+    assert!(error(&mut ali).contains("has to stay open"));
+    say(&mut ali, ClientMsg::AddChannel { name: "games".into(), access: Access::Everyone });
+    assert!(error(&mut ali).contains("already a channel"));
+    let only = Access::Only(vec!["ali".into(), "nobody".into()]);
+    say(&mut ali, ClientMsg::AddChannel { name: "Staff".into(), access: only });
+    let staff = channels(&mut ali, 3).pop().unwrap();
+    assert_eq!((staff.closed, staff.open_to_us, staff.access), (true, true, Some(Access::Only(vec!["ali".into()]))));
+    let seen = channels(&mut eve, 3).pop().unwrap();
+    assert_eq!((seen.name.as_str(), seen.closed, seen.open_to_us, seen.access), ("Staff", true, false, None));
+
+    // Eve gets in neither herself nor on an old client, and learns nothing of what is in there.
+    say(&mut eve, ClientMsg::Join { channel: staff.id });
+    assert!(error(&mut eve).contains("not open to you"));
+    say(&mut old, ClientMsg::Join { channel: staff.id });
+    assert!(error(&mut old).contains("not open to you"));
+    say(&mut ali, ClientMsg::Join { channel: staff.id });
+    next(&mut ali, |m| matches!(m, ServerMsg::UserMoved { .. }).then_some(()));
+    say(&mut ali, ClientMsg::Chat { text: "secret".into() });
+    assert!(upload(port, ali_token, b"plan"));
+    let file = next(&mut ali, |m| if let ServerMsg::FileShared(f) = m { Some(f) } else { None });
+    let download = |token| {
+        let mut s = tls_connect(port);
+        s.write_all(&encode_frame(&Hello::File(FileReq::Download { token, id: file.id })).unwrap()).unwrap();
+        matches!(read_resp(&mut s), FileResp::Ok { .. })
+    };
+    assert!(download(ali_token) && !download(eve_token));
+    say(&mut eve, ClientMsg::Ping(1));
+    loop {
+        match read_msg(&mut eve) {
+            ServerMsg::Pong(_) => break,
+            ServerMsg::Chat { .. } | ServerMsg::FileShared(_) => panic!("eve was told"),
+            _ => {}
+        }
+    }
+    let mut late = tls_connect(port);
+    late.write_all(&encode_frame(&Hello::Control { name: "late".into(), password: String::new() }).unwrap()).unwrap();
+    assert!(matches!(read_msg(&mut late), ServerMsg::Welcome { files, .. } if files.is_empty()));
+
+    // Closing a channel puts out who may not be there; so does deleting it.
+    let moved_to = |s: &mut Tls, to: u32| next(s, |m| matches!(m, ServerMsg::UserMoved { user, channel } if user == eve_id && channel == to).then_some(()));
+    say(&mut eve, ClientMsg::Join { channel: 1 });
+    moved_to(&mut eve, 1);
+    say(&mut ali, ClientMsg::EditChannel { id: 1, name: "Play".into(), access: Access::Members });
+    moved_to(&mut eve, 0);
+    register(&mut eve, "battery staple");
+    say(&mut eve, ClientMsg::Join { channel: 1 });
+    moved_to(&mut eve, 1);
+    say(&mut ali, ClientMsg::DropChannel(1));
+    moved_to(&mut eve, 0);
+    say(&mut ali, ClientMsg::DropChannel(0));
+    assert!(error(&mut ali).contains("has to stay"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn moderators_move_kick_and_ban_those_below() {
+    let (port, dir) = (47_892, temp("moderate"));
+    let _server = serve(port, &dir, &["--open"]);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut ali, ali_id, _) = enter(port, "ali", &Login::default()).unwrap();
+    register(&mut ali, "correct horse");
+    use_key(&mut ali, &key).unwrap();
+    let (mut mod_, _, _) = enter(port, "mod", &Login::default()).unwrap();
+    let (mut eve, eve_id, _) = enter(port, "eve", &Login::default()).unwrap();
+    say(&mut mod_, ClientMsg::Kick { user: eve_id, reason: String::new() });
+    assert!(error(&mut mod_).contains("not allowed"));
+    register(&mut mod_, "battery staple");
+    say(&mut ali, ClientMsg::SetRole { account: "mod".into(), role: Role::Moderator });
+    next(&mut mod_, |m| matches!(m, ServerMsg::UserRole { role: Role::Moderator, .. }).then_some(()));
+
+    say(&mut mod_, ClientMsg::Kick { user: ali_id, reason: String::new() });
+    assert!(error(&mut mod_).contains("not allowed"), "not an admin");
+    say(&mut mod_, ClientMsg::Move { user: eve_id, channel: 1 });
+    next(&mut eve, |m| matches!(m, ServerMsg::UserMoved { user, channel: 1 } if user == eve_id).then_some(()));
+    say(&mut mod_, ClientMsg::Kick { user: eve_id, reason: "spam".into() });
+    let removed = next(&mut eve, |m| if let ServerMsg::Removed { by, reason, banned } = m { Some((by, reason, banned)) } else { None });
+    assert_eq!(removed, ("mod".into(), "spam".into(), false));
+    let mut end = [0u8; 1];
+    assert_eq!(eve.read(&mut end).unwrap_or(0), 0, "the connection ends");
+    next(&mut ali, |m| matches!(m, ServerMsg::UserLeft(id) if id == eve_id).then_some(()));
+
+    let (mut eve, eve_id, _) = enter(port, "eve", &Login::default()).expect("a kick is not a ban");
+    say(&mut mod_, ClientMsg::Ban { user: eve_id, reason: "again".into(), minutes: Some(60) });
+    next(&mut eve, |m| matches!(m, ServerMsg::Removed { banned: true, .. }).then_some(()));
+    assert!(enter(port, "other name", &Login::default()).err().unwrap().contains("banned"));
+    assert!(enter(port, "mod", &with_secret("battery staple")).is_ok(), "the staff shares the address");
+    say(&mut mod_, ClientMsg::People);
+    let (accounts, bans) = next(&mut mod_, |m| if let ServerMsg::People { accounts, bans } = m { Some((accounts, bans)) } else { None });
+    assert!(accounts.is_empty() && bans.len() == 1 && bans[0].name == "eve" && bans[0].by == "mod" && bans[0].until_ms.is_some());
+    say(&mut mod_, ClientMsg::Unban(bans[0].id));
+    next(&mut mod_, |m| matches!(m, ServerMsg::People { bans, .. } if bans.is_empty()).then_some(()));
+    assert!(enter(port, "eve", &Login::default()).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_connection_is_taken_up_again() {
+    let (port, dir) = (47_893, temp("resume"));
+    let _server = serve(port, &dir, &["--open"]);
+    let (mut sara, _, _) = enter(port, "sara", &Login::default()).unwrap();
+    let (mut ali, ali_id, token) = enter(port, "ali", &Login::default()).unwrap();
+    say(&mut ali, ClientMsg::Join { channel: 2 });
+    say(&mut ali, ClientMsg::Away(Some("lunch".into())));
+    next(&mut sara, |m| matches!(m, ServerMsg::UserAway { .. }).then_some(()));
+    let deaf = Muted { microphone: true, speakers: true };
+    say(&mut ali, ClientMsg::Muted(deaf));
+    next(&mut sara, |m| matches!(m, ServerMsg::UserMuted { user, muted } if user == ali_id && muted == deaf).then_some(()));
+    let (mut late, _, _) = enter(port, "late", &Login::default()).unwrap();
+    next(&mut late, |m| matches!(m, ServerMsg::UserMuted { user, muted } if user == ali_id && muted == deaf).then_some(()));
+    drop(late);
+
+    let resume = |token| Login { account: None, resume: Some(token) };
+    let (_, thief_id, _) = enter(port, "eve", &resume(token)).unwrap();
+    assert_ne!(thief_id, ali_id, "only under the same name");
+    let (mut again, id, new_token) = enter(port, "ali", &resume(token)).unwrap();
+    assert!(id == ali_id && new_token != token);
+    next(&mut again, |m| matches!(m, ServerMsg::UserMoved { user, channel: 2 } if user == ali_id).then_some(()));
+    next(&mut again, |m| matches!(m, ServerMsg::UserAway { user, away: Some(a) } if user == ali_id && a == "lunch").then_some(()));
+    next(&mut again, |m| matches!(m, ServerMsg::UserMuted { user, muted } if user == ali_id && muted == deaf).then_some(()));
+    let mut rest = Vec::new();
+    let _ = ali.read_to_end(&mut rest); // the old connection ends
+    std::thread::sleep(Duration::from_millis(300));
+
+    // Nobody else noticed, and the end of the old connection did not take the new one along.
+    say(&mut again, ClientMsg::Join { channel: 1 });
+    loop {
+        match read_msg(&mut sara) {
+            ServerMsg::UserMoved { user, channel: 1 } if user == ali_id => break,
+            ServerMsg::UserLeft(id) | ServerMsg::UserJoined(UserInfo { id, .. }) if id == ali_id => panic!("seen to come or go"),
+            _ => {}
+        }
+    }
+    let (_, other, _) = enter(port, "ali", &resume([9; 16])).unwrap();
+    assert_ne!(other, ali_id, "an unknown session is a new login");
+    let _ = std::fs::remove_dir_all(&dir);
 }

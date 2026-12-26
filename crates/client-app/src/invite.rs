@@ -1,12 +1,17 @@
 //! Links that lead into a server, and maybe to a channel there:
 //! `duskhope://join?address=example.com&channel=5&name=My%20server`. TeamSpeak's own
 //! `ts3server://example.com?port=9987&cid=5` are understood too.
+//!
+//! What we give out is a web address with the same in it, because most chat apps make only those
+//! clickable. That page opens the app, or offers it for download. The part after the `#` stays in the
+//! browser: the website never learns who was invited where.
 
 use std::sync::Mutex;
 
 use duskhope_client_core::ChannelId;
 
 pub const SCHEME: &str = "duskhope";
+const PAGE: &str = "voiceteam.ir/open";
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Invite {
@@ -59,10 +64,14 @@ impl Invite {
     pub fn parse(link: &str) -> Option<Self> {
         let (scheme, rest) = link.trim().split_once("://")?;
         let teamspeak = scheme.eq_ignore_ascii_case("ts3server");
-        if !teamspeak && !scheme.eq_ignore_ascii_case(SCHEME) {
+        let page = rest.strip_prefix("www.").unwrap_or(rest).strip_prefix(PAGE).filter(|_| scheme.eq_ignore_ascii_case("https"));
+        if !teamspeak && page.is_none() && !scheme.eq_ignore_ascii_case(SCHEME) {
             return None;
         }
-        let (host, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (host, query) = match page {
+            Some(rest) => ("", rest.trim_start_matches('/').strip_prefix('#')?),
+            None => rest.split_once('?').unwrap_or((rest, "")),
+        };
         let value = |key: &str| {
             let found = query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(key));
             found.map(|(_, v)| decode(v)).unwrap_or_default()
@@ -95,7 +104,7 @@ impl Invite {
     }
 
     pub fn link(&self) -> String {
-        let mut link = format!("{SCHEME}://join?address={}", encode(&self.address));
+        let mut link = format!("https://{PAGE}#address={}", encode(&self.address));
         if let Some(channel) = self.channel {
             link += &format!("&channel={channel}");
         }
@@ -118,6 +127,10 @@ mod tests {
             assert!(link.is_ascii() && !link.contains(' '), "{link}");
             assert_eq!(Invite::parse(&link), Some(invite), "{link}");
         }
+        let link = Invite { address: "example.com".into(), channel: Some(5), name: "My server".into(), ..Default::default() }.link();
+        assert_eq!(link, "https://voiceteam.ir/open#address=example.com&channel=5&name=My%20server");
+        assert_eq!(Invite::parse("https://www.voiceteam.ir/open/#address=a").unwrap().address, "a");
+        assert_eq!(Invite::parse("duskhope://join?address=a&channel=5").unwrap().channel, Some(5));
         let secret = Invite { address: "a".into(), password: "secret".into(), ..Default::default() };
         assert!(!secret.link().contains("secret"));
     }
@@ -138,7 +151,7 @@ mod tests {
 
     #[test]
     fn refuses_what_is_no_invite() {
-        for link in ["", "example.com", "https://example.com", "duskhope://join", "duskhope://join?address=", "duskhope://join?address=a%20b", "ts3server://"] {
+        for link in ["", "example.com", "https://example.com", "https://voiceteam.ir/open", "https://voiceteam.ir/opening#address=a", "http://voiceteam.ir/open#address=a", "https://evil.com/voiceteam.ir/open#address=a", "duskhope://join", "duskhope://join?address=", "duskhope://join?address=a%20b", "ts3server://"] {
             assert_eq!(Invite::parse(link), None, "{link}");
         }
         // Broken or hostile, but harmless.

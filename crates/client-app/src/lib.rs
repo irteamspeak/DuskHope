@@ -1,10 +1,14 @@
+mod archive;
+mod bans;
 mod bidi;
 mod chat_ui;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 mod devices;
 mod emoji;
+mod faces;
 mod files;
+mod format;
 mod hotkeys;
 mod i18n;
 #[cfg(not(target_os = "android"))]
@@ -13,13 +17,20 @@ mod invite;
 mod key;
 mod library;
 mod login;
+mod manage;
 mod message;
 mod mirror;
 mod music;
 mod notify;
+#[cfg(not(target_os = "android"))]
+mod overlay;
 mod pictures;
+mod search;
+mod search_ui;
 mod session;
 mod session_ui;
+mod settings;
+mod signs;
 mod site;
 mod site_sounds;
 mod sounds;
@@ -55,6 +66,8 @@ struct Form {
     address: String,
     nickname: String,
     password: String,
+    /// The password of our account there, if the name belongs to one.
+    account: String,
     save: bool,
     /// Where the address came from, if from a link.
     invite: Option<Invite>,
@@ -63,7 +76,7 @@ struct Form {
 impl Default for Form {
     fn default() -> Self {
         let empty = String::new;
-        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), save: true, invite: None }
+        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None }
     }
 }
 
@@ -108,7 +121,7 @@ impl App {
         let profiles = store::load();
         let (key_tx, key_rx) = channel();
         let keys = store::Keychain::new(key_tx, ctx.clone());
-        keys.load(profiles.iter().map(Profile::id).chain([music::KEY.to_string()]).collect());
+        keys.load(profiles.iter().flat_map(|p| [p.id(), store::account_key(&p.id())]).chain([music::KEY.to_string()]).collect());
         pictures::clean();
         let returning = settings.last.clone().filter(|_| settings.reconnect).map(|id| Return { id, tries: 0, next: Instant::now() });
         let mut app = Self {
@@ -133,6 +146,9 @@ impl App {
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
                 settings,
+                unsaved: false,
+                forget_chats: false,
+                page: None,
                 devices: Default::default(),
             },
             watched: true,
@@ -148,6 +164,7 @@ impl App {
         let p = self.profiles[i].clone();
         self.form = Form {
             password: self.passwords.get(&p.id()).cloned().unwrap_or_default(),
+            account: self.passwords.get(&store::account_key(&p.id())).cloned().unwrap_or_default(),
             name: p.name,
             address: p.address,
             nickname: p.nickname,
@@ -169,8 +186,10 @@ impl App {
 
     fn delete_profile(&mut self, i: usize) {
         let p = self.profiles.remove(i);
-        self.keys.delete(p.id());
-        self.passwords.remove(&p.id());
+        for id in [p.id(), store::account_key(&p.id())] {
+            self.passwords.remove(&id);
+            self.keys.delete(id);
+        }
         store::save(&self.profiles);
         self.selected = None;
     }
@@ -244,6 +263,12 @@ impl App {
         self.ctx.request_repaint();
     }
 
+    /// Save a password, or forget it if it is empty.
+    fn keep(&mut self, id: String, password: String) {
+        self.keys.set(id.clone(), password.clone());
+        self.passwords.insert(id, password);
+    }
+
     fn remember(&mut self, last: Option<String>) {
         if self.panels.settings.last != last {
             self.panels.settings.last = last;
@@ -263,7 +288,7 @@ impl App {
             let (address, nickname) = (f.address.trim(), f.nickname.trim());
             // When neither answers, TeamSpeak's own search for the address gets a try.
             let r = match saved.unwrap_or_else(|| find_server(address).map_or(Kind::TeamSpeak, Kind::from)) {
-                Kind::Dusk => Client::connect(address, nickname, &f.password, wake),
+                Kind::Dusk => Client::connect(address, nickname, &f.password, Some(f.account.as_str()).filter(|a| !a.is_empty()), wake),
                 Kind::TeamSpeak => Client::connect_teamspeak(address, nickname, &f.password, wake),
             }
             .map_err(|e| format!("{e:#}"));
@@ -288,18 +313,19 @@ impl App {
             }
             self.selected = self.profiles.iter().position(|q| q.id() == id);
             store::save(&self.profiles);
-            self.keys.set(id.clone(), f.password.clone());
             last = Some(id.clone());
-            self.passwords.insert(id, f.password);
+            self.keep(store::account_key(&id), f.account);
+            self.keep(id, f.password);
         }
         self.remember(last);
         self.panels.sounds.attach(&client);
         files::forget();
         self.panels.music.reset();
         let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };
-        client.set_audio(self.panels.settings.audio.clone());
+        self.panels.settings.apply_all(&client);
         let volumes = self.panels.settings.volumes.get(f.address.trim()).cloned().unwrap_or_default();
-        let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes);
+        let archive = client.welcome.server_uid.as_deref().map(|id| archive::Archive::open(id, self.panels.settings.save_chats));
+        let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes, archive);
         // The address may have been changed after the link was opened.
         if let Some(channel) = f.invite.filter(|i| i.leads_to(&f.address)).and_then(|i| i.channel).filter(|c| *c != session.my_channel()) {
             session.join(channel);
@@ -317,8 +343,12 @@ impl App {
             match m {
                 KeyMsg::Loaded(id, token) if id == music::KEY => self.panels.music.restore(token),
                 KeyMsg::Loaded(id, pw) => {
-                    if self.selected.is_some_and(|i| self.profiles[i].id() == id) && self.form.password.is_empty() {
-                        self.form.password = pw.clone();
+                    if let Some(selected) = self.selected.map(|i| self.profiles[i].id()) {
+                        let account = store::account_key(&selected) == id;
+                        let field = if account { &mut self.form.account } else { &mut self.form.password };
+                        if (account || selected == id) && field.is_empty() {
+                            field.clone_from(&pw);
+                        }
                     }
                     self.passwords.insert(id, pw);
                 }
@@ -340,16 +370,35 @@ impl App {
         }
         self.check_invite();
         self.check_return();
+        if std::mem::take(&mut self.panels.forget_chats) {
+            if let Some(s) = &mut self.session {
+                s.forget_chats();
+            }
+            archive::delete_all();
+        }
         if let Some(s) = &mut self.session {
+            if let Some(a) = &mut s.archive {
+                a.saving = self.panels.settings.save_chats;
+            }
+            s.directions = self.panels.settings.directions;
             s.pump();
             let news = std::mem::take(&mut s.news);
             if !self.watched {
                 notify::notes(&news, &s.title, &self.panels.settings).into_iter().for_each(notify::show);
             }
             if let Some(reason) = s.disconnected.take() {
-                self.error = Some(i18n::trf("Disconnected: {}", &[&i18n::problem(&reason)]));
+                self.error = Some(reason);
+                // Where the reason is shown.
+                self.panels.page = None;
                 self.session = None;
                 self.panels.sounds.detach();
+            }
+        }
+        if let Some(secret) = self.session.as_mut().and_then(|s| s.new_secret.take()) {
+            self.form.account.clone_from(&secret);
+            // Unless this connection is not saved.
+            if let Some(id) = self.panels.settings.last.clone() {
+                self.keep(store::account_key(&id), secret);
             }
         }
         #[cfg(target_os = "android")]
@@ -481,13 +530,19 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         // Android's back button. The session first closes what is open.
         #[cfg(target_os = "android")]
-        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) && !self.session.as_mut().is_some_and(|s| self.panels.back(s)) {
-            android::to_background();
+        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
+            let went_back = match self.session.as_mut() {
+                Some(s) => self.panels.back(s),
+                None => self.panels.page.take().is_some(),
+            };
+            if !went_back {
+                android::to_background();
+            }
         }
         // The window reaches under the status bar and the keyboard; the app stays between them.
         #[cfg(target_os = "android")]
         let ui = &mut {
-            let color = if self.session.is_some() { theme::PANEL } else { theme::BG };
+            let color = if self.session.is_some() && self.panels.page.is_none() { theme::PANEL } else { theme::BG };
             ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, color);
             ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()))
         };
@@ -495,7 +550,11 @@ impl App {
             Some(s) => {
                 let to = self.invite.as_ref().map(|i| if i.name.is_empty() { i.address.clone() } else { i.name.clone() });
                 let answer = to.and_then(|to| session_ui::ask_to_switch(ui.ctx(), &s.title, &to));
-                if session_ui::show(ui, s, &mut self.panels) || answer == Some(true) {
+                #[cfg(not(target_os = "android"))]
+                if self.panels.settings.overlay && see_through() && overlay::possible() {
+                    overlay::show(ui.ctx(), s);
+                }
+                if session_ui::show(ui, s, &mut self.panels, self.newer.get().map(String::as_str)) || answer == Some(true) {
                     self.leave();
                 } else if answer == Some(false) {
                     self.invite = None;
@@ -516,6 +575,15 @@ fn human(b: u64) -> String {
     if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", U[i]) }
 }
 
+/// Whether windows may be transparent, which is decided when the app starts.
+#[cfg(not(target_os = "android"))]
+static SEE_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(target_os = "android"))]
+fn see_through() -> bool {
+    SEE_THROUGH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Start the UI. Desktop `main` and Android `android_main` both come through here.
 pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
     tracing_subscriber::fmt::init();
@@ -528,6 +596,12 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
             return Ok(());
         }
         link.into_iter().for_each(|l| invite::opened(l));
+    }
+    #[cfg(not(target_os = "android"))]
+    if store::Settings::load().overlay && overlay::possible() {
+        // Asked for only when needed: not every graphics driver does it well.
+        opts.viewport = opts.viewport.with_transparent(true);
+        SEE_THROUGH.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     opts.viewport = opts.viewport.with_inner_size([1080.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_icon(icon);

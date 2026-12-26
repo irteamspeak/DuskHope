@@ -30,10 +30,25 @@ may join, set `DUSKHOPE_OPEN=true` (or pass `--open`). Ten wrong passwords from 
 for a minute. Clients save the password in the OS keychain (Keychain / Credential Manager / Secret
 Service), never in a plain file.
 
+## Accounts and roles
+
+Anyone may make an account for their name in the app, up to 5,000 accounts. Passwords are stored as
+Argon2id hashes in `roster.json` in `--tls-dir` (`/data/tls` in Docker), together with roles, bans and the
+channels. Keep that directory when you move the server.
+
+Until there is an admin, the server prints an **admin key** at startup and keeps it in the file `admin-key`
+in the same directory. Make an account in the app, then enter the key under *Account*. It works once.
+
+- After an admin has changed the channels in the app, `roster.json` decides, not `DUSKHOPE_CHANNELS`.
+- A ban holds for the account, if there is one, and for the internet address. So it also keeps out others
+  behind the same address, except moderators and admins.
+- People who can't enter a channel still see that it exists and who is in it, but not its chat or files.
+
 ## Connections
 
 Clients ping every 3 seconds; one that sends nothing for 30 seconds (`--idle-secs`) is disconnected. At
-most 256 connections, 32 from one address, may be open without having logged in.
+most 256 connections, 32 from one address, may be open without having logged in. The place of someone whose
+connection broke is kept for a short while, so that they can go on where they were.
 
 ## Shared files
 
@@ -46,7 +61,8 @@ listed: delete them from the files directory (`/data/files` in Docker) and resta
 The server keeps the last 200 messages of each channel and sends them to people who enter it. They are
 stored unencrypted in `chat-history` in the files directory, readable only by the server's user, and are
 there again after a restart. `DUSKHOPE_HISTORY` (or `--history`) sets another number; `0` keeps none and
-deletes what was stored. History belongs to a channel's name, so it is lost to a channel that is renamed.
+deletes what was stored. A channel that is renamed in the app keeps its history; one that is renamed in
+`DUSKHOPE_CHANNELS` loses it.
 
 ## TLS
 

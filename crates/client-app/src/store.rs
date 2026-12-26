@@ -4,9 +4,10 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::mpsc::Sender, thread};
 
-use duskhope_client_core::{AudioSettings, ServerKind};
+use duskhope_client_core::{AudioSettings, Client, MicMode, ServerKind};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::i18n::{trf, Lang};
 
@@ -48,6 +49,21 @@ impl Profile {
     }
 }
 
+/// All of it or nothing: a full disk or a crash halfway must not cost what was saved before.
+fn write(path: PathBuf, value: &(impl Serialize + ?Sized)) {
+    let new = path.with_extension("json.new");
+    let saved = serde_json::to_string_pretty(value).map_err(std::io::Error::from).and_then(|text| {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(&new, text)?;
+        fs::rename(&new, &path)
+    });
+    if let Err(e) = saved {
+        tracing::warn!("could not save {}: {e}", path.display());
+    }
+}
+
 fn path() -> PathBuf {
     duskhope_client_core::config_dir().join("profiles.json")
 }
@@ -57,13 +73,7 @@ pub fn load() -> Vec<Profile> {
 }
 
 pub fn save(profiles: &[Profile]) {
-    let p = path();
-    if let Some(d) = p.parent() {
-        let _ = fs::create_dir_all(d);
-    }
-    if let Ok(t) = serde_json::to_string_pretty(profiles) {
-        let _ = fs::write(p, t);
-    }
+    write(path(), profiles);
 }
 
 /// How loud people are, by name: servers give out new ids every time. Those at 1 are left out.
@@ -77,6 +87,8 @@ pub struct Settings {
     pub language: Option<Lang>,
     pub notify_messages: bool,
     pub notify_joins: bool,
+    /// Those on TeamSpeak servers, on this device.
+    pub save_chats: bool,
     /// Closing the window leaves the app in the system tray.
     pub tray: bool,
     /// When the app opens, go back to the server that we were on when it was closed.
@@ -87,6 +99,13 @@ pub struct Settings {
     #[serde(skip)]
     pub autostart: bool,
     pub audio: AudioSettings,
+    pub mic_mode: MicMode,
+    /// How loud one has to be to be sent with [`MicMode::Vad`].
+    pub mic_marker: f32,
+    /// Hear everyone in the channel from their own direction.
+    pub directions: bool,
+    /// Show who is talking above other windows.
+    pub overlay: bool,
     /// By the server's address.
     pub volumes: BTreeMap<String, Volumes>,
 }
@@ -97,11 +116,16 @@ impl Default for Settings {
             language: None,
             notify_messages: true,
             notify_joins: true,
+            save_chats: true,
             tray: false,
             reconnect: false,
             last: None,
             autostart: false,
             audio: Default::default(),
+            mic_mode: MicMode::Vad,
+            mic_marker: 0.015,
+            directions: false,
+            overlay: false,
             volumes: Default::default(),
         }
     }
@@ -113,7 +137,7 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let mut settings: Self = fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut settings = fs::read_to_string(Self::path()).map(|t| Self::read(&t)).unwrap_or_default();
         #[cfg(not(target_os = "android"))]
         {
             settings.autostart = crate::desktop::starts_with_system();
@@ -126,11 +150,44 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = fs::create_dir_all(duskhope_client_core::config_dir());
-            let _ = fs::write(Self::path(), t);
-        }
+        write(Self::path(), self);
     }
+
+    /// One value that can't be understood, from another version or an edit by hand, does not cost the others.
+    fn read(text: &str) -> Self {
+        let Ok(Value::Object(saved)) = serde_json::from_str(text) else { return Self::default() };
+        let Ok(Value::Object(mut good)) = serde_json::to_value(Self::default()) else { return Self::default() };
+        for (name, value) in saved {
+            let mut with = good.clone();
+            with.insert(name.clone(), value);
+            match serde_json::from_value::<Self>(Value::Object(with.clone())) {
+                Ok(_) => good = with,
+                Err(e) => tracing::warn!("ignoring the saved setting {name}: {e}"),
+            }
+        }
+        serde_json::from_value(Value::Object(good)).unwrap_or_default()
+    }
+
+    /// Tell a new connection how we want to be heard.
+    pub fn apply_all(&self, client: &Client) {
+        client.set_audio(self.audio.clone());
+        client.set_mode(self.mic_mode);
+        client.set_vad_threshold(self.mic_marker);
+    }
+
+    /// Tell a connection what is different from `before`.
+    pub fn apply(&self, client: &Client, before: &Self) {
+        if self.audio != before.audio {
+            client.set_audio(self.audio.clone());
+        }
+        client.set_mode(self.mic_mode);
+        client.set_vad_threshold(self.mic_marker);
+    }
+}
+
+/// Where the keychain has the password of our account on a server, by [`Profile::id`].
+pub fn account_key(id: &str) -> String {
+    format!("account:{id}")
 }
 
 pub enum KeyMsg {
@@ -228,5 +285,31 @@ impl Keychain {
         self.run(move |_| {
             let _ = save_password(&id, "");
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_bad_setting_does_not_cost_the_others() {
+        let s = Settings::read(r#"{"tray": true, "mic_mode": "Telepathy", "mic_marker": null, "audio": {"noise": false}, "from_the_future": 1, "language": "Persian"}"#);
+        assert!(s.tray && !s.audio.noise && s.audio.echo && s.language == Some(Lang::Persian));
+        assert_eq!((s.mic_mode, s.mic_marker), (MicMode::Vad, 0.015));
+        assert_eq!(Settings::read("{ half a fi"), Settings::default());
+        let mine = Settings { mic_mode: MicMode::Ptt, mic_marker: 0.05, ..Default::default() };
+        assert_eq!(Settings::read(&serde_json::to_string(&mine).unwrap()), mine);
+    }
+
+    #[test]
+    fn saving_replaces_the_file_as_a_whole() {
+        let dir = std::env::temp_dir().join(format!("duskhope-store-{}", std::process::id()));
+        let file = dir.join("x.json");
+        write(file.clone(), &[1, 2]);
+        write(file.clone(), &[3]);
+        assert_eq!(serde_json::from_str::<Vec<u8>>(&fs::read_to_string(&file).unwrap()).unwrap(), [3]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

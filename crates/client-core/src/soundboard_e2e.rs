@@ -5,7 +5,7 @@ use std::process::{Child, Command};
 
 use super::*;
 
-struct Guard(Child);
+pub struct Guard(pub Child);
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -22,7 +22,7 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 /// 16-bit mono WAV with a 440 Hz tone.
-fn tone(secs: u32) -> Vec<u8> {
+pub fn tone(secs: u32) -> Vec<u8> {
     let rate = 44_100u32;
     let pcm: Vec<u8> = (0..rate * secs)
         .flat_map(|i| (((i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 12_000.0) as i16).to_le_bytes())
@@ -53,10 +53,12 @@ fn others_hear_a_sound_even_when_muted() {
     );
     wait_for("server up", || std::net::TcpStream::connect(addr).is_ok());
 
-    let alice = Client::connect(addr, "alice", "", || {}).unwrap();
-    let bob = Client::connect(addr, "bob", "", || {}).unwrap();
+    let alice = Client::connect(addr, "alice", "", None, || {}).unwrap();
+    let bob = Client::connect(addr, "bob", "", None, || {}).unwrap();
     alice.set_muted(true);
     bob.set_muted(true);
+    let muted = Muted { microphone: true, speakers: false };
+    wait_for("bob sees that alice is muted", || bob.poll_events().any(|e| matches!(e, Event::UserMuted { user, muted: m } if user == alice.welcome.user && m == muted)));
     wait_for("voice path", || alice.voice_connected() && bob.voice_connected());
     assert!(!bob.speaking().contains(&alice.welcome.user));
 

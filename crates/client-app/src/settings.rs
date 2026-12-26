@@ -1,0 +1,352 @@
+//! The settings page. It takes the whole window, during a call and on the connect screen alike: sections
+//! on the left, or all of them below each other on a phone. Changes count at once and are saved at once.
+
+use std::time::Duration;
+
+use duskhope_client_core::{Client, MicMode};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2, WidgetInfo};
+use egui_phosphor::regular as icon;
+
+use crate::{
+    i18n::{problem, tr, trf, Lang},
+    mirror,
+    session_ui::{Panels, NARROW},
+    store::Settings,
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
+    update,
+};
+
+/// Every language in itself, for those who can't read the other one.
+pub const ENGLISH: &str = "English";
+pub const PERSIAN: &str = "فارسی";
+
+/// Where the app is made.
+const SOURCE: &str = "https://github.com/irteamspeak/DuskHope";
+
+/// Lines longer than this are hard to read, and put the switches far from their texts.
+const WIDTH: f32 = 620.0;
+/// Android moves the sound to a headset by itself, and cpal crashes when asked for its devices.
+const CHOOSE_DEVICES: bool = cfg!(not(target_os = "android"));
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Section {
+    Voice,
+    Notifications,
+    App,
+    Games,
+    About,
+}
+
+impl Section {
+    /// Those that make sense on this system.
+    fn all() -> impl Iterator<Item = Self> {
+        #[cfg(not(target_os = "android"))]
+        let games = crate::overlay::possible();
+        #[cfg(target_os = "android")]
+        let games = false;
+        [Self::Voice, Self::Notifications, Self::App, Self::Games, Self::About].into_iter().filter(move |s| games || *s != Self::Games)
+    }
+
+    fn look(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Voice => (icon::MICROPHONE, tr("Voice and sound")),
+            Self::Notifications => (icon::BELL, tr("Notifications")),
+            Self::App => (icon::SLIDERS_HORIZONTAL, tr("App")),
+            Self::Games => (icon::GAME_CONTROLLER, tr("In games")),
+            Self::About => (icon::INFO, tr("About")),
+        }
+    }
+}
+
+/// Switch the language. The caller saves the settings.
+pub fn speak(ctx: &egui::Context, settings: &mut Settings, language: Lang) {
+    settings.language = Some(language);
+    language.set();
+    mirror::reset(ctx);
+}
+
+pub fn open(ctx: &egui::Context, panels: &mut Panels) {
+    panels.page = Some(Section::Voice);
+    if CHOOSE_DEVICES {
+        panels.devices.look(ctx);
+    }
+}
+
+/// `client` is the running connection, if there is one. `newer` is a version that could be installed.
+pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Option<&str>) {
+    let Some(mut section) = panels.page else { return };
+    let before = panels.settings.clone();
+    let narrow = ui.available_width() < NARROW;
+    let mut close = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if narrow {
+        egui::Panel::top("settings title").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| close |= title(ui));
+    } else {
+        egui::Panel::left("settings sections").exact_size(230.0).resizable(false).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| {
+            ui.allocate_ui(egui::vec2(ui.available_width(), HEADER), |ui| close |= title(ui));
+            ui.spacing_mut().item_spacing.y = 4.0;
+            Section::all().for_each(|s| tab(ui, s, &mut section));
+        });
+    }
+    let side = if narrow { 14 } else { 26 };
+    egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| {
+        // Every section starts at its top.
+        egui::ScrollArea::vertical().id_salt(("settings", section as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: side, right: side, top: if narrow { 0 } else { 14 }, bottom: 24 }).show(ui, |ui| {
+                ui.set_width(ui.available_width().min(WIDTH));
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if narrow {
+                    for s in Section::all() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(s.look().1).font(theme::semibold(16.0)));
+                        content(ui, s, panels, client, newer);
+                        ui.add_space(12.0);
+                    }
+                } else {
+                    ui.label(RichText::new(section.look().1).font(theme::semibold(20.0)));
+                    ui.add_space(4.0);
+                    content(ui, section, panels, client, newer);
+                }
+            });
+        });
+    });
+    panels.page = (!close).then_some(section);
+
+    let settings = &mut panels.settings;
+    #[cfg(not(target_os = "android"))]
+    if settings.autostart != before.autostart {
+        if let Err(e) = crate::desktop::start_with_system(settings.autostart) {
+            tracing::warn!("could not change whether the app starts with the computer: {e}");
+            settings.autostart = before.autostart;
+        }
+    }
+    if *settings != before {
+        if let Some(c) = client {
+            settings.apply(c, &before);
+        }
+        panels.unsaved = true;
+        ui.ctx().request_repaint();
+    }
+    // Not again and again while something is dragged.
+    if panels.unsaved && (close || !ui.input(|i| i.pointer.any_down())) {
+        panels.unsaved = false;
+        panels.settings.save();
+    }
+}
+
+fn title(ui: &mut Ui) -> bool {
+    ui.horizontal_centered(|ui| {
+        let back = theme::icon_button(ui, icon::ARROW_LEFT, tr("Back"), TEXT).clicked();
+        ui.label(RichText::new(tr("Settings")).font(theme::semibold(16.0)));
+        back
+    })
+    .inner
+}
+
+fn tab(ui: &mut Ui, section: Section, chosen: &mut Section) {
+    let (symbol, name) = section.look();
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
+    let on = *chosen == section;
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, name));
+    if on || resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(r, CornerRadius::same(9), if on { CARD_HOVER } else { CARD });
+    }
+    let y = r.center().y;
+    ui.painter().text(Pos2::new(r.left() + 12.0, y), Align2::LEFT_CENTER, symbol, theme::icons(18.0), if on { ACCENT } else { MUTED });
+    theme::paint_line(ui, Pos2::new(r.left() + 40.0, y), name, if on { theme::semibold(14.0) } else { theme::regular(14.0) }, if on { TEXT } else { SUBTLE }, r.width() - 50.0);
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *chosen = section;
+    }
+}
+
+fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&Client>, newer: Option<&str>) {
+    let settings = &mut panels.settings;
+    match section {
+        Section::Voice => {
+            for e in client.map(|c| c.audio_errors()).unwrap_or_default() {
+                theme::notice(ui, icon::WARNING, &problem(&e), DANGER);
+            }
+            card(ui, |ui| {
+                heading(ui, tr("Send my voice"));
+                theme::segmented(ui, &mut settings.mic_mode, &[(MicMode::Vad, tr("Voice")), (MicMode::Ptt, tr("Push to talk")), (MicMode::Open, tr("Always"))]);
+                hint(ui, match settings.mic_mode {
+                    MicMode::Vad => tr("Sends when you are louder than the marker. Drag it just above your background noise."),
+                    MicMode::Ptt => tr("Sends only while you hold the ` key or the button."),
+                    MicMode::Open => tr("Sends all the time."),
+                });
+                let marker = settings.mic_mode == MicMode::Vad;
+                if client.is_some() || marker {
+                    level_meter(ui, client.map(Client::input_level), marker.then_some(&mut settings.mic_marker));
+                }
+                if client.is_none() {
+                    hint(ui, tr("Connect to a server to see how loud you are."));
+                }
+            });
+            toggle(ui, &mut settings.audio.noise, tr("Reduce background noise"), tr("Turn it off to send music through your microphone."));
+            toggle(ui, &mut settings.audio.echo, tr("Cancel echo"), tr("Keeps what your speakers play out of your microphone."));
+            if CHOOSE_DEVICES {
+                card(ui, |ui| {
+                    heading(ui, tr("Devices"));
+                    panels.devices.ui(ui, &mut settings.audio);
+                });
+            }
+            toggle(ui, &mut settings.directions, tr("Hear people from different sides"), tr("Needs headphones. Everyone in the channel gets their own place."));
+        }
+        Section::Notifications => {
+            toggle(ui, &mut settings.notify_messages, tr("New messages"), tr("Pokes too."));
+            toggle(ui, &mut settings.notify_joins, tr("Somebody joins my channel"), "");
+            hint(ui, tr("Only while you are in another app."));
+        }
+        Section::App => {
+            card(ui, |ui| {
+                heading(ui, tr("Language"));
+                let mut language = Lang::now();
+                theme::segmented(ui, &mut language, &[(Lang::English, ENGLISH), (Lang::Persian, PERSIAN)]);
+                if language != Lang::now() {
+                    speak(ui.ctx(), settings, language);
+                }
+            });
+            toggle(ui, &mut settings.reconnect, tr("Reconnect to the last server"), tr("When the app opens, unless you had left that server yourself."));
+            toggle(ui, &mut settings.save_chats, tr("Save chats on this device"), tr("On TeamSpeak servers, up to 1,000 messages of every channel and person. DuskHope servers keep their own."));
+            card(ui, |ui| panels.forget_chats |= delete_chats(ui));
+            #[cfg(not(target_os = "android"))]
+            {
+                toggle(ui, &mut settings.autostart, tr("Start with the computer"), tr("In the background."));
+                toggle(ui, &mut settings.tray, tr("Closing the window keeps it running"), tr("It stays in the system tray, and in the call. Quit from the icon there."));
+            }
+        }
+        Section::Games => {
+            #[cfg(not(target_os = "android"))]
+            {
+                toggle(ui, &mut settings.overlay, tr("Show who is talking over other windows"), tr("In the corner of the screen. Set the game to “borderless window” if you can't see it."));
+                if settings.overlay && !crate::see_through() {
+                    theme::notice(ui, icon::INFO, tr("Open DuskHope again to see it."), theme::AMBER);
+                }
+            }
+        }
+        Section::About => {
+            card(ui, |ui| {
+                heading(ui, concat!("DuskHope ", env!("CARGO_PKG_VERSION")));
+                match newer {
+                    Some(v) => {
+                        if theme::primary_button(ui, &trf("Version {} is out. Download it", &[v]), egui::vec2(ui.available_width(), 38.0), true).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                        }
+                    }
+                    None => hint(ui, tr("The app looks for a new version when it starts, and tells you here and on the connect screen.")),
+                }
+                let text = theme::with_icon(icon::GITHUB_LOGO, tr("DuskHope on GitHub"), 14.0, ACCENT);
+                if ui.add(egui::Button::new(text).frame(false)).on_hover_text(SOURCE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(SOURCE));
+                }
+            });
+        }
+    }
+}
+
+/// Asks once more. True when it is to be done.
+fn delete_chats(ui: &mut Ui) -> bool {
+    #[derive(Clone, Copy, Default, PartialEq)]
+    enum Step {
+        #[default]
+        Offer,
+        Ask,
+        Done,
+    }
+    let id = ui.scope_id().with("delete chats");
+    let step: Step = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut next = step;
+    let button = |ui: &mut Ui, text, color| ui.add(egui::Button::new(theme::with_icon(icon::TRASH, text, 14.0, color)).fill(CARD)).clicked();
+    ui.horizontal_wrapped(|ui| match step {
+        Step::Offer if button(ui, tr("Delete saved chats"), TEXT) => next = Step::Ask,
+        Step::Ask => {
+            if button(ui, tr("Delete them all, of every server"), DANGER) {
+                next = Step::Done;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                next = Step::Offer;
+            }
+        }
+        Step::Done => hint(ui, tr("The saved chats are deleted.")),
+        Step::Offer => {}
+    });
+    if next != step {
+        ui.data_mut(|d| d.insert_temp(id, next));
+        ui.ctx().request_repaint();
+    }
+    next != step && next == Step::Done
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(theme::semibold(14.0)));
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(MUTED)).wrap());
+}
+
+fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    Frame::new().fill(PANEL).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+}
+
+/// A switch with what it does. All of it can be pressed.
+fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
+    const SWITCH: Vec2 = Vec2::new(40.0, 22.0);
+    let id = ui.scope_id().with(("switch", name));
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
+    let frame = Frame::new().fill(if hovered { CARD } else { PANEL }).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(14, 12));
+    let r = frame.show(ui, |ui| {
+        let width = ui.available_width();
+        ui.set_width(width);
+        ui.vertical(|ui| {
+            ui.set_max_width(width - SWITCH.x - 16.0);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.add(egui::Label::new(RichText::new(name).font(theme::semibold(14.0))).wrap());
+            if !about.is_empty() {
+                hint(ui, about);
+            }
+        });
+    });
+    let r = r.response.rect;
+    let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Switch, true, *on, name));
+    let track = Rect::from_center_size(Pos2::new(r.right() - 14.0 - SWITCH.x * 0.5, r.center().y), SWITCH);
+    let t = ui.ctx().animate_bool_responsive(id, *on);
+    ui.painter().rect_filled(track, CornerRadius::same(11), CARD_HOVER.lerp_to_gamma(ACCENT, t));
+    let x = egui::lerp(track.left() + 11.0..=track.right() - 11.0, t);
+    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, SUBTLE.lerp_to_gamma(Color32::WHITE, t));
+}
+
+/// How loud the microphone is, and on the same scale the marker from which on it is sent.
+fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>) {
+    const MIN: f32 = 0.002;
+    const RANGE: f32 = 100.0; // 40 dB
+    let pos = |rms: f32| ((rms.max(1e-6) / MIN).ln() / RANGE.ln()).clamp(0.0, 1.0);
+    let sense = if marker.is_some() { Sense::click_and_drag() } else { Sense::hover() };
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), sense);
+    let bar = Rect::from_center_size(r.center(), egui::vec2(r.width(), 8.0));
+    let round = CornerRadius::same(4);
+    ui.painter().rect_filled(bar, round, BG);
+    if let Some(level) = level {
+        let sent = marker.as_ref().is_none_or(|m| level > **m);
+        let mut fill = bar;
+        fill.set_width(bar.width() * pos(level));
+        ui.painter().rect_filled(fill, round, if sent { GREEN } else { MUTED });
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+    if let Some(marker) = marker {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+            *marker = MIN * RANGE.powf(t);
+        }
+        let x = bar.left() + bar.width() * pos(*marker);
+        let knob = Rect::from_center_size(Pos2::new(x.clamp(bar.left() + 3.0, bar.right() - 3.0), r.center().y), egui::vec2(6.0, 22.0));
+        ui.painter().rect_filled(knob, CornerRadius::same(3), if resp.hovered() || resp.dragged() { Color32::WHITE } else { SUBTLE });
+        resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    }
+}

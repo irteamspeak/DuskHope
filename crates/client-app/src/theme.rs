@@ -36,6 +36,11 @@ pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
+/// For code.
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
 pub fn icons(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
@@ -70,6 +75,7 @@ fn fonts() -> egui::FontDefinitions {
     bold[0] = "inter-semibold".into();
     bold[1] = "vazirmatn-semibold".into();
     f.families.insert(semibold_family(), bold);
+    f.families.entry(FontFamily::Monospace).or_default().insert(1, "vazirmatn".into());
     // A family of their own: Inter has unrelated glyphs at some of the icons' code points.
     f.font_data.insert("icons".into(), Arc::new(FontData::from_static(egui_phosphor::Variant::Regular.font_bytes())));
     f.families.insert(FontFamily::Name("icons".into()), vec!["icons".into()]);
@@ -120,6 +126,16 @@ pub fn apply(ctx: &egui::Context) {
         // Text reacts to the pointer only where it is worth copying (chat turns this on).
         s.interaction.selectable_labels = false;
     });
+}
+
+/// The same color, as light as it takes to read it on the background.
+pub fn readable(color: Color32) -> Color32 {
+    let light = |c: Color32| {
+        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| (f32::from(v) / 255.0).powf(2.2));
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let steps = (0..=10).map(|i| color.lerp_to_gamma(Color32::WHITE, i as f32 / 10.0));
+    steps.into_iter().find(|c| (light(*c) + 0.05) / (light(BG) + 0.05) >= 4.5).unwrap_or(Color32::WHITE)
 }
 
 const PALETTE: [Color32; 8] = [

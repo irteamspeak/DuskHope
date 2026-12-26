@@ -3,35 +3,83 @@
 ## Language
 
 The app speaks English and Persian. It starts in the language of the system; change it at the top of the
-connect screen, or under the gear next to your name. In Persian the whole window runs from right to left.
+connect screen, or in the settings under **App**. In Persian the whole window runs from right to left.
+
+## Settings
+
+The gear next to your name, or on the connect screen, opens the settings. They take the whole window; a
+running call goes on behind them. Every change counts at once and is kept, also for the next connection.
+The arrow at the top, Esc, or Android's back button leads back.
+
+They are in `settings.json` in the app's config folder. If one value there can't be read, only that one goes
+back to its default.
 
 ## Voice
 
-Voice activation is the default. For push-to-talk, pick it under the gear next to your name, then hold
-`` ` `` in the client window.
+Voice activation is the default. For push-to-talk, pick it in the settings under **Voice and sound**, then
+hold `` ` `` in the client window.
 
-Under the same gear:
+In the same place:
 
 - **Reduce background noise** and **Cancel echo** clean up your microphone. Both are on. Turn the first
   off to send music through the microphone. They use [`sonora`](https://crates.io/crates/sonora), a Rust
   version of WebRTC's audio processing.
 - **Devices**: which microphone and speakers to use. While the chosen one is not plugged in, the system's
   own choice stands in for it. Not on Android, which picks a connected headset by itself.
+- **Hear people from different sides** gives everyone in your channel their own place from left to right.
+  It needs headphones and is off at first.
+
+A crossed out microphone next to a name shows who has muted theirs, and a crossed out ear who hears nobody.
+Sounds from the soundboard still go out while you are muted; on TeamSpeak you count as not muted while one
+plays and for a few seconds after, because its server drops all sound of those who are muted.
+
+On TeamSpeak servers there are more signs, all of them in words in the menu of the person:
+
+- a red dot: they are recording. The chat also says so when somebody in your channel starts, or when you
+  come in while they do.
+- a crossed out circle: they can't speak here, because the channel needs more talk power than they have. A
+  hand: they asked for it. A microphone: somebody let them speak.
+- a megaphone for priority speakers, a star for channel commanders.
+
+Where you can't speak yourself, a notice above your voice controls says so, with a button to ask. Those who
+may let others speak see the request in the chat, and do it from the menu of the person.
 
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
 
 You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves
 it. Deafen turns them off too.
 
+## Over games
+
+**Show who is talking over other windows**, in the settings under **In games**, lists who is talking in the corner of the screen
+while you are in another window. It can't be clicked and never takes the keyboard. After turning it on, open
+the app again. A game that takes the whole screen for itself ("exclusive fullscreen") covers it: use its
+"borderless window" mode. Not on Android, nor on Wayland, where no window may choose its place.
+
 ## Notifications
 
 While you are in another app, you get a notification when somebody writes or pokes you, when somebody comes into your
-channel, and when the connection is lost. The first two can be turned off under the gear next to your name.
+channel, and when the connection is lost. The first two can be turned off in the settings.
 A new one replaces the last of its kind. They need a running call: nothing is sent to a phone or computer
 that is not connected.
 
 On Android the call, voice included, goes on while another app is in front or the screen is off, and a
 notification shows that you are connected. Swiping the app away ends the call.
+
+## Accounts, roles and channels on DuskHope servers
+
+- **Account**: press *Account* above the chat and choose a password. From then on nobody else can use your
+  name on that server. The app saves the password like the others.
+- **Roles**: guest (no account), member, moderator and admin. Moderators can move, kick and ban; admins can
+  also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
+  their own role or above. The first admin is made with the server's admin key, see
+  [server.md](server.md#accounts-and-roles).
+- **Channels**: right click one, or press its three dots. A channel is open to everyone, to members, to
+  moderators, or only to the people you choose. The first one is always open, because everyone starts there.
+- **Move, kick and ban**: click a person. *Members and bans*, under *Account*, is where bans are lifted.
+
+When the connection breaks, or you go from Wi-Fi to mobile data, the app connects again by itself and you
+stay in your channel. It gives up after a while and says so.
 
 ## Soundboard
 
@@ -54,14 +102,24 @@ play when the site can't be reached. Sounds removed from the site are deleted on
 The client can also join a **TeamSpeak 3** server: enter its address like any other, and the client finds
 out which kind it is. When TeamSpeak and DuskHope run on the same machine, the plain address means
 TeamSpeak, so add DuskHope's port (`host:7878`) for the other one. Channels (with sub-channels), users, channel
-chat and voice work; file sharing is not available there. It uses the unofficial
+chat, voice and files work. It uses the unofficial
 [`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could
 break it.
 
 - **Private messages and pokes**: click a person. A poke is a short message (100 characters at most) that
-  makes a sound on their side. Private chats are listed above the channels and are gone when you disconnect.
+  makes a sound on their side. Private chats are listed above the channels. Write to somebody again to
+  see your earlier messages.
 - **Channels with a password** have a lock. The app asks for the password and remembers it until you
   disconnect.
+- **Pictures and icons**: people's pictures and the icons of groups, channels and the server are shown; click
+  a person for all their groups, and the picture there to see it large. They are loaded as they come into
+  view and kept in the cache folder (50 MB at most). Your own picture has to be set in TeamSpeak's client.
+
+- **Managing**: the same menus add, change and delete channels, move, kick and ban people, and give groups.
+  You see what your permissions allow, as far as the server tells; for the rest it answers with a refusal.
+- **Bans**: under *Admin key* above the chat, if you may see them. TeamSpeak has up to three entries for one
+  ban (address, identity, myTeamSpeak account); the app shows them as one and lifts them together. After several
+  quick attempts to come back the server refuses an address for a few minutes, with or without a ban.
 
 If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
 server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity,
@@ -75,26 +133,38 @@ upgraded.
 
 - **Reply** with the arrow next to a message, or from its menu (right click, or hold it on a phone). The
   reply starts with a quote (`> Ali: …`), so people with TeamSpeak's own client can read it too.
-- **Pictures** shared on a DuskHope server show up in the chat. For a link to a picture there is a button,
+- **Formatting**: `**bold**`, `*italic*`, `++underlined++`, `~~struck out~~`, `` `code` `` and
+  `[name](https://…)`. Ctrl+B and Ctrl+I mark what is selected. Headings (`# `), quotes (`> `), lists and code
+  blocks are shown too, and so is BBCode like `[b]bold[/b]` or `[color=red]…[/color]`. To a TeamSpeak server the
+  app sends BBCode, which TeamSpeak 3 and 6 (since 6.0.0-beta4) both understand; what BBCode has no mark for,
+  like code, goes as typed. Bot commands (`!…`) are never changed. A link always shows the address it opens.
+- **Pictures** shared in a channel show up in the chat. For a link to a picture there is a button,
   because the site it is on sees your internet address once the picture is loaded.
 - **History**: a DuskHope server gives you the last messages of a channel when you enter it. TeamSpeak
-  servers keep none.
+  servers keep none, so the app saves what it sees there on your device: up to 1,000 messages of every
+  channel and person, not encrypted. What was written while you were away is not in it. Under *Settings →
+  App* you can turn this off and delete everything saved.
+- **Search** with the magnifier above the chat, or Ctrl+F. It looks in the open chat only, in everything the
+  app has of it: messages, names of people and of files. Every word has to be there, in any order. Persian is
+  found however it was typed: ي or ی, with or without half-space and diacritics, and with any digits. Click a
+  result to see it in the chat; Enter goes to the next older one, and Esc closes the search.
 - **Away**: click your own name to tell the others that you are away, and why. It also mutes you until you
   are back.
 
 ## Invite links
 
-The button next to the server's name copies a link like `duskhope://join?address=example.com&channel=5`. It
-never contains a password. Opening it brings people to that channel if they have saved the server, and
-otherwise fills in the connect screen, where they press Connect themselves. TeamSpeak's `ts3server://` links
-work too when pasted as the address.
+The button next to the server's name copies a link like
+`https://voiceteam.ir/open#address=example.com&channel=5`. It never contains a password. On Android it opens
+the app straight away; elsewhere the page has a button for that, and offers the app to those who don't have
+it. The part after the `#` stays in the browser, so the website does not learn where people are invited to.
 
-Many chat apps only make `https://` links clickable, so people may have to copy the link and paste it where
-the address goes. On macOS it always has to be pasted.
+Opening it brings people to that channel if they have saved the server, and
+otherwise fills in the connect screen, where they press Connect themselves. An invite can also be pasted as
+the address, as can `duskhope://` and TeamSpeak's `ts3server://` links. On macOS it always has to be pasted.
 
 ## Staying around
 
-Behind the gear, also on the connect screen:
+In the settings under **App**:
 
 - **Reconnect to the last server** when the app opens, unless you had left that server yourself. It tries for
   about a minute.
@@ -104,11 +174,26 @@ Behind the gear, also on the connect screen:
 Opening the app a second time shows the window that is already there. For two at once, give the second its own
 `DUSKHOPE_CONFIG_DIR`.
 
-## Passwords and files
+## Files
+
+The paper clip next to the message box shares files with the channel you are in. On a computer you can also drop
+them onto the window (not under Wayland, which our window library doesn't support for this). The others see the
+file in the chat, and the button above the chat lists everything shared in the channel.
+
+On TeamSpeak servers these are the channel's own files, and TeamSpeak's own client shows ours as a download too:
+
+- The server decides who may send files. By default guests may not: they need the permission
+  `i_ft_file_upload_power`.
+- Files go through a port of their own (TCP 30033 unless the server is set up differently), which has to be
+  reachable.
+- A file with a name that is taken gets a number: `photo (2).jpg`.
+- What TeamSpeak 5 and 6 attach with *their* paper clip is stored at TeamSpeak's own cloud and can't be opened
+  here. Files in the channel's file browser can.
+
+## Passwords
 
 Saved passwords are in the system's own store: Keychain, Credential Manager, Secret Service, or on Android
-encrypted with a key from its keystore. On DuskHope servers, the paper clip next to the message box shares a
-file, on Android too.
+encrypted with a key from its keystore.
 
 ## New versions
 
