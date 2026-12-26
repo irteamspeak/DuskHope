@@ -44,6 +44,8 @@ struct Watching {
     picture: Option<TextureHandle>,
     /// In the whole window.
     full: bool,
+    /// Without its sound.
+    quiet: bool,
     ended: Option<Instant>,
 }
 
@@ -57,6 +59,8 @@ struct Mine {
 struct Picker {
     sources: crossbeam_channel::Receiver<Result<Vec<Source>, String>>,
     found: Option<Result<Vec<Source>, String>>,
+    /// The computer's sound too.
+    sound: bool,
 }
 
 impl Video {
@@ -94,10 +98,13 @@ impl Video {
         }
         // The same again goes on where it was.
         let before = self.watching.take().filter(|w| w.info.user == info.user && w.info.kind == info.kind);
-        let (picture, full) = before.map_or((None, false), |w| (w.picture, w.full));
+        let (picture, full, quiet) = before.map_or((None, false, false), |w| (w.picture, w.full, w.quiet));
         let wake = ctx.clone();
         self.problem = None;
-        self.watching = client.watch(info.id, move || wake_app(&wake)).map(|watch| Watching { info, watch, picture, full, ended: None });
+        self.watching = client.watch(info.id, move || wake_app(&wake)).map(|watch| {
+            watch.set_volume(if quiet { 0.0 } else { 1.0 });
+            Watching { info, watch, picture, full, quiet, ended: None }
+        });
     }
 
     /// Go back one step: out of the whole window, then to not watching.
@@ -272,6 +279,8 @@ fn screen(ui: &mut Ui, s: &mut Session, all: Rect) {
         ui.painter().text(all.center(), Align2::CENTER_CENTER, text, theme::semibold(15.0), Color32::WHITE);
     }
     let full = w.full;
+    let (quiet, sound) = (w.quiet, w.watch.has_sound());
+    let mut switch = false;
     let mut act = whole.double_clicked().then_some(false);
     let idle = Duration::from_secs_f32(ui.input(|i| i.pointer.time_since_last_movement()).clamp(0.0, 1e6));
     if !full || idle < BUTTONS {
@@ -280,11 +289,12 @@ fn screen(ui: &mut Ui, s: &mut Session, all: Rect) {
         }
         let bar = Rect::from_min_size(all.min, egui::vec2(all.width(), 44.0));
         let dark = Color32::from_black_alpha(190);
-        let g = theme::line(ui, &text, theme::regular(13.0), Color32::WHITE, all.width() - 130.0);
+        let width = if sound { 116.0 } else { 80.0 };
+        let g = theme::line(ui, &text, theme::regular(13.0), Color32::WHITE, (all.width() - width - 50.0).max(0.0));
         let place = Rect::from_min_size(all.min + egui::vec2(8.0, 8.0), g.size() + egui::vec2(20.0, 12.0));
         ui.painter().rect_filled(place, CornerRadius::same(8), dark);
         ui.painter().galley(place.center() - g.size() * 0.5, g, Color32::WHITE);
-        let buttons = Rect::from_min_max(Pos2::new(bar.right() - 80.0, bar.top() + 6.0), Pos2::new(bar.right() - 8.0, bar.top() + 38.0));
+        let buttons = Rect::from_min_max(Pos2::new(bar.right() - width, bar.top() + 6.0), Pos2::new(bar.right() - 8.0, bar.top() + 38.0));
         ui.painter().rect_filled(buttons, CornerRadius::same(8), dark);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(buttons.shrink2(egui::vec2(2.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = 4.0;
@@ -295,6 +305,15 @@ fn screen(ui: &mut Ui, s: &mut Session, all: Rect) {
         if theme::icon_button(&mut child, symbol, tip, Color32::WHITE).clicked() {
             act = Some(false);
         }
+        if sound {
+            let (symbol, tip) = if quiet { (icon::SPEAKER_SLASH, tr("Turn its sound on")) } else { (icon::SPEAKER_HIGH, tr("Turn its sound off")) };
+            switch = theme::icon_button(&mut child, symbol, tip, Color32::WHITE).clicked();
+        }
+    }
+    if let Some(w) = s.video.watching.as_mut().filter(|_| switch) {
+        w.quiet = !w.quiet;
+        w.watch.set_volume(if w.quiet { 0.0 } else { 1.0 });
+        ui.ctx().request_repaint();
     }
     match (act, &mut s.video.watching) {
         (Some(true), watching) => *watching = None,
@@ -354,6 +373,9 @@ pub fn mine(ui: &mut Ui, s: &mut Session) {
                 ui.label(RichText::new(status).size(12.0).color(MUTED));
             });
         });
+        if let Some(why) = m.share.silent() {
+            ui.add(egui::Label::new(RichText::new(problem(&why)).size(12.0).color(theme::AMBER)).wrap());
+        }
         let text = theme::with_icon(icon::STOP, tr("Stop sharing"), 13.0, TEXT);
         stop = ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text).fill(DANGER.gamma_multiply(0.55))).clicked();
     });
@@ -384,7 +406,7 @@ pub fn button(ui: &mut Ui, s: &mut Session) {
         let _ = tx.send(duskhope_client_core::sources());
         wake_app(&ctx);
     });
-    s.video.picker = Some(Picker { sources, found: None });
+    s.video.picker = Some(Picker { sources, found: None, sound: false });
 }
 
 #[cfg(not(target_os = "android"))]
@@ -427,13 +449,19 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             }
         }
         ui.add_space(6.0);
+        if s.client.supports_shared_sound() {
+            ui.visuals_mut().widgets.inactive.bg_fill = BG;
+            ui.checkbox(&mut p.sound, tr("Share what the computer plays too"));
+            ui.add_space(6.0);
+        }
         close = ui.add_sized([340.0, 34.0], egui::Button::new(tr("Cancel"))).clicked();
     });
     if let Some(source) = picked {
         let what = source.name.clone();
         let wake = ctx.clone();
+        let sound = p.sound;
         s.video.problem = None;
-        s.video.mine = s.client.share(source, move || wake_app(&wake)).map(|share| Mine { share, what });
+        s.video.mine = s.client.share(source, sound, move || wake_app(&wake)).map(|share| Mine { share, what });
         close = true;
     }
     if close || modal.should_close() {

@@ -1,10 +1,13 @@
 use std::{
     collections::VecDeque,
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
-use duskhope_protocol::video::{picture_head, VideoKind, VideoNote, VideoReq, MAX_PICTURE};
+use duskhope_protocol::video::{picture_head, sound_head, VideoKind, VideoNote, VideoReq, MAX_PICTURE, MAX_SOUND};
 use parking_lot::{Condvar, Mutex};
 use tokio::{
     io::AsyncWriteExt,
@@ -12,6 +15,7 @@ use tokio::{
 };
 
 use super::{
+    listen::listen,
     picture::{Encoder, Image},
     screen::{self, Capture, Source},
     NoWay, PAUSE, SILENCE, TRIES,
@@ -123,7 +127,11 @@ struct Inner {
     news: Condvar,
     stop: Notify,
     wake: Box<dyn Fn() + Send + Sync>,
-    kbps: std::sync::atomic::AtomicU32,
+    kbps: AtomicU32,
+    /// Pieces of sound on their way to the connection.
+    sounds: AtomicU32,
+    /// Why there is no sound, though it was asked for.
+    silent: Mutex<Option<String>>,
 }
 
 impl Inner {
@@ -155,7 +163,13 @@ pub struct Share {
     inner: Arc<Inner>,
 }
 
-type Outgoing = (u32, Vec<u8>, bool);
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Picture { key: bool },
+    Sound,
+}
+
+type Outgoing = (u32, Vec<u8>, What);
 
 impl Share {
     pub(crate) fn new(
@@ -164,13 +178,20 @@ impl Share {
         place: Arc<Mutex<Place>>,
         shared: Arc<Shared>,
         source: Source,
+        sound: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let state = State { status: ShareStatus::Starting, stopped: false, line: 0, note: VideoNote::default() };
-        let inner = Arc::new(Inner { state: Mutex::new(state), news: Condvar::new(), stop: Notify::new(), wake: Box::new(wake), kbps: 0.into() });
+        let inner = Arc::new(Inner { state: Mutex::new(state), news: Condvar::new(), stop: Notify::new(), wake: Box::new(wake), kbps: 0.into(), sounds: 0.into(), silent: Mutex::default() });
         let (out, pictures) = mpsc::unbounded_channel();
         let (ready_tx, ready) = tokio::sync::oneshot::channel();
         let max_kbps = shared.video_kbps.load(Ordering::Relaxed);
+        if sound {
+            let (inner, out) = (inner.clone(), out.clone());
+            if let Err(e) = std::thread::Builder::new().name("sound-tx".into()).spawn(move || play_along(&inner, &out)) {
+                tracing::error!("no thread for the sound: {e}");
+            }
+        }
         {
             let (inner, source) = (inner.clone(), source.clone());
             let run = move || {
@@ -200,6 +221,11 @@ impl Share {
 
     pub fn status(&self) -> ShareStatus {
         self.inner.state.lock().status.clone()
+    }
+
+    /// Why the others don't hear the computer, though they were meant to.
+    pub fn silent(&self) -> Option<String> {
+        self.inner.silent.lock().clone()
     }
 
     /// What it may take now, for tests and the log.
@@ -253,13 +279,20 @@ async fn exchange(on: &Inner, sock: Conn, line: u32, pictures: &mut mpsc::Unboun
         }
     };
     let send = async {
-        while let Some((of, picture, key)) = pictures.recv().await {
+        while let Some((of, picture, what)) = pictures.recv().await {
+            if what == What::Sound {
+                on.sounds.fetch_sub(1, Ordering::Relaxed);
+            }
             if of != line {
                 continue;
             }
             // Without the flush, TLS keeps the end back when the connection is full, until the next picture.
             let sent = async {
-                wr.write_all(&picture_head(key, picture.len())).await?;
+                let head = match what {
+                    What::Picture { key } => picture_head(key, picture.len()),
+                    What::Sound => sound_head(picture.len()),
+                };
+                wr.write_all(&head).await?;
                 wr.write_all(&picture).await?;
                 wr.flush().await
             };
@@ -293,6 +326,48 @@ fn produce(on: &Inner, source: &Source, max_kbps: u32, ready: tokio::sync::onesh
             s.line
         };
         stream(on, line, screen::open(source)?.as_mut(), max_kbps, started, out)?;
+    }
+}
+
+/// Sends what the computer plays, while somebody watches.
+fn play_along(on: &Arc<Inner>, out: &mpsc::UnboundedSender<Outgoing>) {
+    /// More only wait when the connection is stuck. Then they are too late anyway.
+    const WAITING: u32 = 25;
+    loop {
+        {
+            let mut s = on.state.lock();
+            while !s.stopped && s.note.viewers == 0 {
+                on.news.wait(&mut s);
+            }
+            if s.stopped {
+                return;
+            }
+        }
+        let mut encoder = match SoundEncoder::new() {
+            Ok(e) => e,
+            Err(e) => return tracing::error!("{e}"),
+        };
+        let (to, out) = (on.clone(), out.clone());
+        let heard = move |some: &[f32]| {
+            encoder.push(some, |piece| {
+                let line = to.state.lock().line;
+                if line != 0 && to.sounds.load(Ordering::Relaxed) < WAITING {
+                    to.sounds.fetch_add(1, Ordering::Relaxed);
+                    let _ = out.send((line, piece.to_vec(), What::Sound));
+                }
+            });
+        };
+        let _listening = match listen(Box::new(heard)) {
+            Ok(l) => l,
+            Err(e) => {
+                *on.silent.lock() = Some(e);
+                return (on.wake)();
+            }
+        };
+        let mut s = on.state.lock();
+        while !s.stopped && s.note.viewers > 0 {
+            on.news.wait(&mut s);
+        }
     }
 }
 
@@ -359,9 +434,43 @@ fn stream(on: &Inner, line: u32, capture: &mut dyn Capture, max_kbps: u32, start
             last_key = Some(now);
         }
         pace.sent(picture.len(), Instant::now());
-        if out.send((line, picture, key)).is_err() {
+        if out.send((line, picture, What::Picture { key })).is_err() {
             return Ok(());
         }
+    }
+}
+
+/// Makes pieces of 20 ms out of sound in stereo.
+struct SoundEncoder {
+    opus: audiopus::coder::Encoder,
+    rest: Vec<f32>,
+}
+
+impl SoundEncoder {
+    const PIECE: usize = 2 * duskhope_protocol::FRAME_SAMPLES;
+
+    fn new() -> Result<Self, String> {
+        use audiopus::{coder::Encoder, Application, Bitrate, Channels, SampleRate};
+        let mut opus = Encoder::new(SampleRate::Hz48000, Channels::Stereo, Application::Audio).map_err(|e| e.to_string())?;
+        opus.set_bitrate(Bitrate::BitsPerSecond(128_000)).map_err(|e| e.to_string())?;
+        Ok(Self { opus, rest: Vec::new() })
+    }
+
+    fn push(&mut self, some: &[f32], mut to: impl FnMut(&[u8])) {
+        self.rest.extend_from_slice(some);
+        let whole = self.rest.len() - self.rest.len() % Self::PIECE;
+        let mut buf = [0; MAX_SOUND];
+        for piece in self.rest[..whole].as_chunks::<{ Self::PIECE }>().0 {
+            // Silence takes nothing.
+            if piece.iter().all(|s| s.abs() < 1e-5) {
+                continue;
+            }
+            match self.opus.encode_float(piece, &mut buf) {
+                Ok(n) => to(&buf[..n]),
+                Err(e) => tracing::warn!("sound: {e}"),
+            }
+        }
+        self.rest.drain(..whole);
     }
 }
 

@@ -23,6 +23,7 @@ use duskhope_protocol::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
 };
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
@@ -74,6 +75,10 @@ struct Args {
     /// --files-dir (also DUSKHOPE_HISTORY).
     #[arg(long, env = "DUSKHOPE_HISTORY", default_value_t = 200)]
     history: usize,
+    /// Messages kept per channel that people can still search for (also DUSKHOPE_OLDER). No effect when
+    /// --history is 0.
+    #[arg(long, env = "DUSKHOPE_OLDER", default_value_t = 10_000)]
+    older: usize,
     /// Kilobits per second that sharing a screen or camera may take for each person who shares, and that again
     /// for everyone who watches; 0 turns it off (also DUSKHOPE_VIDEO_KBPS).
     #[arg(long, env = "DUSKHOPE_VIDEO_KBPS", default_value_t = 4000)]
@@ -106,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
     if let (false, Some(key)) = (roster.has_admin(), roster.admin_key()) {
         warn!("no admin yet. Make an account in the app, then enter this admin key there: {key}");
     }
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, roster, args.video_kbps));
+    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, args.older, roster, args.video_kbps));
     state.write_status(0);
 
     voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
@@ -236,10 +241,14 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
 }
 
 /// Hashing takes much memory, so not too many at once.
-static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static HASHING: Semaphore = Semaphore::const_new(2);
+/// Nor should searching take all of the processor.
+static SEARCHING: Semaphore = Semaphore::const_new(2);
+/// The longest text to search for, in characters.
+const MAX_SEARCH: usize = 100;
 
-async fn slowly<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
-    let _turn = HASHING.acquire().await?;
+async fn slowly<T: Send + 'static>(turns: &Semaphore, work: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+    let _turn = turns.acquire().await?;
     Ok(tokio::task::spawn_blocking(work).await?)
 }
 
@@ -253,7 +262,7 @@ async fn who(state: &State, peer: SocketAddr, name: &str, secret: Option<String>
         if state.logins.attempt(peer.ip(), false, std::time::Instant::now()) == Login::Blocked {
             return Err("too many wrong passwords, try again in a minute".into());
         }
-        if !slowly(move || roster::verify(&secret, &hash)).await.map_err(|e| e.to_string())? {
+        if !slowly(&HASHING, move || roster::verify(&secret, &hash)).await.map_err(|e| e.to_string())? {
             return Err("wrong account password".into());
         }
         state.logins.forgive(peer.ip());
@@ -268,7 +277,7 @@ async fn set_secret(state: &State, session: &Session, secret: String) -> Result<
     if secret.chars().count() < MIN_SECRET_LEN || secret.len() > MAX_SECRET_LEN {
         return Err("the password is too short or too long".into());
     }
-    let hash = slowly(move || roster::hash(&secret)).await.and_then(|h| h).map_err(|e| e.to_string())?;
+    let hash = slowly(&HASHING, move || roster::hash(&secret)).await.and_then(|h| h).map_err(|e| e.to_string())?;
     state.set_secret(session, hash)
 }
 
@@ -334,8 +343,9 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 ClientMsg::UseKey(key) => {
                     session.tx.send(ServerMsg::KeyUsed(state.use_key(&session, &key)));
                 }
-                ClientMsg::AddChannel { name, access } => state.add_channel(&session, &name, access),
-                ClientMsg::EditChannel { id, name, access } => state.edit_channel(&session, id, &name, access),
+                ClientMsg::AddChannel { name, access } => state.put_channel(&session, None, &name, access, None),
+                ClientMsg::EditChannel { id, name, access } => state.put_channel(&session, Some(id), &name, access, None),
+                ClientMsg::PutChannel { id, name, access, parent } => state.put_channel(&session, id, &name, access, Some(parent)),
                 ClientMsg::DropChannel(id) => state.drop_channel(&session, id),
                 ClientMsg::Move { user, channel } => state.move_other(&session, user, channel),
                 ClientMsg::Kick { user, reason } => state.remove(&session, user, &reason, None),
@@ -344,6 +354,26 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 ClientMsg::SetRole { account, role } => state.set_role(&session, &account, role),
                 ClientMsg::DropAccount(account) => state.drop_account(&session, &account),
                 ClientMsg::People => state.people(&session),
+                ClientMsg::EditLine { id, text } => {
+                    if text.len() > MAX_CHAT_LEN {
+                        session.tx.send(ServerMsg::Error(format!("message not sent: longer than {MAX_CHAT_LEN} bytes")));
+                    } else if !text.trim().is_empty() {
+                        state.edit_line(&session, id, text);
+                    }
+                }
+                ClientMsg::DropLine(id) => state.drop_line(&session, id),
+                ClientMsg::React { id, emoji, on } => state.react(&session, id, &emoji, on),
+                ClientMsg::Search { text, before } => {
+                    let text: String = text.chars().take(MAX_SEARCH).collect();
+                    let (all, me) = (state.all_said(&session), session.owner());
+                    let found = slowly(&SEARCHING, move || {
+                        let (lines, more) = history::search(&all, &text, before, &me);
+                        ServerMsg::Found { text, lines, more }
+                    });
+                    session.tx.send(found.await?);
+                }
+                ClientMsg::Around(id) => state.around(&session, id),
+                ClientMsg::DropFile(id) => state.drop_file(&session, id),
             }
         }
     };

@@ -4,23 +4,108 @@
 //! also where the side that somebody is heard from is applied.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
-use duskhope_protocol::{UserId, FRAME_SAMPLES};
+use duskhope_protocol::{ShareId, UserId, FRAME_SAMPLES};
 
 use crate::sound::{limit, Player};
 
-/// Frames to collect before starting playback of a talk spurt (jitter buffer depth).
+/// Frames to collect before a talk spurt is played, on a connection that is even, and at most.
 const PREBUFFER: usize = 2;
-/// Queue length above which we drop old audio to cap latency.
-const MAX_QUEUED: usize = 8;
+const MAX_PREBUFFER: usize = 12;
+/// This many frames more than that, and old audio is dropped to cap latency.
+const MAX_EXTRA: usize = 6;
 /// Hard limit on queued packets (1 s), for when nothing is playing them.
 const MAX_WAITING: usize = 50;
 /// A sequence jump larger than this is treated as silence, not loss.
 const MAX_GAP: u64 = 5;
 const SPEAKING_HOLD: Duration = Duration::from_millis(200);
+
+/// How unevenly somebody's packets arrive, and so how many frames have to wait before they are played.
+struct Jitter {
+    /// The least and the most delay in this talk spurt, in ms, against a clock that starts anywhere.
+    spurt: Option<(f64, f64)>,
+    last: Option<Instant>,
+    started: Instant,
+    frames: usize,
+    /// The most that was needed since `since`.
+    needed: usize,
+    since: Instant,
+}
+
+impl Jitter {
+    const FRAME_MS: f64 = 20.0;
+    /// Nothing for so long is silence, or the connection stood still. If it did, what comes next comes all
+    /// at once, and that shows below.
+    const PAUSE: Duration = Duration::from_millis(150);
+    /// How long it has to go better before less waits.
+    const CALM: Duration = Duration::from_secs(8);
+
+    fn new(now: Instant) -> Self {
+        Self { spurt: None, last: None, started: now, frames: PREBUFFER, needed: PREBUFFER, since: now }
+    }
+
+    fn arrived(&mut self, seq: u64, now: Instant) {
+        let delay = (now - self.started).as_secs_f64() * 1000.0 - seq as f64 * Self::FRAME_MS;
+        if self.last.replace(now).is_none_or(|l| now - l >= Self::PAUSE) {
+            self.spurt = None;
+        }
+        let (least, most) = self.spurt.map_or((delay, delay), |(a, b)| (a.min(delay), b.max(delay)));
+        self.spurt = Some((least, most));
+        // A few ms are only the clocks.
+        let frames = 1 + ((most - least - 4.0).max(0.0) / Self::FRAME_MS).ceil() as usize;
+        self.needed = self.needed.max(frames.clamp(PREBUFFER, MAX_PREBUFFER));
+        self.frames = self.frames.max(self.needed);
+        if now - self.since >= Self::CALM {
+            // One at a time: it may have been bad for a reason that comes back.
+            if self.needed < self.frames {
+                self.frames -= 1;
+            }
+            (self.needed, self.since, self.spurt) = (PREBUFFER, now, None);
+        }
+    }
+}
+
+/// The sound of a shared screen, on its way to our speakers. It comes in order, but not evenly.
+pub struct Stream {
+    pcm: VecDeque<[f32; 2]>,
+    playing: bool,
+    pub volume: f32,
+    /// Any has come.
+    pub came: bool,
+}
+
+impl Default for Stream {
+    fn default() -> Self {
+        Self { pcm: VecDeque::new(), playing: false, volume: 1.0, came: false }
+    }
+}
+
+impl Stream {
+    const START: usize = 5 * FRAME_SAMPLES;
+    const MOST: usize = 25 * FRAME_SAMPLES;
+
+    pub fn push(&mut self, some: &[f32]) {
+        self.came = true;
+        self.pcm.extend(some.as_chunks::<2>().0);
+        if self.pcm.len() > Self::MOST {
+            self.pcm.drain(..self.pcm.len() - Self::START);
+        }
+    }
+
+    fn mix_into(&mut self, out: &mut [f32]) {
+        self.playing = self.pcm.len() >= if self.playing { 1 } else { Self::START };
+        if !self.playing {
+            return;
+        }
+        for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(self.pcm.drain(..self.pcm.len().min(FRAME_SAMPLES))) {
+            o[0] += s[0] * self.volume;
+            o[1] += s[1] * self.volume;
+        }
+    }
+}
 
 struct Peer {
     dec: audiopus::coder::Decoder,
@@ -29,6 +114,13 @@ struct Peer {
     starve: u32,
     last_rx: Instant,
     side: Side,
+    jitter: Jitter,
+    /// Frames of playback since the first of a talk spurt came.
+    waited: usize,
+    /// How many frames after it came this talk spurt is played.
+    depth: usize,
+    /// The fewest that waited in the last while, and for how many frames we have looked.
+    spare: (usize, u32),
 }
 
 /// Lets a voice come from one side, the way we hear it: later, duller and quieter in the other ear.
@@ -62,14 +154,18 @@ impl Side {
 }
 
 impl Peer {
-    fn new() -> Option<Self> {
+    fn new(now: Instant) -> Option<Self> {
         Some(Self {
             dec: audiopus::coder::Decoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Mono).ok()?,
             q: BTreeMap::new(),
             next: None,
             starve: 0,
-            last_rx: Instant::now(),
+            last_rx: now,
             side: Side::default(),
+            jitter: Jitter::new(now),
+            waited: 0,
+            depth: 0,
+            spare: (usize::MAX, 0),
         })
     }
 
@@ -93,18 +189,41 @@ impl Peer {
         }
     }
 
+    /// If for a second more waited than has to, leave a frame out, so that we hear people earlier again.
+    fn hurry(&mut self, out: &mut [f32]) {
+        const LOOK: u32 = 50;
+        self.spare = (self.spare.0.min(self.q.len()), self.spare.1 + 1);
+        if self.spare.1 < LOOK {
+            return;
+        }
+        let (least, _) = std::mem::replace(&mut self.spare, (usize::MAX, 0));
+        let Some(next) = self.next.filter(|_| least > self.jitter.frames) else { return };
+        if let Some(pkt) = self.q.remove(&next) {
+            // The decoder has to hear it, or it would click.
+            self.decode(Some(&pkt), out, false);
+            self.next = Some(next + 1);
+            self.depth = self.depth.saturating_sub(1);
+        }
+    }
+
     fn pull(&mut self, out: &mut [f32]) -> bool {
         if self.next.is_none() {
-            if self.q.len() < PREBUFFER {
+            // What is shorter than that must be heard too.
+            self.waited += usize::from(!self.q.is_empty());
+            if self.q.len() < self.jitter.frames && self.waited <= self.jitter.frames {
                 return false;
             }
+            self.depth = self.waited.max(self.q.len());
+            (self.waited, self.spare) = (0, (usize::MAX, 0));
             self.next = self.q.keys().next().copied();
         }
-        while self.q.len() > MAX_QUEUED {
+        while self.q.len() > self.jitter.frames + MAX_EXTRA {
             self.q.pop_first();
             self.next = self.q.keys().next().copied();
         }
-        let next = self.next.unwrap();
+        self.hurry(out);
+        // Nobody spoke for a while, or there was nothing to play: see above.
+        let Some(next) = self.next else { return false };
         while let Some(e) = self.q.first_entry() {
             if *e.key() < next {
                 e.remove();
@@ -123,6 +242,12 @@ impl Peer {
                 self.next = Some(k);
                 return self.pull(out);
             }
+            // It got worse in the middle of a sentence. Wait for this one: it may only be late, and so may
+            // those after it.
+            if self.depth < self.jitter.frames {
+                self.depth += 1;
+                return self.decode(None, out, false);
+            }
             // Loss: recover from in-band FEC of the following packet when it is the very
             // next one, otherwise conceal.
             self.next = Some(next + 1);
@@ -137,6 +262,7 @@ impl Peer {
         }
         // Underrun: wait briefly, then re-prime the jitter buffer.
         self.starve += 1;
+        self.depth += 1;
         if self.starve > 3 {
             self.next = None;
             self.starve = 0;
@@ -152,6 +278,8 @@ pub struct Mixer {
     pub(crate) volumes: HashMap<UserId, f32>,
     /// From which side people are heard, -1 to 1, where that is not the middle.
     pub(crate) places: HashMap<UserId, f32>,
+    /// What comes with the shared screens that we watch.
+    pub(crate) streams: HashMap<ShareId, Stream>,
     /// Our own soundboard clips, played back locally so we hear them too.
     pub(crate) sounds: Player,
     /// Apart from the soundboard, whose volume and "stop all" are not meant for these.
@@ -160,14 +288,19 @@ pub struct Mixer {
 
 impl Mixer {
     pub fn push(&mut self, user: UserId, seq: u64, opus: &[u8]) {
+        self.push_at(user, seq, opus, Instant::now());
+    }
+
+    fn push_at(&mut self, user: UserId, seq: u64, opus: &[u8], now: Instant) {
         let peer = match self.peers.entry(user) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(v) => match Peer::new() {
+            std::collections::hash_map::Entry::Vacant(v) => match Peer::new(now) {
                 Some(p) => v.insert(p),
                 None => return,
             },
         };
-        peer.last_rx = Instant::now();
+        peer.last_rx = now;
+        peer.jitter.arrived(seq, now);
         peer.q.insert(seq, opus.to_vec());
         // Playback normally empties this; without a working speaker nothing does.
         while peer.q.len() > MAX_WAITING {
@@ -206,6 +339,7 @@ impl Mixer {
                 });
             }
         }
+        self.streams.values_mut().for_each(|s| s.mix_into(out));
         if self.sounds.active() || self.cues.active() {
             pcm.fill(0.0);
             self.sounds.mix_into(&mut pcm);
@@ -236,6 +370,98 @@ mod tests {
         let mut out = [0f32; FRAME_SAMPLES * 2];
         m.mix_frame(&mut out);
         assert!(out.iter().any(|s| s.abs() > 0.05));
+    }
+
+    /// Plays packets that arrive with these delays, in ms, and returns for each second how many frames of
+    /// it were missing or came too late, and how many waited at its end.
+    fn heard(delays: impl Iterator<Item = u64>) -> Vec<(usize, usize)> {
+        let start = Instant::now();
+        let packet = &tone()[5];
+        let mut arrivals: Vec<(u64, u64)> = delays.enumerate().map(|(i, d)| (i as u64 * 20 + d, i as u64)).collect();
+        let end = arrivals.len() as u64 * 20;
+        arrivals.sort_unstable();
+        let (mut m, mut out) = (Mixer::default(), [0f32; FRAME_SAMPLES * 2]);
+        let mut arrivals = arrivals.into_iter().peekable();
+        let (mut seconds, mut missing) = (Vec::new(), 0);
+        for ms in (0..end).step_by(20) {
+            while let Some((at, seq)) = arrivals.next_if(|(at, _)| *at <= ms) {
+                missing += usize::from(m.peers.get(&7).and_then(|p| p.next).is_some_and(|next| seq < next));
+                m.push_at(7, seq, packet, start + Duration::from_millis(at));
+            }
+            m.mix_frame(&mut out);
+            missing += usize::from(crate::rms(&out) < 0.001);
+            if ms % 1000 == 980 {
+                seconds.push((std::mem::take(&mut missing), m.peers[&7].q.len()));
+            }
+        }
+        seconds
+    }
+
+    #[test]
+    fn an_even_connection_is_not_made_to_wait() {
+        let all = heard((0..500).map(|i| 30 + i % 3));
+        assert!(all[1..].iter().all(|(missing, waiting)| *missing == 0 && *waiting <= PREBUFFER), "{all:?}");
+    }
+
+    #[test]
+    fn a_bad_connection_gets_more_time_and_a_good_one_less_again() {
+        // Every packet is up to 110 ms late, for 20 seconds. Then all is well.
+        let late = |i: u64| if i < 1000 { 30 + i * 37 % 111 } else { 30 };
+        let all = heard((0..6000).map(late));
+        let missing = |s: std::ops::Range<usize>| all[s].iter().map(|(m, _)| m).sum::<usize>();
+        assert!(missing(3..19) <= 2, "{all:?}");
+        // What comes in time again shows how long we waited.
+        assert!(all[21].1 >= 4, "{all:?}");
+        assert!(all[119].1 <= PREBUFFER + 1, "{all:?}");
+        assert!(missing(25..120) <= 2, "{all:?}");
+    }
+
+    #[test]
+    fn silence_is_not_a_bad_connection() {
+        let mut j = Jitter::new(Instant::now());
+        let start = j.started;
+        // TeamSpeak does not count while nobody speaks.
+        for seq in 0..200u64 {
+            j.arrived(seq, start + Duration::from_millis(seq * 20 + seq / 20 * 400));
+        }
+        assert_eq!(j.frames, PREBUFFER);
+        // It stood still, and then all of it came at once.
+        for seq in 200..220 {
+            j.arrived(seq, start + Duration::from_millis(210 * 20 + 9 * 400 + 200));
+        }
+        assert!(j.frames >= 10, "{}", j.frames);
+    }
+
+    #[test]
+    fn a_short_word_is_heard_on_a_bad_connection_too() {
+        let mut m = Mixer::default();
+        m.push(7, 0, &tone()[5]);
+        m.peers.get_mut(&7).unwrap().jitter.frames = MAX_PREBUFFER;
+        let mut out = [0f32; FRAME_SAMPLES * 2];
+        let heard = (0..MAX_PREBUFFER + 2).any(|_| {
+            m.mix_frame(&mut out);
+            crate::rms(&out) > 0.001
+        });
+        assert!(heard);
+    }
+
+    #[test]
+    fn the_sound_of_a_screen_waits_a_little_and_keeps_its_sides() {
+        let mut m = Mixer::default();
+        let mut out = [0f32; FRAME_SAMPLES * 2];
+        let piece: Vec<f32> = (0..FRAME_SAMPLES).flat_map(|_| [0.3, 0.1]).collect();
+        for i in 1..=5 {
+            m.mix_frame(&mut out);
+            assert!(out.iter().all(|s| *s == 0.0));
+            m.streams.entry(1).or_default().push(&piece);
+            assert_eq!(m.streams[&1].pcm.len(), i * FRAME_SAMPLES);
+        }
+        m.mix_frame(&mut out);
+        assert_eq!(&out[..2], &[0.3, 0.1]);
+        for _ in 0..100 {
+            m.streams.get_mut(&1).unwrap().push(&piece);
+        }
+        assert!(m.streams[&1].pcm.len() <= Stream::MOST, "nobody wants to hear it that late");
     }
 
     fn tone() -> Vec<Vec<u8>> {

@@ -53,8 +53,11 @@ connection broke is kept for a short while, so that they can go on where they we
 ## Shared files
 
 One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storage-mib`); further
-uploads are refused. The newest 1000 files are listed at login. Files stay on disk after a restart and still count, though they are no longer
-listed: delete them from the files directory (`/data/files` in Docker) and restart to free the space.
+uploads are refused. The newest 1000 files are listed at login, also after a restart: `file-list.json` in the
+files directory (`/data/files` in Docker) says what they are. Whoever shared a file can delete it in the app, and so
+can moderators and admins. That frees the space, and so does deleting the channel.
+
+Files from before version 0.4.0 are not in the list, but still count. Delete those by hand and restart to free the space.
 
 ## Shared screens
 
@@ -67,10 +70,14 @@ connection sees fewer pictures; the others and the voice are not held up.
 
 ## Chat history
 
-The server keeps the last 200 messages of each channel and sends them to people who enter it. They are
-stored unencrypted in `chat-history` in the files directory, readable only by the server's user, and are
-there again after a restart. `DUSKHOPE_HISTORY` (or `--history`) sets another number; `0` keeps none and
-deletes what was stored. A channel that is renamed in the app keeps its history; one that is renamed in
+People who enter a channel are sent its last 200 messages. `DUSKHOPE_HISTORY` (or `--history`) sets another
+number; `0` keeps none and deletes what was stored. The server keeps 10,000 messages of each channel for
+searching, or as many as `DUSKHOPE_OLDER` (`--older`) says.
+
+They are stored unencrypted in `chat-log` in the files directory, readable only by the server's user, and are there
+again after a restart. Versions before 0.4.0 used `chat-history`, which is taken over once. A message that was deleted
+or changed can't be seen by anybody any more, but its old text stays in the file until the server tidies it up, at the
+latest when it is restarted. A channel that is renamed in the app keeps its history; one that is renamed in
 `DUSKHOPE_CHANNELS` loses it.
 
 ## TLS

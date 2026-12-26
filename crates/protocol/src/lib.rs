@@ -7,6 +7,7 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod text;
 pub mod video;
 pub mod voice;
 
@@ -21,6 +22,8 @@ pub type UserId = u32;
 pub type ChannelId = u32;
 pub type FileId = u64;
 pub type ShareId = u32;
+/// Of a message. Later ones have higher numbers, also after a restart of the server.
+pub type LineId = u64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelInfo {
@@ -60,7 +63,9 @@ pub struct OldLine {
 /// * 1: away and history
 /// * 2: accounts, roles, channels that change, moderation, taking up a lost session again, and who is muted
 /// * 3: sharing the screen or a camera
-pub const LEVEL: u8 = 3;
+/// * 4: messages that can be changed, deleted, reacted to and searched for, channels inside others, files that
+///   outlive a restart of the server, and the sound of the computer with a shared screen
+pub const LEVEL: u8 = 4;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -121,6 +126,58 @@ pub struct Channel {
     pub open_to_us: bool,
     /// Only admins are told the details.
     pub access: Option<Access>,
+}
+
+/// Level 4. A channel, and the one it is in. Those inside follow it, before the next one beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Branch {
+    pub channel: Channel,
+    pub parent: Option<ChannelId>,
+}
+
+/// How deep channels can be inside others.
+pub const MAX_DEPTH: usize = 4;
+
+/// Level 4. Who reacted to a message with one emoji.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    /// By name, the first one first.
+    pub by: Vec<String>,
+}
+
+/// The longest reaction, in bytes: some emoji are made of several.
+pub const MAX_EMOJI_LEN: usize = 32;
+
+/// Level 4. A message as one person sees it, or a shared file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub id: LineId,
+    /// By name: they may be gone.
+    pub from: String,
+    pub text: String,
+    pub ts_ms: u64,
+    pub file: Option<FileInfo>,
+    /// We wrote it, so we may change it.
+    pub ours: bool,
+    pub edited: bool,
+    pub reactions: Vec<Reaction>,
+}
+
+/// Level 4. What happened to a message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Change {
+    Text(String),
+    Gone,
+    Reactions(Vec<Reaction>),
+}
+
+/// Level 4. A file, and who shared it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shared {
+    pub file: FileInfo,
+    pub by: String,
+    pub ours: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,6 +253,19 @@ pub enum ClientMsg {
     People,
     /// Whenever it changes. At first nothing is.
     Muted(Muted),
+    // The rest is level 4. Messages are those of the channel we are in.
+    /// Change a channel, or make one, inside another or not.
+    PutChannel { id: Option<ChannelId>, name: String, access: Access, parent: Option<ChannelId> },
+    EditLine { id: LineId, text: String },
+    /// Ours, or as a moderator anybody's. A file goes with it.
+    DropLine(LineId),
+    React { id: LineId, emoji: String, on: bool },
+    /// Look for messages, also those that are older than what we were sent. Answered by [`ServerMsg::Found`].
+    Search { text: String, before: Option<LineId> },
+    /// Ask for a message and those around it, for [`ServerMsg::Around`].
+    Around(LineId),
+    /// Ours, or as a moderator anybody's.
+    DropFile(FileId),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +317,22 @@ pub enum ServerMsg {
     ShareStarted(video::ShareInfo),
     /// Leaving the channel ends all of them for us, without this.
     ShareEnded(ShareId),
+    // The rest is level 4.
+    /// In place of [`ServerMsg::Chat`] and [`ServerMsg::FileShared`].
+    Said { from: UserId, channel: ChannelId, line: Line },
+    /// In place of [`ServerMsg::History`]. Of what we have from this time on, the rest is gone.
+    Lines { channel: ChannelId, lines: Vec<Line> },
+    /// To those in the channel.
+    Changed { channel: ChannelId, id: LineId, change: Change },
+    /// The newest first.
+    Found { text: String, lines: Vec<Line>, more: bool },
+    /// The oldest first. Empty if the message is gone.
+    Around { id: LineId, lines: Vec<Line> },
+    /// In place of [`ServerMsg::Channels`].
+    Tree(Vec<Branch>),
+    /// After the welcome, whose list does not say who shared them.
+    Files(Vec<Shared>),
+    FilesGone(Vec<FileId>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

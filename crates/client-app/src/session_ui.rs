@@ -62,6 +62,8 @@ pub struct Panels {
     /// The settings are open, at this section.
     pub page: Option<Section>,
     pub devices: Devices,
+    /// This key is being chosen: waiting for it, and what was wrong with the last one.
+    pub choosing: Option<(crate::hotkeys::Voice, Option<&'static str>)>,
 }
 
 impl Panels {
@@ -830,7 +832,7 @@ fn talk_header(ui: &mut Ui, s: &mut Session, i: usize, panels: &mut Panels, narr
 }
 
 fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut Panels, narrow: bool) {
-    let mut download = None;
+    let (mut download, mut drop_file) = (None, None);
     let mut show_people = false;
     egui::Panel::top("channel").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| {
         let r = ui.max_rect();
@@ -878,11 +880,19 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                         }
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for f in files.iter().rev() {
-                                let from = if look { String::new() } else { s.name(f.from) };
-                                if file_row(ui, f, &from, 308.0, Color32::TRANSPARENT).clicked() {
-                                    download = Some((*f).clone());
-                                    ui.close();
-                                }
+                                let from = if look { String::new() } else { s.sharer(f) };
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    let may_drop = s.may_drop(f);
+                                    if file_row(ui, f, &from, if may_drop { 274.0 } else { 308.0 }, Color32::TRANSPARENT).clicked() {
+                                        download = Some((*f).clone());
+                                        ui.close();
+                                    }
+                                    if may_drop && theme::icon_button(ui, icon::TRASH, tr("Delete the file"), MUTED).clicked() {
+                                        drop_file = Some((*f).clone());
+                                        ui.close();
+                                    }
+                                });
                             }
                         });
                     });
@@ -899,6 +909,9 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
     });
     if show_people {
         manage::start(s, Question::People);
+    }
+    if let Some(file) = drop_file {
+        s.ask(Question::DropFile { file });
     }
     if let Some(f) = download {
         files::save(ui.ctx(), f);

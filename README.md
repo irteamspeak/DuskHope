@@ -87,8 +87,7 @@ connected (next to none) and with 10 clients and 1 speaking.
 the same voice, and with 5 people speaking it used more CPU in both runs. CPU varies a lot between runs,
 and with 30 clients and 1 speaking the two cannot be told apart.
 
-**Where it does less:** four fixed roles instead of TeamSpeak's fine-grained permissions; channels are a flat list,
-with no sub-channels; shared files drop off the list after a restart; no iOS client.
+**Where it does less:** four fixed roles instead of TeamSpeak's fine-grained permissions, and no iOS client.
 
 **Not measured:** latency, audio quality, chat, file transfer, the client apps, more than 30 clients,
 TeamSpeak 6, and TeamSpeak with unencrypted voice (the test clients always encrypt). Method and raw

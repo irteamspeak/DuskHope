@@ -19,6 +19,13 @@ back to its default.
 Voice activation is the default. For push-to-talk, pick it in the settings under **Voice and sound**, then
 hold `` ` `` in the client window.
 
+**Keys that work in games too**, in the same place, are for while another app is in front: one to hold for
+push-to-talk, one that mutes the microphone and one that deafens. An F key can be used alone, a letter or
+number needs Ctrl, Alt or Cmd with it. While connected, the key works only for DuskHope. Not on Android or Wayland.
+
+How long the app waits before it plays somebody's voice depends on how evenly it arrives: 40 ms on a good
+connection, up to 240 ms on a bad one, and less again once it gets better.
+
 In the same place:
 
 - **Reduce background noise** and **Cancel echo** clean up your microphone. Both are on. Turn the first
@@ -60,8 +67,12 @@ the app again. A game that takes the whole screen for itself ("exclusive fullscr
 
 On DuskHope servers, the button with the screen above the chat shares a screen or a window with your channel.
 While you share, a red box above your name says so and how many are watching, and has the button to stop.
-Changing the channel or leaving also stops it. Nothing is sent while nobody watches, and only pictures: the
-sound of the computer is not shared.
+Changing the channel or leaving also stops it. Nothing is sent while nobody watches.
+
+**Share what the computer plays too**, in the same dialog, sends the sound of all apps except DuskHope, so nobody
+hears themselves. It works on Windows 10 (version 2004 or newer) and macOS 13 or newer; on Linux and older
+systems only the picture is shared. Those who watch can turn it off with the speaker button on the picture. Server and
+viewers need DuskHope 0.4.0 or newer.
 
 Whoever shares has a small screen next to their name. Click it, or **Watch** above the chat, to see it; the
 button with the corners, or a double click, gives it the whole window. On Android you can watch, but not share.
@@ -91,6 +102,8 @@ notification shows that you are connected. Swiping the app away ends the call.
   [server.md](server.md#accounts-and-roles).
 - **Channels**: right click one, or press its three dots. A channel is open to everyone, to members, to
   moderators, or only to the people you choose. The first one is always open, because everyone starts there.
+  Channels can be inside others, up to four deep: pick **Inside of** when you edit one, or *Add a channel inside*.
+  Everyone may enter a channel that is open to them, whatever it is inside of. Deleting one deletes those inside it.
 - **Move, kick and ban**: click a person. *Members and bans*, under *Account*, is where bans are lifted.
 
 When the connection breaks, or you go from Wi-Fi to mobile data, the app connects again by itself and you
@@ -148,6 +161,9 @@ upgraded.
 
 - **Reply** with the arrow next to a message, or from its menu (right click, or hold it on a phone). The
   reply starts with a quote (`> Ali: …`), so people with TeamSpeak's own client can read it too.
+- **Change, delete, react**, on DuskHope servers: in the menu of the message. You can change what you wrote, and
+  delete it together with its file; moderators and admins can delete anybody's. Without an account, a message is
+  yours only until you disconnect. Click a reaction to add yours or take it back.
 - **Formatting**: `**bold**`, `*italic*`, `++underlined++`, `~~struck out~~`, `` `code` `` and
   `[name](https://…)`. Ctrl+B and Ctrl+I mark what is selected. Headings (`# `), quotes (`> `), lists and code
   blocks are shown too, and so is BBCode like `[b]bold[/b]` or `[color=red]…[/color]`. To a TeamSpeak server the
@@ -159,8 +175,8 @@ upgraded.
   servers keep none, so the app saves what it sees there on your device: up to 1,000 messages of every
   channel and person, not encrypted. What was written while you were away is not in it. Under *Settings →
   App* you can turn this off and delete everything saved.
-- **Search** with the magnifier above the chat, or Ctrl+F. It looks in the open chat only, in everything the
-  app has of it: messages, names of people and of files. Every word has to be there, in any order. Persian is
+- **Search** with the magnifier above the chat, or Ctrl+F. It looks in the open chat only: on DuskHope
+  servers in all that the server keeps of the channel, elsewhere in what the app has of it. It finds messages, names of people and of files. Every word has to be there, in any order. Persian is
   found however it was typed: ي or ی, with or without half-space and diacritics, and with any digits. Click a
   result to see it in the chat; Enter goes to the next older one, and Esc closes the search.
 - **Away**: click your own name to tell the others that you are away, and why. It also mutes you until you
@@ -193,7 +209,8 @@ Opening the app a second time shows the window that is already there. For two at
 
 The paper clip next to the message box shares files with the channel you are in. On a computer you can also drop
 them onto the window (not under Wayland, which our window library doesn't support for this). The others see the
-file in the chat, and the button above the chat lists everything shared in the channel.
+file in the chat, and the button above the chat lists everything shared in the channel, also after the server was
+restarted. There you can delete your own files, and moderators and admins anybody's.
 
 On TeamSpeak servers these are the channel's own files, and TeamSpeak's own client shows ours as a download too:
 

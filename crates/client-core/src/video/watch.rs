@@ -17,7 +17,11 @@ use super::{
     picture::{Decoder, Frame},
     NoWay, PAUSE, SILENCE, TRIES,
 };
-use crate::{dusk::{Door, Place}, transfer::LOST};
+use crate::{
+    dusk::{Door, Place},
+    mixer::Mixer,
+    transfer::LOST,
+};
 
 /// A picture that nobody took for this long means that nobody looks: the window is minimized, or the phone
 /// locked. Then nothing more is sent to us until somebody does.
@@ -39,6 +43,8 @@ struct Inner {
     status: Mutex<WatchStatus>,
     stop: Notify,
     wake: Box<dyn Fn() + Send + Sync>,
+    id: ShareId,
+    mixer: Arc<Mutex<Mixer>>,
 }
 
 impl Inner {
@@ -61,8 +67,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn new(rt: &tokio::runtime::Runtime, door: Arc<Door>, place: Arc<Mutex<Place>>, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let inner = Arc::new(Inner { frame: Mutex::default(), taken: Notify::new(), status: Mutex::new(WatchStatus::Waiting), stop: Notify::new(), wake: Box::new(wake) });
+    pub(crate) fn new(rt: &tokio::runtime::Runtime, door: Arc<Door>, place: Arc<Mutex<Place>>, mixer: Arc<Mutex<Mixer>>, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let inner = Arc::new(Inner { frame: Mutex::default(), taken: Notify::new(), status: Mutex::new(WatchStatus::Waiting), stop: Notify::new(), wake: Box::new(wake), id, mixer });
+        inner.mixer.lock().streams.entry(id).or_default();
         let on = inner.clone();
         rt.spawn(async move {
             tokio::select! {
@@ -80,6 +87,16 @@ impl Watch {
         Some(frame)
     }
 
+    /// How loud we hear it, 0 to 1.
+    pub fn set_volume(&self, volume: f32) {
+        self.inner.mixer.lock().streams.entry(self.id).or_default().volume = volume;
+    }
+
+    /// Whether any sound has come with it.
+    pub fn has_sound(&self) -> bool {
+        self.inner.mixer.lock().streams.get(&self.id).is_some_and(|s| s.came)
+    }
+
     pub fn status(&self) -> WatchStatus {
         self.inner.status.lock().clone()
     }
@@ -88,6 +105,7 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.inner.stop.notify_one();
+        self.inner.mixer.lock().streams.remove(&self.id);
     }
 }
 
@@ -154,6 +172,7 @@ async fn see(on: &Arc<Inner>, sock: crate::dusk::Conn) -> bool {
         }
     }
     let mut any = false;
+    let mut ear = audiopus::coder::Decoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Stereo).ok();
     let read = async {
         loop {
             let picture = tokio::time::timeout(SILENCE, async {
@@ -166,7 +185,13 @@ async fn see(on: &Arc<Inner>, sock: crate::dusk::Conn) -> bool {
             let Ok(Ok(mut picture)) = picture.await else { return };
             if !picture.is_empty() {
                 any = true;
-                picture.remove(0); // whether it is a whole one; the server starts with one
+                // Whether it is a whole one; the server starts with one. Or it is sound.
+                if picture.remove(0) == 2 {
+                    if let Some(ear) = &mut ear {
+                        hear(on, ear, &picture);
+                    }
+                    continue;
+                }
                 if picture_tx.send(picture).is_err() {
                     return;
                 }
@@ -192,4 +217,14 @@ async fn see(on: &Arc<Inner>, sock: crate::dusk::Conn) -> bool {
         () = unseen => {}
     }
     any
+}
+
+fn hear(on: &Inner, ear: &mut audiopus::coder::Decoder, piece: &[u8]) {
+    let mut pcm = [0f32; 2 * duskhope_protocol::FRAME_SAMPLES];
+    let (Ok(packet), Ok(out)) = (audiopus::packet::Packet::try_from(piece), audiopus::MutSignals::try_from(&mut pcm[..])) else { return };
+    let Ok(n) = ear.decode_float(Some(packet), out, false) else { return };
+    // Not one that was let go of in the meantime.
+    if let Some(stream) = on.mixer.lock().streams.get_mut(&on.id) {
+        stream.push(&pcm[..2 * n]);
+    }
 }

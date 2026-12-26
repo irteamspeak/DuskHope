@@ -7,6 +7,9 @@
 //!
 //! A picture is `[u32 le length][1 if it needs none before it, else 0][H.264, Annex B]`. The length counts
 //! everything after it. Nothing, with a length of 0, only shows that the connection still works.
+//!
+//! From level 4 on there can be sound between them: `[u32 le length][2][Opus, 20 ms in stereo]`. It does not
+//! count as a picture, and only viewers of that level get it.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +17,8 @@ use crate::{ChannelId, ShareId, UserId};
 
 /// The longest picture, with what is in front of it.
 pub const MAX_PICTURE: usize = 4 << 20;
+/// The longest piece of sound, in bytes.
+pub const MAX_SOUND: usize = 1500;
 /// At least this often, in seconds, something comes from the server.
 pub const ALIVE_SECS: u64 = 5;
 
@@ -59,4 +64,10 @@ pub struct VideoNote {
 pub fn picture_head(key: bool, bytes: usize) -> [u8; 5] {
     let [a, b, c, d] = (bytes as u32 + 1).to_le_bytes();
     [a, b, c, d, key.into()]
+}
+
+/// The beginning of a piece of sound of so many bytes.
+pub fn sound_head(bytes: usize) -> [u8; 5] {
+    let [a, b, c, d] = (bytes as u32 + 1).to_le_bytes();
+    [a, b, c, d, 2]
 }

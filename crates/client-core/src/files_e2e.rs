@@ -14,7 +14,7 @@ fn ended(rx: Receiver<Transfer>) -> Result<(), String> {
 fn shared(c: &Client) -> FileInfo {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(f) = c.poll_events().find_map(|e| if let Event::FileShared(f) = e { Some(f) } else { None }) {
+        if let Some(f) = c.poll_events().find_map(|e| if let Event::Said { line, .. } = e { line.file } else { None }) {
             return f;
         }
         assert!(Instant::now() < end, "timed out: the file");

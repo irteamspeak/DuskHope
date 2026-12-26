@@ -19,7 +19,7 @@ use crate::{
     pictures::{Pictures, Source},
     store::Volumes,
 };
-use duskhope_client_core::{shared_files, AccountInfo, BanInfo, ChannelId, ChannelNode, Client, Cue, Event, FileInfo, OldLine, Role, ServerKind, Transfer, UserId, UserInfo};
+use duskhope_client_core::{shared_files, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, FileId, FileInfo, Line, LineId, OldLine, Reaction, Role, ServerKind, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -46,6 +46,31 @@ pub struct ChatLine {
     pub more: Vec<FileInfo>,
     /// Drawn height, known once the line has been on screen.
     pub height: Option<f32>,
+    /// What the server knows of it, where messages can be changed.
+    pub kept: Option<Kept>,
+}
+
+pub struct Kept {
+    pub id: LineId,
+    pub ours: bool,
+    pub edited: bool,
+    /// As it was sent, with its marks.
+    pub raw: String,
+    pub reactions: Vec<Reaction>,
+}
+
+/// A message of ours that is being changed in the box for new ones.
+pub struct Editing {
+    pub id: LineId,
+    raw: String,
+    /// What was in the box.
+    before: String,
+}
+
+/// An old part of a channel's chat, shown in place of the new one.
+pub struct Past {
+    pub channel: ChannelId,
+    pub lines: Vec<ChatLine>,
 }
 
 /// Something worth telling a user who is not looking at the app.
@@ -95,6 +120,8 @@ pub enum Question {
     Ban { user: UserId, minutes: Option<u32> },
     Channel(ChannelForm),
     DropChannel { channel: ChannelId },
+    DropLine { id: LineId, file: bool },
+    DropFile { file: FileInfo },
     People,
 }
 
@@ -110,11 +137,23 @@ impl ChatLine {
         };
         let mut files = files.into_iter();
         let link = message::link(&text).filter(|_| !system).map(str::to_string);
-        Self { id: 0, from, uid: None, text, spans, ts_ms, system, quote, link, file: files.next(), more: files.collect(), height: None }
+        Self { id: 0, from, uid: None, text, spans, ts_ms, system, quote, link, file: files.next(), more: files.collect(), height: None, kept: None }
     }
 
     fn of_file(from: String, file: FileInfo, ts_ms: u64) -> Self {
         Self { file: Some(file), ..Self::new(from, "", ts_ms, false) }
+    }
+
+    fn kept(l: Line) -> Self {
+        let line = match l.file {
+            Some(f) => Self::of_file(l.from, f, l.ts_ms),
+            None => Self::new(l.from, &l.text, l.ts_ms, false),
+        };
+        Self { kept: Some(Kept { id: l.id, ours: l.ours, edited: l.edited, raw: l.text, reactions: l.reactions }), ..line }
+    }
+
+    fn server_id(&self) -> Option<LineId> {
+        self.kept.as_ref().map(|k| k.id)
     }
 }
 
@@ -139,6 +178,8 @@ pub struct Session {
     /// Of a server that keeps no chats itself.
     pub archive: Option<Archive>,
     pub files: Vec<FileInfo>,
+    /// Who shared them, and whether that was us, where the server tells.
+    shared: HashMap<FileId, (String, bool)>,
     /// Why we don't know them.
     pub no_files: Option<String>,
     pub transfers: Vec<Moving>,
@@ -162,6 +203,10 @@ pub struct Session {
     pub ask: Option<Ask>,
     /// The next message answers this one.
     pub reply: Option<Quote>,
+    pub editing: Option<Editing>,
+    pub past: Option<Past>,
+    /// The message that we asked the server to show us.
+    looking_for: Option<LineId>,
     pub search: crate::search::Search,
     pub pictures: Pictures,
     pub faces: Faces,
@@ -209,6 +254,7 @@ impl Session {
             chat: HashMap::new(),
             archive,
             files: w.files,
+            shared: HashMap::new(),
             no_files: None,
             transfers: Vec::new(),
             rtt_ms: None,
@@ -224,6 +270,9 @@ impl Session {
             focus_composer: false,
             ask: None,
             reply: None,
+            editing: None,
+            past: None,
+            looking_for: None,
             search: Default::default(),
             pictures: Pictures::default(),
             video: Default::default(),
@@ -286,6 +335,7 @@ impl Session {
     /// Go to a channel, with its password if we know it.
     pub fn join(&mut self, channel: ChannelId) {
         (self.talk, self.reply) = (None, None);
+        self.stop_editing();
         self.client.join_channel(channel, self.passwords.get(&channel).cloned());
     }
 
@@ -351,7 +401,54 @@ impl Session {
         Invite { address: self.address.clone(), channel: Some(self.my_channel()), name: self.title.clone(), ..Default::default() }
     }
 
+    /// Change a message of ours: its text goes into the box.
+    pub fn edit(&mut self, id: LineId, raw: String) {
+        self.stop_editing();
+        let before = std::mem::replace(&mut self.input, raw.clone());
+        self.editing = Some(Editing { id, raw, before });
+        self.reply = None;
+        self.focus_composer = true;
+    }
+
+    /// What was in the box before comes back.
+    pub fn stop_editing(&mut self) {
+        if let Some(e) = self.editing.take() {
+            self.input = e.before;
+        }
+    }
+
+    /// The change is done.
+    pub fn save_edit(&mut self, text: String) {
+        if let Some(e) = &self.editing {
+            if text != e.raw {
+                self.client.edit_line(e.id, text);
+            }
+        }
+        self.stop_editing();
+    }
+
+    /// Show an old message with those around it, wherever it is.
+    pub fn look_at(&mut self, id: LineId) {
+        self.looking_for = Some(id);
+        self.client.look_around(id);
+    }
+
+    /// Whether we may delete what others wrote and shared.
+    pub fn moderates(&self) -> bool {
+        self.client.supports_changes() && self.my_role() >= Role::Moderator
+    }
+
+    /// Who shared a file.
+    pub fn sharer(&self, f: &FileInfo) -> String {
+        self.shared.get(&f.id).map_or_else(|| self.name(f.from), |(by, _)| by.clone())
+    }
+
+    pub fn may_drop(&self, f: &FileInfo) -> bool {
+        self.moderates() || self.shared.get(&f.id).is_some_and(|(_, ours)| *ours)
+    }
+
     pub fn open_talk(&mut self, i: usize) {
+        self.stop_editing();
         self.reply = None;
         self.talks[i].unread = 0;
         self.talk = Some(i);
@@ -501,6 +598,8 @@ impl Session {
                 let name = self.name(user);
                 let before = self.users.get_mut(&user).map(|u| std::mem::replace(&mut u.channel, channel));
                 if user == self.me {
+                    self.stop_editing();
+                    self.past = None;
                     self.client.cue(Cue::Entered);
                     self.video.moved();
                 } else if channel == self.my_channel() {
@@ -551,6 +650,55 @@ impl Session {
                 self.push_line(f.channel, line);
                 self.files.push(f);
             }
+            Event::Said { from, channel, line } => {
+                let gist = line.file.as_ref().map_or_else(|| gist(&line.text), |f| f.name.clone());
+                if from != self.me && channel == self.my_channel() {
+                    self.news.push(News::Message { from: line.from.clone(), text: gist });
+                }
+                if let Some(f) = &line.file {
+                    self.shared.insert(f.id, (line.from.clone(), line.ours));
+                    self.files.push(f.clone());
+                }
+                self.push_line(channel, ChatLine::kept(line));
+            }
+            Event::Lines { channel, lines } => {
+                let new: Vec<ChatLine> = lines.into_iter().map(|l| self.numbered(ChatLine::kept(l))).collect();
+                take_in(self.chat.entry(channel).or_default(), new);
+                self.search.forget();
+            }
+            Event::Changed { channel, id, change } => {
+                if change == Change::Gone && self.editing.as_ref().is_some_and(|e| e.id == id) {
+                    self.stop_editing();
+                }
+                let past = self.past.iter_mut().filter(|p| p.channel == channel).map(|p| &mut p.lines);
+                past.chain(self.chat.get_mut(&channel)).for_each(|lines| apply_change(lines, id, &change));
+                self.search.changed(id, &change);
+            }
+            Event::Found { text, lines, more } => {
+                let lines = lines.into_iter().map(|l| self.numbered(ChatLine::kept(l))).collect();
+                self.search.found(&text, lines, more);
+            }
+            Event::Around { id, lines } => {
+                if self.looking_for.take_if(|l| *l == id).is_none() {
+                    return;
+                }
+                let lines: Vec<ChatLine> = lines.into_iter().map(|l| self.numbered(ChatLine::kept(l))).collect();
+                match lines.iter().find(|l| l.server_id() == Some(id)).map(|l| l.id) {
+                    Some(line) => {
+                        self.past = Some(Past { channel: self.my_channel(), lines });
+                        self.search.go(line);
+                    }
+                    None => self.search.changed(id, &Change::Gone),
+                }
+            }
+            Event::SharedFiles(files) => {
+                self.shared = files.iter().map(|f| (f.file.id, (f.by.clone(), f.ours))).collect();
+                (self.files, self.no_files) = (files.into_iter().map(|f| f.file).collect(), None);
+            }
+            Event::FilesGone(ids) => {
+                self.files.retain(|f| !ids.contains(&f.id));
+                self.shared.retain(|id, _| !ids.contains(id));
+            }
             Event::UserAway { user, away } => {
                 if let Some(u) = self.users.get_mut(&user) {
                     u.away = away;
@@ -572,7 +720,10 @@ impl Session {
                 lines.drain(..lines.len().saturating_sub(MAX_LINES));
             }
             Event::Rtt(d) => self.rtt_ms = Some(d.as_secs_f32() * 1000.0),
-            Event::ServerError(e) => self.system(self.my_channel(), trf("Server: {}", &[&problem(&e)])),
+            Event::ServerError(e) => {
+                self.search.refused();
+                self.system(self.my_channel(), trf("Server: {}", &[&problem(&e)]));
+            }
             Event::Disconnected(r) => {
                 self.news.push(News::Disconnected);
                 self.disconnected = Some(trf("Disconnected: {}", &[&problem(&r)]));
@@ -668,6 +819,39 @@ fn unknown(have: &[ChatLine], history: Vec<OldLine>, seen: u64) -> Vec<ChatLine>
         None => ChatLine::new(l.from, &l.text, l.ts_ms, false),
     })
     .collect()
+}
+
+/// The newest messages of a channel as the server has them. What we have from that time on and it does not,
+/// was deleted while we were away.
+fn take_in(have: &mut Vec<ChatLine>, new: Vec<ChatLine>) {
+    let first = new.first().map_or((0, 0), |l| (l.server_id().unwrap_or(0), l.ts_ms));
+    let known: HashMap<LineId, u64> = have.iter().filter_map(|l| Some((l.server_id()?, l.id))).collect();
+    let none = new.is_empty();
+    have.retain(|l| match l.server_id() {
+        Some(id) => !none && id < first.0,
+        // From before the server could do this.
+        None => l.system || none || l.ts_ms < first.1,
+    });
+    // Those that were there keep their number, and so their place on the screen.
+    have.extend(new.into_iter().map(|l| ChatLine { id: l.server_id().and_then(|id| known.get(&id)).copied().unwrap_or(l.id), ..l }));
+    have.sort_by_key(|l| l.ts_ms);
+    have.drain(..have.len().saturating_sub(MAX_LINES));
+}
+
+fn apply_change(lines: &mut Vec<ChatLine>, id: LineId, change: &Change) {
+    let Some(at) = lines.iter().position(|l| l.server_id() == Some(id)) else { return };
+    let l = &mut lines[at];
+    l.height = None;
+    match (change, &mut l.kept) {
+        (Change::Gone, _) => _ = lines.remove(at),
+        (Change::Reactions(all), Some(kept)) => kept.reactions.clone_from(all),
+        (Change::Text(text), Some(_)) => {
+            let new = ChatLine::new(std::mem::take(&mut l.from), text, l.ts_ms, false);
+            let kept = l.kept.take().map(|k| Kept { raw: text.clone(), edited: true, ..k });
+            *l = ChatLine { id: l.id, uid: l.uid.take(), kept, ..new };
+        }
+        _ => {}
+    }
 }
 
 fn from_archive(l: &archive::Line) -> ChatLine {
@@ -808,6 +992,25 @@ mod tests {
         assert_eq!(got, [("ali", "two https://a.com", false), ("ali", "", false)]);
         assert_eq!(new[1].file, Some(file(2, "b.zip")));
         assert_eq!((new[0].quote.as_ref().unwrap().text.as_str(), new[0].link.as_deref()), ("hi", Some("https://a.com")));
+    }
+
+    #[test]
+    fn follows_what_the_server_has() {
+        let line = |id: LineId, text: &str| Line { id, from: "ali".into(), text: text.into(), ts_ms: id * 10, file: None, ours: true, edited: false, reactions: vec![] };
+        let numbered = |id, l| ChatLine { id, ..ChatLine::kept(l) };
+        let mut have = vec![numbered(1, line(1, "one")), numbered(2, line(2, "two")), ChatLine { id: 3, ..ChatLine::new(String::new(), "ali connected", 25, true) }, numbered(4, line(3, "three"))];
+        take_in(&mut have, vec![numbered(5, line(2, "TWO")), numbered(6, line(4, "four"))]);
+        let all = |have: &[ChatLine]| have.iter().map(|l| (l.id, l.text.clone())).collect::<Vec<_>>();
+        assert_eq!(all(&have), [(1, "one".into()), (2, "TWO".into()), (3, "ali connected".into()), (6, "four".into())]);
+        apply_change(&mut have, 2, &Change::Text("> sara: hi\n**bold**".into()));
+        let kept = have[1].kept.as_ref().unwrap();
+        assert_eq!((have[1].text.as_str(), have[1].quote.is_some(), kept.edited, kept.raw.as_str()), ("bold", true, true, "> sara: hi\n**bold**"));
+        apply_change(&mut have, 1, &Change::Gone);
+        apply_change(&mut have, 99, &Change::Gone);
+        assert_eq!(all(&have).len(), 3);
+        // Everything was deleted.
+        take_in(&mut have, vec![]);
+        assert_eq!(all(&have), [(3, "ali connected".into())]);
     }
 
     #[test]

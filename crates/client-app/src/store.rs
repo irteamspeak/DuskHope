@@ -100,6 +100,8 @@ pub struct Settings {
     pub autostart: bool,
     pub audio: AudioSettings,
     pub mic_mode: MicMode,
+    /// Keys that work while another app is in front.
+    pub keys: crate::hotkeys::Keys,
     /// How loud one has to be to be sent with [`MicMode::Vad`].
     pub mic_marker: f32,
     /// Hear everyone in the channel from their own direction.
@@ -123,6 +125,7 @@ impl Default for Settings {
             autostart: false,
             audio: Default::default(),
             mic_mode: MicMode::Vad,
+            keys: Default::default(),
             mic_marker: 0.015,
             directions: false,
             overlay: false,

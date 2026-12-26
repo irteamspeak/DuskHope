@@ -48,7 +48,7 @@ pub use tls::TlsTrust;
 pub use ts_bans::ServerBan;
 pub use video::{Frame, Watch, WatchStatus};
 #[cfg(not(target_os = "android"))]
-pub use video::{sources, Share, ShareStatus, Source, SourceKind};
+pub use video::{sound_possible, sources, Share, ShareStatus, Source, SourceKind};
 
 use std::{
     net::{SocketAddr, ToSocketAddrs},
@@ -73,8 +73,8 @@ use tokio::{
 };
 
 pub use duskhope_protocol::{
-    video::{ShareInfo, VideoKind}, ShareId,
-    Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_NAME_LEN,
+    text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
+    Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
     MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN,
 };
 
@@ -111,7 +111,7 @@ use mixer::Mixer;
 pub use status::Status;
 use transfer::Report;
 
-/// A channel in display order; `depth` is its nesting level (TeamSpeak has sub-channels).
+/// A channel in display order; `depth` is how many others it is inside of.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChannelNode {
     pub id: ChannelId,
@@ -163,7 +163,7 @@ pub struct ChannelWish {
     pub access: Access,
     /// TeamSpeak: `None` leaves it as it is, an empty one takes it away.
     pub password: Option<String>,
-    /// TeamSpeak: a new channel goes into this one.
+    /// The channel that it is in. On TeamSpeak only for a new one.
     pub parent: Option<ChannelId>,
 }
 
@@ -241,6 +241,18 @@ pub enum Event {
     UserMuted { user: UserId, muted: Muted },
     /// What was said in a channel we are about to be in, oldest first. Some of it we may know already.
     History { channel: ChannelId, lines: Vec<OldLine> },
+    /// Something was said, or a file shared, on a server where that can be changed later. `from` may be gone.
+    Said { from: UserId, channel: ChannelId, line: Line },
+    /// In place of [`Event::History`] there. What we have from that time on and is not in it, is gone.
+    Lines { channel: ChannelId, lines: Vec<Line> },
+    Changed { channel: ChannelId, id: LineId, change: Change },
+    /// The answer to [`Client::search`], the newest first.
+    Found { text: String, lines: Vec<Line>, more: bool },
+    /// The answer to [`Client::look_around`]: empty if the message is gone.
+    Around { id: LineId, lines: Vec<Line> },
+    /// All files, with who shared them.
+    SharedFiles(Vec<SharedFile>),
+    FilesGone(Vec<FileId>),
     FileShared(FileInfo),
     /// All that are shared: after a reconnect, and on TeamSpeak those of our channel whenever we look.
     Files(Vec<FileInfo>),
@@ -305,6 +317,8 @@ pub enum MicMode {
 struct Shared {
     mode: AtomicU8,
     ptt: AtomicBool,
+    /// The same, held with a key that works in every app.
+    ptt_key: AtomicBool,
     muted: AtomicBool,
     deafened: Arc<AtomicBool>,
     /// The server has to hear about the two above.
@@ -365,6 +379,7 @@ fn new_shared() -> Arc<Shared> {
     Arc::new(Shared {
         mode: AtomicU8::new(MicMode::Vad as u8),
         ptt: AtomicBool::new(false),
+        ptt_key: AtomicBool::new(false),
         muted: AtomicBool::new(false),
         deafened: Arc::new(AtomicBool::new(false)),
         tell_muted: tokio::sync::Notify::new(),
@@ -491,6 +506,24 @@ fn rms(frame: &[f32]) -> f32 {
 pub struct SoundPlayer {
     shared: Arc<Shared>,
     mixer: Arc<Mutex<Mixer>>,
+}
+
+/// Our microphone and speakers, for keys that work while another app is in front. As cheap as a [`SoundPlayer`].
+#[derive(Clone)]
+pub struct Controls(Arc<Shared>);
+
+impl Controls {
+    pub fn talk(&self, down: bool) {
+        self.0.ptt_key.store(down, Ordering::Relaxed);
+    }
+    pub fn toggle_muted(&self) {
+        self.0.muted.fetch_xor(true, Ordering::Relaxed);
+        self.0.tell_muted.notify_one();
+    }
+    pub fn toggle_deafened(&self) {
+        self.0.deafened.fetch_xor(true, Ordering::Relaxed);
+        self.0.tell_muted.notify_one();
+    }
 }
 
 /// Previews share our local mixer with sounds sent to the channel, under ids of their own.
@@ -759,6 +792,8 @@ impl Client {
             }
         };
         let _ = n.ctrl.send(match what {
+            Manage::AddChannel(w) if self.supports_changes() => ClientMsg::PutChannel { id: None, name: w.name, access: w.access, parent: w.parent },
+            Manage::EditChannel(id, w) if self.supports_changes() => ClientMsg::PutChannel { id: Some(id), name: w.name, access: w.access, parent: w.parent },
             Manage::AddChannel(w) => ClientMsg::AddChannel { name: w.name, access: w.access },
             Manage::EditChannel(id, w) => ClientMsg::EditChannel { id, name: w.name, access: w.access },
             Manage::DropChannel(id) => ClientMsg::DropChannel(id),
@@ -778,22 +813,71 @@ impl Client {
         self.shared.groups.lock().clone()
     }
 
+    /// Whether messages can be changed, deleted, reacted to and searched for on the server, and channels be
+    /// inside others.
+    pub fn supports_changes(&self) -> bool {
+        matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 4)
+    }
+
+    fn tell(&self, m: ClientMsg) {
+        if let Net::Dusk(n) = &self.net {
+            if self.supports_changes() {
+                let _ = n.ctrl.send(m);
+            }
+        }
+    }
+
+    /// Change a message of ours in this channel.
+    pub fn edit_line(&self, id: LineId, text: String) {
+        self.tell(ClientMsg::EditLine { id, text });
+    }
+
+    /// Delete a message in this channel, and the file with it.
+    pub fn drop_line(&self, id: LineId) {
+        self.tell(ClientMsg::DropLine(id));
+    }
+
+    pub fn drop_file(&self, id: FileId) {
+        self.tell(ClientMsg::DropFile(id));
+    }
+
+    pub fn react(&self, id: LineId, emoji: String, on: bool) {
+        self.tell(ClientMsg::React { id, emoji, on });
+    }
+
+    /// Search in all that the server has of this channel, or in what is older than a message.
+    pub fn search(&self, text: String, before: Option<LineId>) {
+        self.tell(ClientMsg::Search { text, before });
+    }
+
+    /// Ask for a message of this channel and those before and after it.
+    pub fn look_around(&self, id: LineId) {
+        self.tell(ClientMsg::Around(id));
+    }
+
+    /// Whether those who watch can hear the computer too.
+    #[cfg(not(target_os = "android"))]
+    pub fn supports_shared_sound(&self) -> bool {
+        self.supports_changes() && sound_possible()
+    }
+
     /// Whether people can share their screen here.
     pub fn supports_video(&self) -> bool {
         self.shared.video_kbps.load(Ordering::Relaxed) > 0
     }
 
-    /// Share a screen or a window in our channel. It ends when we leave the channel.
+    /// Share a screen or a window in our channel, with `sound` also what the computer plays. It ends when we
+    /// leave the channel.
     #[cfg(not(target_os = "android"))]
-    pub fn share(&self, source: Source, wake: impl Fn() + Send + Sync + 'static) -> Option<Share> {
+    pub fn share(&self, source: Source, sound: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Share> {
         let Net::Dusk(n) = &self.net else { return None };
-        Some(Share::new(&n.rt, n.door.clone(), n.place.clone(), self.shared.clone(), source, wake))
+        Some(Share::new(&n.rt, n.door.clone(), n.place.clone(), self.shared.clone(), source, sound && self.supports_changes(), wake))
     }
 
     /// See what somebody shares. `wake` is called for every picture.
     pub fn watch(&self, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Option<Watch> {
         let Net::Dusk(n) = &self.net else { return None };
-        Some(Watch::new(&n.rt, n.door.clone(), n.place.clone(), id, wake))
+        Some(Watch::new(&n.rt, n.door.clone(), n.place.clone(), self.mixer.clone(), id, wake))
     }
 
     /// Look again which files there are. A TeamSpeak server does not tell when others change them.
@@ -879,6 +963,10 @@ impl Client {
     /// Play one of the app's own sounds on our speakers. Silent while deafened.
     pub fn cue(&self, cue: Cue) {
         self.mixer.lock().cues.play(0, cue.clip(), 1.0);
+    }
+
+    pub fn controls(&self) -> Controls {
+        Controls(self.shared.clone())
     }
 
     /// The soundboard of this connection.
@@ -1099,7 +1187,7 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
                     hangover = hangover.saturating_sub(1);
                     on
                 }
-                _ => sh.ptt.load(Ordering::Relaxed),
+                _ => sh.ptt.load(Ordering::Relaxed) || sh.ptt_key.load(Ordering::Relaxed),
             };
             open && !sh.muted.load(Ordering::Relaxed)
         });

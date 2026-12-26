@@ -113,6 +113,18 @@ pub fn node(c: duskhope_protocol::Channel) -> ChannelNode {
     ChannelNode { id: c.id, name: c.name, depth: 0, locked: c.closed, open: c.open_to_us, access: c.access, icon: 0 }
 }
 
+/// Every channel with how deep it is.
+fn tree(all: Vec<duskhope_protocol::Branch>) -> Vec<ChannelNode> {
+    let mut depths = std::collections::HashMap::new();
+    let mut place = |b: duskhope_protocol::Branch| {
+        // Whatever it is in came before.
+        let depth = b.parent.and_then(|p| depths.get(&p)).map_or(0, |d: &u8| d.saturating_add(1));
+        depths.insert(b.channel.id, depth);
+        ChannelNode { depth, ..node(b.channel) }
+    };
+    all.into_iter().map(&mut place).collect()
+}
+
 impl Door {
     pub async fn enter(&self, resume: Option<[u8; 16]>) -> anyhow::Result<Entered> {
         let at = tokio::net::lookup_host((self.host.as_str(), self.port)).await.context("server address did not resolve")?;
@@ -482,6 +494,14 @@ impl Line {
             }
             ServerMsg::ShareStarted(info) => Event::ShareStarted(info),
             ServerMsg::ShareEnded(id) => Event::ShareEnded(id),
+            ServerMsg::Said { from, channel, line } => Event::Said { from, channel, line },
+            ServerMsg::Lines { channel, lines } => Event::Lines { channel, lines },
+            ServerMsg::Changed { channel, id, change } => Event::Changed { channel, id, change },
+            ServerMsg::Found { text, lines, more } => Event::Found { text, lines, more },
+            ServerMsg::Around { id, lines } => Event::Around { id, lines },
+            ServerMsg::Tree(all) => Event::Channels(tree(all)),
+            ServerMsg::Files(files) => Event::SharedFiles(files),
+            ServerMsg::FilesGone(ids) => Event::FilesGone(ids),
             ServerMsg::Removed { by, reason, banned } => Event::Removed { by, reason, banned },
         })
     }

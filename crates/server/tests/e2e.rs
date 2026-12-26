@@ -11,7 +11,7 @@ use std::{
 use duskhope_protocol::{
     decode_body, encode_frame,
     video::{picture_head, ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp},
-    voice::VoiceCipher, Access, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Role, ServerMsg,
+    voice::VoiceCipher, Access, Change, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Reaction, Role, ServerMsg,
     UserInfo,
 };
 
@@ -403,7 +403,7 @@ fn newer_clients_get_history_and_see_who_is_away() {
     };
     let send = |s: &mut Tls, m: ClientMsg| s.write_all(&encode_frame(&m).unwrap()).unwrap();
     let history = |s: &mut Tls| {
-        let (channel, lines) = next(s, |m| if let ServerMsg::History { channel, lines } = m { Some((channel, lines)) } else { None });
+        let (channel, lines) = next(s, |m| if let ServerMsg::Lines { channel, lines } = m { Some((channel, lines)) } else { None });
         (channel, lines.into_iter().map(|l| (l.from, l.text)).collect::<Vec<_>>())
     };
     let said = |from: &str, text: &str| (from.to_string(), text.to_string());
@@ -542,7 +542,7 @@ fn closed_channels_stay_closed() {
     use_key(&mut ali, &key).unwrap();
     let (mut old, _) = login_as(port, "");
     let (mut eve, eve_id, eve_token) = enter(port, "eve", &Login::default()).unwrap();
-    let channels = |s: &mut Tls, n: usize| next(s, |m| if let ServerMsg::Channels(c) = m { (c.len() == n).then_some(c) } else { None });
+    let channels = |s: &mut Tls, n: usize| next(s, |m| if let ServerMsg::Tree(c) = m { (c.len() == n).then(|| c.into_iter().map(|b| b.channel).collect::<Vec<_>>()) } else { None });
     channels(&mut eve, 2);
 
     say(&mut eve, ClientMsg::AddChannel { name: "Mine".into(), access: Access::Everyone });
@@ -567,7 +567,7 @@ fn closed_channels_stay_closed() {
     next(&mut ali, |m| matches!(m, ServerMsg::UserMoved { .. }).then_some(()));
     say(&mut ali, ClientMsg::Chat { text: "secret".into() });
     assert!(upload(port, ali_token, b"plan"));
-    let file = next(&mut ali, |m| if let ServerMsg::FileShared(f) = m { Some(f) } else { None });
+    let file = next(&mut ali, |m| if let ServerMsg::Said { line, .. } = m { line.file } else { None });
     let download = |token| {
         let mut s = tls_connect(port);
         s.write_all(&encode_frame(&Hello::File(FileReq::Download { token, id: file.id })).unwrap()).unwrap();
@@ -578,7 +578,7 @@ fn closed_channels_stay_closed() {
     loop {
         match read_msg(&mut eve) {
             ServerMsg::Pong(_) => break,
-            ServerMsg::Chat { .. } | ServerMsg::FileShared(_) => panic!("eve was told"),
+            ServerMsg::Chat { .. } | ServerMsg::FileShared(_) | ServerMsg::Said { .. } => panic!("eve was told"),
             _ => {}
         }
     }
@@ -926,5 +926,145 @@ fn voice_goes_on_beside_a_share() {
     let at = |d: &[Duration], percent: usize| d[(d.len() * percent / 100).min(d.len() - 1)];
     println!("voice alone: {:?}, {:?}; beside a share: {:?}, {:?} (half, 95 %)", at(&alone, 50), at(&alone, 95), at(&beside, 50), at(&beside, 95));
     assert!(at(&beside, 95) < Duration::from_millis(20), "{:?}", at(&beside, 95));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn messages_can_be_changed_and_found_and_outlive_a_restart() {
+    let (port, dir) = (47_971, temp("changes"));
+    let args = ["--open", "--channels", "Lobby,Games", "--history", "3"];
+    let server = serve(port, &dir, &args);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut ali, _, ali_token) = enter(port, "ali", &Login::default()).unwrap();
+    register(&mut ali, "correct horse");
+    let (mut sara, _, sara_token) = enter(port, "sara", &Login::default()).unwrap();
+    let (mut old, _) = login_as(port, "");
+    let said = |s: &mut Tls| next(s, |m| if let ServerMsg::Said { line, .. } = m { Some(line) } else { None });
+    let changed = |s: &mut Tls| next(s, |m| if let ServerMsg::Changed { id, change, .. } = m { Some((id, change)) } else { None });
+
+    say(&mut ali, ClientMsg::Chat { text: "سلام".into() });
+    let (mine, theirs) = (said(&mut ali), said(&mut sara));
+    assert!(mine.ours && !theirs.ours && mine.id == theirs.id);
+    // Only who wrote it may change it, and everybody may react.
+    say(&mut sara, ClientMsg::EditLine { id: mine.id, text: "no".into() });
+    assert!(error(&mut sara).contains("not allowed"));
+    say(&mut sara, ClientMsg::DropLine(mine.id));
+    assert!(error(&mut sara).contains("not allowed"));
+    say(&mut ali, ClientMsg::EditLine { id: mine.id, text: "سلام علی".into() });
+    assert_eq!(changed(&mut sara), (mine.id, Change::Text("سلام علی".into())));
+    say(&mut sara, ClientMsg::React { id: mine.id, emoji: "not one".into(), on: true });
+    say(&mut sara, ClientMsg::React { id: mine.id, emoji: "👍".into(), on: true });
+    let thumb = |by: &[&str]| vec![Reaction { emoji: "👍".into(), by: by.iter().map(|n| n.to_string()).collect() }];
+    assert_eq!(changed(&mut sara), (mine.id, Change::Reactions(thumb(&["sara"]))));
+    // An old client is told nothing of that, which would end its connection.
+    say(&mut old, ClientMsg::Ping(1));
+    loop {
+        match read_msg(&mut old) {
+            ServerMsg::Pong(_) => break,
+            ServerMsg::UserJoined(_) | ServerMsg::Chat { .. } => {}
+            m => panic!("an old client was sent {m:?}"),
+        }
+    }
+
+    // Older ones than are shown are found.
+    for i in 0..5 {
+        say(&mut ali, ClientMsg::Chat { text: format!("number {i}") });
+    }
+    say(&mut sara, ClientMsg::Search { text: "علي".into(), before: None });
+    let found = |s: &mut Tls| next(s, |m| if let ServerMsg::Found { lines, more, .. } = m { Some((lines, more)) } else { None });
+    let (lines, more) = found(&mut sara);
+    assert_eq!((lines.len(), lines[0].text.as_str(), lines[0].edited, more), (1, "سلام علی", true, false));
+    say(&mut sara, ClientMsg::Around(mine.id));
+    let around = next(&mut sara, |m| if let ServerMsg::Around { lines, .. } = m { Some(lines) } else { None });
+    assert_eq!(around.iter().map(|l| l.text.as_str()).take(2).collect::<Vec<_>>(), ["سلام علی", "number 0"]);
+
+    // Files: with who shared them, deleted by them or by those who look after the server.
+    assert!(upload(port, ali_token, b"one") && upload(port, sara_token, b"two"));
+    let files: Vec<_> = (0..2).map(|_| next(&mut ali, |m| if let ServerMsg::Said { line, .. } = m { line.file.map(|f| (line.id, f)) } else { None })).collect();
+    say(&mut sara, ClientMsg::DropFile(files[0].1.id));
+    assert!(error(&mut sara).contains("not allowed"));
+    drop(server);
+
+    let _server = serve(port, &dir, &args);
+    let list = |s: &mut Tls| next(s, |m| if let ServerMsg::Files(f) = m { Some(f) } else { None });
+    let lines = |s: &mut Tls| next(s, |m| if let ServerMsg::Lines { lines, .. } = m { Some(lines) } else { None });
+    let account = Login { account: Some("correct horse".into()), ..Default::default() };
+    let (mut ali, ..) = enter(port, "ali", &account).unwrap();
+    let kept = list(&mut ali);
+    assert_eq!(kept.iter().map(|f| (f.by.as_str(), f.ours)).collect::<Vec<_>>(), [("ali", true), ("sara", false)]);
+    let shown = lines(&mut ali);
+    assert_eq!(shown.len(), 3);
+    assert_eq!((shown[1].id, shown[1].ours, shown[2].ours), (files[0].0, true, false));
+    // Somebody else with the name of who had no account.
+    let (mut sara, ..) = enter(port, "sara", &Login::default()).unwrap();
+    assert!(list(&mut sara).iter().all(|f| !f.ours) && lines(&mut sara).iter().all(|l| !l.ours));
+    say(&mut sara, ClientMsg::DropLine(files[1].0));
+    assert!(error(&mut sara).contains("not allowed"));
+    std::thread::sleep(Duration::from_secs(1));
+    say(&mut ali, ClientMsg::DropLine(files[1].0));
+    assert!(error(&mut ali).contains("not allowed"));
+    use_key(&mut ali, &key).unwrap();
+    let gone = |s: &mut Tls| next(s, |m| if let ServerMsg::FilesGone(f) = m { Some(f) } else { None });
+    let on_disk = |id| dir.join(format!("{id}.bin")).exists();
+    let (mine, theirs) = (files[0].1.id, files[1].1.id);
+    assert!(on_disk(mine) && on_disk(theirs));
+    // The message with it, or the file with its message.
+    say(&mut ali, ClientMsg::DropLine(files[1].0));
+    assert_eq!((changed(&mut sara), gone(&mut sara)), ((files[1].0, Change::Gone), vec![theirs]));
+    say(&mut ali, ClientMsg::DropFile(mine));
+    assert_eq!((changed(&mut sara), gone(&mut sara)), ((files[0].0, Change::Gone), vec![mine]));
+    let end = std::time::Instant::now() + Duration::from_secs(3);
+    while on_disk(mine) || on_disk(theirs) {
+        assert!(std::time::Instant::now() < end, "still on the disk");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn channels_go_inside_others() {
+    let (port, dir) = (47_972, temp("tree"));
+    let args = ["--open", "--channels", "Lobby,Games,Music"];
+    let server = serve(port, &dir, &args);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut ali, ali_id, token) = enter(port, "ali", &Login::default()).unwrap();
+    register(&mut ali, "correct horse");
+    use_key(&mut ali, &key).unwrap();
+    // One of the version before.
+    let mut old = tls_connect(port);
+    let hello = Hello::Control { name: "old".into(), password: String::new() };
+    old.write_all(&encode_frame(&(hello, 3u8, Login::default())).unwrap()).unwrap();
+    let put = |s: &mut Tls, id, name: &str, parent| say(s, ClientMsg::PutChannel { id, name: name.into(), access: Access::Everyone, parent });
+    let tree = |s: &mut Tls| next(s, |m| if let ServerMsg::Tree(t) = m { Some(t.into_iter().map(|b| (b.channel.id, b.parent)).collect::<Vec<_>>()) } else { None });
+
+    put(&mut ali, None, "Chess", Some(1));
+    assert_eq!(std::iter::repeat_with(|| tree(&mut ali)).find(|t| t.len() == 4).unwrap(), [(0, None), (1, None), (3, Some(1)), (2, None)]);
+    put(&mut ali, Some(2), "Music", Some(3));
+    assert_eq!(tree(&mut ali), [(0, None), (1, None), (3, Some(1)), (2, Some(3))]);
+    for (id, parent) in [(1, 2), (1, 1), (0, 1), (2, 77)] {
+        put(&mut ali, Some(id), "x", Some(parent));
+        error(&mut ali);
+    }
+    // Not faster than the server lets anybody send.
+    std::thread::sleep(Duration::from_secs(3));
+    // An older client that edits one leaves it where it is.
+    say(&mut ali, ClientMsg::EditChannel { id: 2, name: "Songs".into(), access: Access::Everyone });
+    assert_eq!(tree(&mut ali)[3], (2, Some(3)));
+    let names = |s: &mut Tls| next(s, |m| if let ServerMsg::Channels(c) = m { c.iter().any(|c| c.name == "Songs").then_some(c.len()) } else { None });
+    assert_eq!(names(&mut old), 4);
+
+    // Deleting one deletes those inside, with their files.
+    say(&mut ali, ClientMsg::Join { channel: 2 });
+    let moved = |s: &mut Tls, to| next(s, |m| matches!(m, ServerMsg::UserMoved { user, channel } if user == ali_id && channel == to).then_some(()));
+    moved(&mut ali, 2);
+    assert!(upload(port, token, b"song"));
+    next(&mut ali, |m| matches!(m, ServerMsg::Said { .. }).then_some(()));
+    drop(server);
+    let _server = serve(port, &dir, &args);
+    let account = Login { account: Some("correct horse".into()), ..Default::default() };
+    let (mut ali, ..) = enter(port, "ali", &account).unwrap();
+    say(&mut ali, ClientMsg::DropChannel(1));
+    next(&mut ali, |m| matches!(m, ServerMsg::FilesGone(f) if f.len() == 1).then_some(()));
+    assert_eq!(tree(&mut ali), [(0, None)]);
     let _ = std::fs::remove_dir_all(&dir);
 }

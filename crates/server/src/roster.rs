@@ -40,6 +40,37 @@ pub struct Room {
     pub id: ChannelId,
     pub name: String,
     pub access: Access,
+    /// The channel it is in.
+    #[serde(default)]
+    pub parent: Option<ChannelId>,
+}
+
+impl Room {
+    /// How deep it is inside others, or nothing if it is, over some others, in itself.
+    pub fn depth(rooms: &[Room], id: ChannelId) -> Option<usize> {
+        let up = |id| rooms.iter().find(|r| r.id == id).and_then(|r| r.parent);
+        let depth = std::iter::successors(up(id), |p| up(*p)).take(rooms.len()).count();
+        (depth < rooms.len()).then_some(depth)
+    }
+
+    /// Whether it is this one, or somewhere in it.
+    pub fn within(rooms: &[Room], id: ChannelId, top: ChannelId) -> bool {
+        let up = |id: &ChannelId| rooms.iter().find(|r| r.id == *id).and_then(|r| r.parent);
+        std::iter::successors(Some(id), up).take(rooms.len() + 1).any(|r| r == top)
+    }
+
+    /// Those inside a channel follow it.
+    pub fn arrange(rooms: &mut Vec<Room>) {
+        let all = std::mem::take(rooms);
+        let there = |id: Option<ChannelId>| id.filter(|id| all.iter().any(|r| r.id == *id && Room::depth(&all, r.id).is_some()));
+        fn add(all: &[Room], inside: Option<ChannelId>, there: &dyn Fn(Option<ChannelId>) -> Option<ChannelId>, out: &mut Vec<Room>) {
+            for r in all.iter().filter(|r| there(r.parent) == inside) {
+                out.push(Room { parent: inside, ..r.clone() });
+                add(all, Some(r.id), there, out);
+            }
+        }
+        add(&all, None, &there, rooms);
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -228,7 +259,7 @@ pub fn may_enter(access: &Access, role: Role, account: Option<&str>) -> bool {
 
 /// The channels from the command line, until somebody changes them in the app.
 pub fn rooms_of(channels: &[ChannelInfo]) -> Vec<Room> {
-    channels.iter().map(|c| Room { id: c.id, name: c.name.clone(), access: Access::Everyone }).collect()
+    channels.iter().map(|c| Room { id: c.id, name: c.name.clone(), access: Access::Everyone, parent: None }).collect()
 }
 
 #[cfg(test)]
@@ -258,6 +289,24 @@ mod tests {
     }
 
     #[test]
+    fn channels_inside_others_follow_them() {
+        let room = |id, parent| Room { id, name: id.to_string(), access: Access::Everyone, parent };
+        let mut rooms = vec![room(1, None), room(2, None), room(3, Some(1)), room(4, Some(3)), room(5, Some(1)), room(6, Some(99))];
+        assert_eq!((Room::depth(&rooms, 1), Room::depth(&rooms, 4)), (Some(0), Some(2)));
+        assert!(Room::within(&rooms, 4, 1) && Room::within(&rooms, 4, 4) && !Room::within(&rooms, 1, 4));
+        Room::arrange(&mut rooms);
+        assert_eq!(rooms.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3, 4, 5, 2, 6]);
+        assert_eq!(rooms[5].parent, None, "what it was in is not there");
+        // Only somebody who edits the file can do this. No channel may get lost.
+        let mut round = vec![room(1, None), room(2, Some(3)), room(3, Some(2))];
+        assert_eq!(Room::depth(&round, 2), None);
+        Room::arrange(&mut round);
+        assert_eq!(round.len(), 3);
+        let old: Room = serde_json::from_str(r#"{"id":1,"name":"a","access":"Everyone"}"#).unwrap();
+        assert_eq!(old.parent, None);
+    }
+
+    #[test]
     fn bans_end_and_spare_the_staff() {
         let r = Roster::empty();
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
@@ -282,7 +331,7 @@ mod tests {
         r.add_account("Ali", "hash".into()).unwrap();
         assert!(r.add_account("ali ", "x".into()).is_err());
         assert!(r.set_role("Ali", Role::Admin));
-        r.set_rooms(&[Room { id: 7, name: "Staff".into(), access: Access::Only(vec!["Ali".into()]) }]);
+        r.set_rooms(&[Room { id: 7, name: "Staff".into(), access: Access::Only(vec!["Ali".into()]), parent: None }]);
         let r = Roster::load(&dir).unwrap();
         assert_eq!(r.admin_key().unwrap(), key);
         assert_eq!(r.account("ALI").unwrap(), ("Ali".into(), "hash".into(), Role::Admin));
