@@ -7,6 +7,9 @@ Voice chat written in Rust. It has its own server with accounts, roles and priva
 Android client with chat, file sharing, screen sharing and a soundboard. The client also joins
 [TeamSpeak 3 servers](docs/client.md#teamspeak-servers), where you can redeem an admin (privilege) key.
 
+Made by [VoiceTeam](https://voiceteam.ir), TeamSpeak server hosting in Iran.
+[About DuskHope in Persian](https://voiceteam.ir/blog/duskhope-teamspeak-client).
+
 ## Download
 
 From the [Releases page](https://github.com/irteamspeak/DuskHope/releases):
