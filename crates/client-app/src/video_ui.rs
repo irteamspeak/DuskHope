@@ -3,22 +3,16 @@
 
 use std::time::{Duration, Instant};
 
-use duskhope_client_core::{Client, Event, Frame as Picture, ShareInfo, UserId, VideoKind, Watch, WatchStatus};
-#[cfg(not(target_os = "android"))]
-use duskhope_client_core::{Share, ShareStatus, Source, SourceKind};
-use eframe::egui::{self, Align2, Color32, ColorImage, CornerRadius, Frame, Margin, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui};
+use duskhope_client_core::{Client, Event, Frame as Picture, Share, ShareInfo, ShareStatus, Source, SourceKind, UserId, VideoKind, Watch, WatchStatus};
+use eframe::egui::{self, Align2, Color32, ColorImage, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
     i18n::{problem, tr, trf},
     session::Session,
-    theme::{self, ACCENT, BG, CARD, DANGER, TEXT},
+    theme::{self, ACCENT, BG, CARD, DANGER, MUTED, SUBTLE, TEXT},
     wake_app,
 };
-#[cfg(not(target_os = "android"))]
-use crate::theme::{MUTED, SUBTLE};
-#[cfg(not(target_os = "android"))]
-use eframe::egui::RichText;
 
 /// How long the last picture stays: who shares may only have lost the connection for a moment.
 const STAYS: Duration = Duration::from_secs(5);
@@ -32,9 +26,7 @@ pub struct Video {
     watching: Option<Watching>,
     /// Why something ended, until that is dismissed.
     problem: Option<String>,
-    #[cfg(not(target_os = "android"))]
     mine: Option<Mine>,
-    #[cfg(not(target_os = "android"))]
     picker: Option<Picker>,
 }
 
@@ -49,13 +41,11 @@ struct Watching {
     ended: Option<Instant>,
 }
 
-#[cfg(not(target_os = "android"))]
 struct Mine {
     share: Share,
     what: String,
 }
 
-#[cfg(not(target_os = "android"))]
 struct Picker {
     sources: crossbeam_channel::Receiver<Result<Vec<Source>, String>>,
     found: Option<Result<Vec<Source>, String>>,
@@ -145,7 +135,6 @@ impl Video {
                 ctx.request_repaint_after(STAYS - at.elapsed());
             }
         }
-        #[cfg(not(target_os = "android"))]
         if let Some(ShareStatus::Over(why)) = self.mine.as_ref().map(|m| m.share.status()) {
             self.problem = why;
             self.mine = None;
@@ -201,7 +190,6 @@ pub fn symbol(kind: VideoKind) -> &'static str {
 pub fn begin(ui: &mut Ui, s: &mut Session) -> bool {
     let ctx = ui.ctx().clone();
     s.video.poll(&ctx, &s.client);
-    #[cfg(not(target_os = "android"))]
     picker(&ctx, s);
     if !s.video.full() {
         return false;
@@ -341,13 +329,11 @@ pub fn sign(ui: &Ui, right: Pos2, info: &ShareInfo, me: bool) -> (f32, bool) {
 }
 
 /// Whether we share something now.
-#[cfg(not(target_os = "android"))]
 pub fn sharing(s: &Session) -> bool {
     s.video.mine.is_some()
 }
 
 /// While we share: what, who sees it, and the button to stop.
-#[cfg(not(target_os = "android"))]
 pub fn mine(ui: &mut Ui, s: &mut Session) {
     let Some(m) = &s.video.mine else { return };
     let mut stop = false;
@@ -385,7 +371,6 @@ pub fn mine(ui: &mut Ui, s: &mut Session) {
 }
 
 /// Opens the choice of what to share, or stops sharing.
-#[cfg(not(target_os = "android"))]
 pub fn button(ui: &mut Ui, s: &mut Session) {
     if !s.client.supports_video() && s.video.mine.is_none() {
         return;
@@ -399,6 +384,11 @@ pub fn button(ui: &mut Ui, s: &mut Session) {
         s.video.mine = None;
         return;
     }
+    if cfg!(target_os = "android") {
+        // The system asks the user, and nothing else is to be chosen.
+        let ctx = ui.ctx().clone();
+        return share(&ctx, s, Source { kind: SourceKind::Asks, name: String::new(), id: 0 }, false);
+    }
     let (tx, sources) = crossbeam_channel::bounded(1);
     let ctx = ui.ctx().clone();
     // Some systems take a while.
@@ -409,7 +399,17 @@ pub fn button(ui: &mut Ui, s: &mut Session) {
     s.video.picker = Some(Picker { sources, found: None, sound: false });
 }
 
-#[cfg(not(target_os = "android"))]
+fn share(ctx: &egui::Context, s: &mut Session, source: Source, sound: bool) {
+    let what = match source.kind {
+        SourceKind::Asks if cfg!(target_os = "android") => tr("Your screen").to_string(),
+        SourceKind::Asks => tr("What you chose").to_string(),
+        _ => source.name.clone(),
+    };
+    let wake = ctx.clone();
+    s.video.problem = None;
+    s.video.mine = s.client.share(source, sound, move || wake_app(&wake)).map(|share| Mine { share, what });
+}
+
 fn picker(ctx: &egui::Context, s: &mut Session) {
     let Some(p) = &mut s.video.picker else { return };
     if let Ok(found) = p.sources.try_recv() {
@@ -430,6 +430,12 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             }
             Some(Err(why)) => {
                 theme::notice(ui, icon::WARNING, &problem(why), DANGER);
+            }
+            Some(Ok(all)) if all.iter().any(|s| s.kind == SourceKind::Asks) => {
+                ui.label(RichText::new(tr("Your desktop asks you for the screen or window.")).size(12.5).color(MUTED));
+                if theme::primary_button(ui, tr("Choose…"), egui::vec2(340.0, 34.0), true).clicked() {
+                    picked = all.first().cloned();
+                }
             }
             Some(Ok(all)) => {
                 egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 220.0).clamp(120.0, 420.0)).show(ui, |ui| {
@@ -457,11 +463,8 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
         close = ui.add_sized([340.0, 34.0], egui::Button::new(tr("Cancel"))).clicked();
     });
     if let Some(source) = picked {
-        let what = source.name.clone();
-        let wake = ctx.clone();
         let sound = p.sound;
-        s.video.problem = None;
-        s.video.mine = s.client.share(source, sound, move || wake_app(&wake)).map(|share| Mine { share, what });
+        share(ctx, s, source, sound);
         close = true;
     }
     if close || modal.should_close() {
@@ -469,7 +472,6 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 fn row(ui: &mut Ui, source: &Source) -> bool {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &source.name));

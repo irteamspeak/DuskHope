@@ -1,23 +1,19 @@
 //! Sharing the screen, and seeing what others share. Only on DuskHope servers.
 
 mod chip;
-#[cfg(not(target_os = "android"))]
 mod listen;
 mod picture;
-#[cfg(not(target_os = "android"))]
 mod screen;
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(test)]
 pub use screen::pretend;
-#[cfg(not(target_os = "android"))]
 mod share;
 mod watch;
 
-#[cfg(not(target_os = "android"))]
 pub use listen::possible as sound_possible;
 pub use picture::Frame;
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "android")]
+pub use screen::phone;
 pub use screen::{sources, Source, SourceKind};
-#[cfg(not(target_os = "android"))]
 pub use share::{Share, ShareStatus};
 pub use watch::{Watch, WatchStatus};
 

@@ -365,6 +365,10 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("Not saved on this device: the group is lost when you close DuskHope.", "روی این دستگاه ذخیره نشد: با بستن DuskHope گروه از دست می‌رود."),
     // The soundboard
     ("soundboard not saved: {}", "ساندبورد ذخیره نشد: {}"),
+    ("Your screen", "صفحهٔ شما"),
+    ("What you chose", "آنچه انتخاب کردید"),
+    ("Your desktop asks you for the screen or window.", "میزکارتان صفحه یا پنجره را از شما می‌پرسد."),
+    ("Choose…", "انتخاب…"),
     ("Your desktop may ask you about them, and lets you change them in its own settings.", "شاید میزکارتان دربارهٔ آن‌ها از شما بپرسد؛ در تنظیمات خودش هم می‌توانید عوضشان کنید."),
     ("DuskHope was not allowed to have these keys", "به DuskHope اجازهٔ استفاده از این کلیدها داده نشد"),
     ("This desktop does not let apps have such keys", "این میزکار چنین کلیدهایی به برنامه‌ها نمی‌دهد"),

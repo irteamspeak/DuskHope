@@ -27,21 +27,29 @@ public final class CallService extends Service {
     /** The other numbers are those of notify::Kind. */
     private static final int CALL_ID = 100;
 
+    /** The one we are on a call with. */
+    private static String server;
+
     private PowerManager.WakeLock awake;
 
     /** `server` is null when there is no call. */
     public static void update(Activity activity, String server) {
-        Intent intent = new Intent(activity, CallService.class);
-        if (server == null) {
-            activity.stopService(intent);
-            return;
-        }
-        channels(activity);
+        CallService.server = server;
+        if (server == null) activity.stopService(new Intent(activity, CallService.class));
+        else again(activity);
+    }
+
+    /** Start it, or have it look again at what it has to be. False if there is no call. */
+    static boolean again(Context context) {
+        if (server == null) return false;
+        channels(context);
         try {
-            activity.startForegroundService(intent.putExtra("server", server));
+            context.startForegroundService(new Intent(context, CallService.class).putExtra("server", server));
+            return true;
         } catch (IllegalStateException e) {
             // Not allowed from the background. android.rs tries again when the app is back in front.
             Log.w("DuskHope", "call service not started", e);
+            return false;
         }
     }
 
@@ -88,10 +96,22 @@ public final class CallService extends Service {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
-            startForeground(CALL_ID, note, type);
+            // Only allowed after the user said yes to it.
+            if (Screen.wanted()) {
+                try {
+                    startForeground(CALL_ID, note, type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                } catch (RuntimeException e) {
+                    Log.w("DuskHope", "screen can't be shared", e);
+                    Screen.failed();
+                    startForeground(CALL_ID, note, type);
+                }
+            } else {
+                startForeground(CALL_ID, note, type);
+            }
         } else {
             startForeground(CALL_ID, note);
         }
+        Screen.start(this);
         if (awake == null) {
             awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DuskHope:call");
             awake.acquire();

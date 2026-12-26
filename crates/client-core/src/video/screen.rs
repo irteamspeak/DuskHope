@@ -13,6 +13,13 @@ mod system;
 #[path = "mac.rs"]
 mod system;
 
+/// Also in the tests of other systems.
+#[cfg(any(test, target_os = "android"))]
+#[path = "phone.rs"]
+pub mod phone;
+#[cfg(target_os = "android")]
+use phone as system;
+
 use super::picture::Image;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +67,10 @@ pub fn prepare(source: &Source) -> Result<Box<dyn Opener>, String> {
     if source.kind == SourceKind::Asks {
         return wayland::ask();
     }
+    #[cfg(target_os = "android")]
+    if source.kind == SourceKind::Asks {
+        return phone::ask();
+    }
     Ok(Box::new(source.clone()))
 }
 
@@ -69,6 +80,7 @@ pub trait Capture {
 }
 
 /// Why something can't be captured (any more).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub const GONE: &str = "the window was closed";
 
 /// The user changed their mind, which is no problem to tell them about.

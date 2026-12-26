@@ -5,6 +5,12 @@
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 mod system;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod system;
+#[cfg(target_os = "android")]
+#[path = "android.rs"]
+mod system;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -130,7 +136,7 @@ fn with_start_codes(mut data: &[u8], length: usize, to: &mut Vec<u8>) -> Result<
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 mod system {
     pub fn open(_: (usize, usize), _: u32, _: u32) -> Result<Box<dyn super::Chip>, String> {
         Err("not on this system".into())

@@ -20,7 +20,9 @@ pub fn possible() -> bool {
     #[cfg(target_os = "macos")]
     return mac::possible();
     #[cfg(windows)]
-    true
+    return true;
+    #[cfg(target_os = "android")]
+    false
 }
 
 pub fn listen(heard: Heard) -> Result<Box<dyn Listening>, String> {
@@ -32,6 +34,11 @@ pub fn listen(heard: Heard) -> Result<Box<dyn Listening>, String> {
     return mac::listen(heard);
     #[cfg(all(not(test), windows))]
     return windows::listen(heard);
+    #[cfg(all(not(test), target_os = "android"))]
+    {
+        drop(heard);
+        Err(FAILED.into())
+    }
 }
 
 const FAILED: &str = "the sound of the computer can't be shared";
