@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicU32, Ordering},
         Arc,
@@ -15,19 +15,24 @@ use tokio::{
 };
 
 use super::{
+    direct::{In, Lines, Out, Peer},
     listen::listen,
     picture::{Encoder, Image},
-    screen::{self, Capture, Source},
-    NoWay, PAUSE, SILENCE, TRIES,
+    screen::{self, Capture, Source, SourceKind},
+    NoWay, Way, PAUSE, SILENCE, TRIES,
 };
 use crate::{
     dusk::{Conn, Door, Place},
     read_msg,
     transfer::LOST,
+    ts_streams::{Hub, Said, Sharing, Signal},
     Shared,
 };
 
 const FPS: u32 = 15;
+/// Faces move all the time, but need fewer pixels and less sharpness than text.
+const CAMERA_FPS: u32 = 30;
+const CAMERA_KBPS: u32 = 2500;
 const MIN_KBPS: u32 = 150;
 /// After the last change, this many more pictures make it sharp.
 const SETTLE: u32 = 2 * FPS;
@@ -128,6 +133,8 @@ struct Inner {
     stop: Notify,
     wake: Box<dyn Fn() + Send + Sync>,
     kbps: AtomicU32,
+    /// What gets through to those who watch directly.
+    most: AtomicU32,
     /// Pieces of sound on their way to the connection.
     sounds: AtomicU32,
     /// Why there is no sound, though it was asked for.
@@ -160,6 +167,7 @@ impl Inner {
 /// We share something, until this is dropped.
 pub struct Share {
     pub source: Source,
+    pub kind: VideoKind,
     inner: Arc<Inner>,
 }
 
@@ -174,18 +182,19 @@ type Outgoing = (u32, Vec<u8>, What);
 impl Share {
     pub(crate) fn new(
         rt: &tokio::runtime::Runtime,
-        door: Arc<Door>,
-        place: Arc<Mutex<Place>>,
+        way: Way,
         shared: Arc<Shared>,
         source: Source,
         sound: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let state = State { status: ShareStatus::Starting, stopped: false, line: 0, note: VideoNote::default() };
-        let inner = Arc::new(Inner { state: Mutex::new(state), news: Condvar::new(), stop: Notify::new(), wake: Box::new(wake), kbps: 0.into(), sounds: 0.into(), silent: Mutex::default() });
+        let inner = Arc::new(Inner { state: Mutex::new(state), news: Condvar::new(), stop: Notify::new(), wake: Box::new(wake), kbps: 0.into(), most: u32::MAX.into(), sounds: 0.into(), silent: Mutex::default() });
         let (out, pictures) = mpsc::unbounded_channel();
         let (ready_tx, ready) = tokio::sync::oneshot::channel();
-        let max_kbps = shared.video_kbps.load(Ordering::Relaxed);
+        let camera = source.kind == SourceKind::Camera;
+        let kind = if camera { VideoKind::Camera } else { VideoKind::Screen };
+        let max_kbps = shared.video_kbps.load(Ordering::Relaxed).min(if camera { CAMERA_KBPS } else { u32::MAX });
         if sound {
             let (inner, out) = (inner.clone(), out.clone());
             if let Err(e) = std::thread::Builder::new().name("sound-tx".into()).spawn(move || play_along(&inner, &out)) {
@@ -207,7 +216,10 @@ impl Share {
             let run = async {
                 // Nobody has to hear of it if it can't be captured at all.
                 if ready.await.is_ok() {
-                    let why = connected(&on, &door, &place, &shared, pictures).await;
+                    let why = match way {
+                        Way::Server { door, place } => connected(&on, &door, &place, &shared, kind, pictures).await,
+                        Way::Direct(hub) => connected_directly(&on, &hub, &shared, kind, sound, pictures).await,
+                    };
                     on.end(why);
                 }
             };
@@ -216,7 +228,7 @@ impl Share {
                 () = on.stop.notified() => {}
             }
         });
-        Self { source, inner }
+        Self { source, kind, inner }
     }
 
     pub fn status(&self) -> ShareStatus {
@@ -241,12 +253,12 @@ impl Drop for Share {
 }
 
 /// Keeps us connected; returns why it ended, if that is worth telling.
-async fn connected(on: &Inner, door: &Door, place: &Mutex<Place>, shared: &Shared, mut pictures: mpsc::UnboundedReceiver<Outgoing>) -> Option<String> {
+async fn connected(on: &Inner, door: &Door, place: &Mutex<Place>, shared: &Shared, kind: VideoKind, mut pictures: mpsc::UnboundedReceiver<Outgoing>) -> Option<String> {
     let channel = shared.channel.load(Ordering::Relaxed);
     let (mut line, mut tries) = (0, 0);
     while tries < TRIES {
         let to = *place.lock();
-        match door.video(to, VideoReq::Share { token: to.file_token, kind: VideoKind::Screen }).await {
+        match door.video(to, VideoReq::Share { token: to.file_token, kind }).await {
             Ok(sock) => {
                 (line, tries) = (line + 1, 0);
                 on.change(|s| (s.line, s.note, s.status) = (line, VideoNote::default(), ShareStatus::On { viewers: 0 }));
@@ -308,6 +320,156 @@ async fn exchange(on: &Inner, sock: Conn, line: u32, pictures: &mut mpsc::Unboun
     let _ = tokio::time::timeout(PAUSE, wr.shutdown()).await;
 }
 
+/// The same without a server in between: everyone who watches gets the pictures from us.
+async fn connected_directly(on: &Inner, hub: &Arc<Hub>, shared: &Shared, kind: VideoKind, sound: bool, mut pictures: mpsc::UnboundedReceiver<Outgoing>) -> Option<String> {
+    let channel = shared.channel.load(Ordering::Relaxed);
+    let elsewhere = || shared.channel.load(Ordering::Relaxed) != channel;
+    let (mut line, mut tries) = (0, 0);
+    while tries < TRIES {
+        if hub.there() {
+            if elsewhere() {
+                return None; // it ends where it began
+            }
+            let mut to = hub.share(kind);
+            match to.begin(sound).await {
+                Ok(()) => {
+                    (line, tries) = (line + 1, 0);
+                    give(on, &mut to, line, sound, elsewhere, &mut pictures).await;
+                    on.change(|s| (s.line, s.note) = (0, VideoNote::default()));
+                    if elsewhere() {
+                        return None;
+                    }
+                }
+                Err(why) if why != LOST => return Some(why),
+                Err(_) => {}
+            }
+        }
+        on.change(|s| s.status = ShareStatus::Lost);
+        tries += 1;
+        tokio::time::sleep(PAUSE).await;
+    }
+    Some(LOST.into())
+}
+
+/// Somebody who watches directly.
+struct Viewer {
+    to: mpsc::UnboundedSender<In>,
+    task: tokio::task::JoinHandle<()>,
+    connected: bool,
+    /// They have a picture that the next ones can build on.
+    has_key: bool,
+    /// What gets through to them.
+    kbps: u32,
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Nobody's bad connection makes it worse than this for the others, in kbit/s.
+const LEAST: u32 = 500;
+
+/// Until we share it no more, or not over this connection.
+async fn give(on: &Inner, to: &mut Sharing, line: u32, sound: bool, elsewhere: impl Fn() -> bool, pictures: &mut mpsc::UnboundedReceiver<Outgoing>) {
+    let mut viewers: HashMap<u16, Viewer> = HashMap::new();
+    let (news_tx, mut news) = mpsc::unbounded_channel::<(u16, Option<Out>)>();
+    let mut note = VideoNote::default();
+    loop {
+        tokio::select! {
+            said = to.said.recv() => match said {
+                None | Some(Said::Stopped) => return,
+                Some(Said::Started) => on.change(|s| (s.line, s.note, s.status) = (line, note, ShareStatus::On { viewers: 0 })),
+                Some(Said::Asked(who)) => {
+                    let (voice, server) = (to.voice(), to.server());
+                    if let Err(why) = to.may_watch(who) {
+                        tokio::spawn(async move { voice.decide(who, Err(why)).await });
+                        continue;
+                    }
+                    let (tx, input) = mpsc::unbounded_channel();
+                    let news = news_tx.clone();
+                    let task = tokio::spawn(async move {
+                        let told = match Peer::send(Lines::open(server).await, sound) {
+                            Ok((peer, offer)) => voice.decide(who, Ok(offer)).await.map(|()| peer),
+                            Err(e) => Err(e),
+                        };
+                        match told {
+                            Ok(peer) => {
+                                let why = peer.run(input, |out| drop(news.send((who, Some(out))))).await;
+                                tracing::info!("somebody no longer watches: {why}");
+                            }
+                            Err(e) => tracing::warn!("nobody was let in: {e}"),
+                        }
+                        let _ = news.send((who, None));
+                    });
+                    // Whoever asks again starts from the beginning.
+                    viewers.insert(who, Viewer { to: tx, task, connected: false, has_key: false, kbps: u32::MAX });
+                }
+                Some(Said::Left(who)) => drop(viewers.remove(&who)),
+                Some(Said::Signal(who, s @ (Signal::Answer(_) | Signal::Candidate(_)))) => {
+                    if let Some(v) = viewers.get(&who) {
+                        let _ = v.to.send(In::Signal(s));
+                    }
+                }
+                Some(Said::Moved) => {
+                    if elsewhere() {
+                        return;
+                    }
+                    viewers.retain(|who, _| to.may_watch(*who).is_ok());
+                }
+                Some(Said::Signal(..) | Said::Decided(_)) => {}
+            },
+            Some((who, out)) = news.recv() => match (viewers.get_mut(&who), out) {
+                (Some(v), Some(Out::Connected)) => {
+                    v.connected = true;
+                    note.keys += 1;
+                }
+                (Some(_), Some(Out::Key)) => note.keys += 1,
+                (Some(v), Some(Out::Through(kbps))) => v.kbps = kbps,
+                // Unless they came back in the meantime.
+                (Some(v), None) if v.to.is_closed() => drop(viewers.remove(&who)),
+                _ => continue,
+            },
+            Some((of, data, what)) = pictures.recv() => {
+                if what == What::Sound {
+                    on.sounds.fetch_sub(1, Ordering::Relaxed);
+                }
+                if of != line {
+                    continue;
+                }
+                let data: Arc<[u8]> = data.into();
+                for v in viewers.values_mut().filter(|v| v.connected) {
+                    let _ = match what {
+                        What::Sound => v.to.send(In::Sound(data.clone())),
+                        What::Picture { key } => {
+                            v.has_key |= key;
+                            if !v.has_key {
+                                continue;
+                            }
+                            v.to.send(In::Picture(data.clone()))
+                        }
+                    };
+                }
+                if what == What::Sound {
+                    continue;
+                }
+                // How much gets through is measured on the way to each.
+                note.arrived = note.arrived.wrapping_add(1);
+            }
+        }
+        note.viewers = viewers.values().filter(|v| v.connected).count() as u32;
+        // Some of it is for the sound, and for what has to be sent twice.
+        let most = viewers.values().filter(|v| v.connected).map(|v| v.kbps / 20 * 17).min().unwrap_or(u32::MAX);
+        on.most.store(most.max(LEAST), Ordering::Relaxed);
+        on.change(|s| {
+            if s.line == line {
+                (s.note, s.status) = (note, ShareStatus::On { viewers: note.viewers });
+            }
+        });
+    }
+}
+
 /// Takes pictures and makes them small, while somebody watches.
 fn produce(on: &Inner, source: &Source, max_kbps: u32, ready: tokio::sync::oneshot::Sender<()>, out: &mpsc::UnboundedSender<Outgoing>) -> Result<(), String> {
     // So that whoever shares hears at once if it does not work.
@@ -326,7 +488,8 @@ fn produce(on: &Inner, source: &Source, max_kbps: u32, ready: tokio::sync::onesh
             }
             s.line
         };
-        stream(on, line, opener.open()?.as_mut(), max_kbps, started, out)?;
+        let fps = if source.kind == SourceKind::Camera { CAMERA_FPS } else { FPS };
+        stream(on, line, opener.open()?.as_mut(), (max_kbps, fps), started, out)?;
     }
 }
 
@@ -373,11 +536,11 @@ fn play_along(on: &Arc<Inner>, out: &mpsc::UnboundedSender<Outgoing>) {
 }
 
 /// Until nobody watches, or over this connection no more.
-fn stream(on: &Inner, line: u32, capture: &mut dyn Capture, max_kbps: u32, started: Instant, out: &mpsc::UnboundedSender<Outgoing>) -> Result<(), String> {
-    let tick = Duration::from_secs(1) / FPS;
+fn stream(on: &Inner, line: u32, capture: &mut dyn Capture, (max_kbps, fps): (u32, u32), started: Instant, out: &mpsc::UnboundedSender<Outgoing>) -> Result<(), String> {
+    let tick = Duration::from_secs(1) / fps;
     let mut next = Instant::now();
     let mut pace = Pace::new(max_kbps, next);
-    let mut encoder = Encoder::new(pace.kbps, FPS, true)?;
+    let mut encoder = Encoder::new(pace.kbps, fps, true)?;
     let mut image = Image::default();
     // What the last change still needs: whether it was sent at all, and pictures that make it sharp.
     let (mut owed, mut settle) = (false, 0);
@@ -404,6 +567,7 @@ fn stream(on: &Inner, line: u32, capture: &mut dyn Capture, max_kbps: u32, start
         let now = Instant::now();
         next = (next + tick).max(now);
         let Some(kbps) = pace.next(now) else { continue };
+        let kbps = kbps.min(on.most.load(Ordering::Relaxed));
         on.kbps.store(kbps, Ordering::Relaxed);
         let changed = capture.grab(&mut image)?;
         if changed {

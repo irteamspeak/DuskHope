@@ -3,7 +3,7 @@
 ```bash
 bench/run.sh                     # by default 5 runs of every scenario, about 45 minutes
 REPS=1 SECS=10 bench/run.sh      # quick look
-python3 bench/chart.py bench/2026-12-23   # redraw docs/benchmark.svg from recorded runs
+python3 bench/chart.py bench/2026-12-26   # redraw docs/benchmark.svg from recorded runs
 ```
 
 Needs Linux with cgroup v2, Docker, bash and python3. It accepts the TeamSpeak 3 server license. Results
@@ -11,7 +11,16 @@ go to `bench/results/` (`machine.txt`, `runs.csv`, `summary.txt`).
 
 ## The published runs
 
-[`2026-12-23/`](2026-12-23/) holds the runs behind the main README: 25 accepted ones, stopped there
+[`2026-12-26/`](2026-12-26/) holds the runs behind the main README, the first with short voice packets
+(`crates/protocol/src/voice.rs`). It was stopped after one run of each case, because other work began on that
+machine. 30 clients with 5 speaking then ran again, once for DuskHope and twice for TeamSpeak, for 15 seconds after a
+warm-up of 6. Other programs
+used up to 0.45 cores during accepted runs; 2 runs were rejected. TeamSpeak's CPU with 5 speaking was 82, 53
+and 52 percent, so take the CPU figures as rough.
+
+## Earlier runs
+
+[`2026-12-23/`](2026-12-23/) holds runs from before short voice packets, on another machine: 25 accepted ones, stopped there
 before the default 5 per case were done, and 9 rejected ones. Each case ran 3 or 2 times:
 
 | Clients, speaking | DuskHope | TeamSpeak 3 |

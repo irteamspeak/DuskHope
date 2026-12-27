@@ -17,7 +17,7 @@ use crossbeam_channel::Sender;
 use duskhope_protocol::{
     encode_frame, encode_login,
     video::{VideoReq, VideoResp},
-    voice::{VoiceCipher, MAX_PACKET},
+    voice::{Ears, VoiceCipher, MAX_PACKET},
     ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId,
 };
 use parking_lot::Mutex;
@@ -67,6 +67,7 @@ pub struct Place {
 pub struct Voice {
     user: UserId,
     cipher: VoiceCipher,
+    ears: Mutex<Ears>,
     udp: UdpSocket,
 }
 
@@ -75,12 +76,12 @@ impl Voice {
         let udp = UdpSocket::bind(if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
         udp.connect(server)?;
         udp.set_read_timeout(Some(Duration::from_millis(250)))?;
-        Ok(Arc::new(Self { user, cipher: VoiceCipher::new(key), udp }))
+        Ok(Arc::new(Self { user, cipher: VoiceCipher::new(key), ears: Mutex::default(), udp }))
     }
 
     /// An empty `opus` only keeps the way open.
-    fn send(&self, seq: u64, opus: &[u8], pkt: &mut Vec<u8>) {
-        self.cipher.seal_c2s(self.user, seq, opus, pkt);
+    fn send(&self, seq: u64, opus: &[u8], level: u8, pkt: &mut Vec<u8>) {
+        self.cipher.seal_c2s(self.user, seq, opus, level >= 5, pkt);
         let _ = self.udp.send(pkt);
     }
 }
@@ -300,7 +301,8 @@ impl Line {
                             continue;
                         }
                     };
-                    let Some((sender, seq, opus)) = voice.cipher.open_s2c(&mut buf[..n]) else { continue };
+                    let mut ears = voice.ears.lock();
+                    let Some((sender, seq, opus)) = ears.open(&voice.cipher, &mut buf[..n], Instant::now()) else { continue };
                     if opus.is_empty() {
                         shared.udp_ok.store(true, Ordering::Relaxed);
                     } else if !shared.deafened.load(Ordering::Relaxed) {
@@ -310,11 +312,12 @@ impl Line {
             })?;
         }
         let (v1, v2) = (now.clone(), now.clone());
+        let (l1, l2) = (self.level.clone(), self.level.clone());
         let (mut p1, mut p2) = (Vec::with_capacity(MAX_PACKET), Vec::with_capacity(MAX_PACKET));
         let sink = VoiceSink {
-            send: Box::new(move |seq, opus| v1.lock().clone().send(seq, opus, &mut p1)),
+            send: Box::new(move |seq, opus| v1.lock().clone().send(seq, opus, l1.load(Ordering::Relaxed), &mut p1)),
             // Also the first thing the server hears from us there.
-            keepalive: Some(Box::new(move |seq| v2.lock().clone().send(seq, &[], &mut p2))),
+            keepalive: Some(Box::new(move |seq| v2.lock().clone().send(seq, &[], l2.load(Ordering::Relaxed), &mut p2))),
             end_talk: Box::new(|| {}),
         };
         Ok((sink, now))
@@ -331,10 +334,11 @@ impl Line {
                 Err(e) => return self.emit(Event::Disconnected(format!("{e:#}"))),
             };
             *self.place.lock() = entered.place;
+            // Before its voice: it may be an older server now.
+            self.level.store(0, Ordering::Relaxed);
             *voice.lock() = entered.voice.clone();
             // Only the next keep-alive would tell the server where our voice comes from now.
-            entered.voice.send(1, &[], &mut Vec::new());
-            self.level.store(0, Ordering::Relaxed);
+            entered.voice.send(1, &[], 0, &mut Vec::new());
             self.shared.video_kbps.store(0, Ordering::Relaxed);
             (rd, wr) = (entered.rd, entered.wr);
 
@@ -502,6 +506,10 @@ impl Line {
             ServerMsg::Tree(all) => Event::Channels(tree(all)),
             ServerMsg::Files(files) => Event::SharedFiles(files),
             ServerMsg::FilesGone(ids) => Event::FilesGone(ids),
+            ServerMsg::About { version, up_secs } => {
+                let up = Some((Duration::from_secs(up_secs), std::time::Instant::now()));
+                Event::Facts(crate::Facts { version, platform: String::new(), up, room: None, welcome: String::new() })
+            }
             ServerMsg::Removed { by, reason, banned } => Event::Removed { by, reason, banned },
         })
     }

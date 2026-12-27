@@ -25,6 +25,8 @@ mod notify;
 #[cfg(not(target_os = "android"))]
 mod overlay;
 mod pictures;
+#[cfg(test)]
+mod screens;
 mod search;
 mod search_ui;
 mod session;
@@ -39,6 +41,7 @@ mod theme;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod update;
+mod server_info;
 mod video_ui;
 
 use std::{
@@ -150,6 +153,7 @@ impl App {
                 unsaved: false,
                 forget_chats: false,
                 page: None,
+                last_page: settings::Section::Voice,
                 devices: Default::default(),
                 choosing: None,
             },
@@ -530,6 +534,10 @@ impl eframe::App for Window {
 
 impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
+        // As in every app on a Mac, and in many elsewhere.
+        if self.panels.page.is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            settings::open(ui.ctx(), &mut self.panels);
+        }
         // Android's back button. The session first closes what is open.
         #[cfg(target_os = "android")]
         if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
@@ -564,6 +572,7 @@ impl App {
             }
             None => self.login_ui(ui),
         }
+        theme::focus_ring(ui.ctx());
     }
 }
 

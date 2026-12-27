@@ -1,0 +1,428 @@
+//! Draws the real screens without a window: into pictures, to look at a change of the design, and many
+//! times over, to see what a frame costs. Needs the server binary, and opens audio devices like the app:
+//!
+//! ```text
+//! cargo build --release -p duskhope-server
+//! SCREENS=/tmp/screens cargo test --release -p duskhope-client-app screens -- --ignored --nocapture
+//! ```
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    process::{Child, Command},
+    sync::mpsc::channel,
+    time::{Duration, Instant},
+};
+
+use duskhope_client_core::{ChannelNode, Client, Clip, Facts, ServerKind, Muted, Reaction, Role, UserInfo};
+use eframe::egui::{self, epaint::Primitive, Color32, Context, Event, Pos2, Rect, TextureId, Vec2};
+
+use crate::{
+    i18n::Lang,
+    message::Quote,
+    mirror,
+    session::{ChatLine, Kept, Question, Session, Talk},
+    session_ui::{Dock, Panels},
+    settings::Section,
+    store::{self, Profile},
+    theme, App, Form,
+};
+
+const PORT: u16 = 47_931;
+const ZOOM: f32 = 2.0;
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn server(dir: &std::path::Path) -> Server {
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/duskhope-server");
+    let at = format!("127.0.0.1:{PORT}");
+    let s = Server(Command::new(bin).args(["--open", "--bind", &at]).arg("--files-dir").arg(dir.join("f")).arg("--tls-dir").arg(dir).spawn().expect("server binary"));
+    let started = Instant::now();
+    while std::net::TcpStream::connect(&at).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(20), "server did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s
+}
+
+/// The app with nothing of this computer in it: no saved passwords, and it does not look for updates.
+fn app(ctx: &Context) -> App {
+    let (tx, key_rx) = channel();
+    let profile = |name: &str, address: &str| Profile { kind: Default::default(), name: name.into(), address: address.into(), nickname: "Amir".into() };
+    let profiles = vec![profile("Night Raiders", "raiders.example.com"), profile("Design team", "voice.example.org"), profile("", "192.168.1.20:7878")];
+    let form = Form { name: profiles[0].name.clone(), address: profiles[0].address.clone(), nickname: "Amir".into(), ..Default::default() };
+    App {
+        ctx: ctx.clone(),
+        profiles,
+        passwords: HashMap::new(),
+        selected: Some(0),
+        form,
+        show_missing: false,
+        error: None,
+        notice: None,
+        pending: None,
+        returning: None,
+        invite: None,
+        keys: store::Keychain::new(tx, ctx.clone()),
+        keys_ready: true,
+        key_rx,
+        session: None,
+        panels: Panels {
+            dock: None,
+            chat: false,
+            sounds: crate::sounds::Sounds::load(ctx.clone()),
+            music: crate::music::Music::new(ctx.clone()),
+            settings: Default::default(),
+            unsaved: false,
+            forget_chats: false,
+            page: None,
+            last_page: Section::Voice,
+            devices: Default::default(),
+            choosing: None,
+        },
+        watched: true,
+        newer: Default::default(),
+    }
+}
+
+/// A busy server: `people` in its channels, and `lines` of chat in ours.
+fn session(people: u32, lines: u64) -> Session {
+    let client = Client::connect(&format!("127.0.0.1:{PORT}"), "Amir", "", None, || {}).unwrap();
+    let mut s = Session::new(client, "Night Raiders".into(), "raiders.example.com".into(), "Amir".into(), Default::default(), None);
+    // What the server says at the beginning, so that it does not replace the rest later.
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end && !(s.client.voice_connected() && s.rtt_ms.is_some()) {
+        s.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let here = s.my_channel();
+    let channel = |id, name: &str, depth, locked| ChannelNode { id, name: name.into(), depth, locked, open: true, ..Default::default() };
+    s.channels = vec![channel(here, "Lobby", 0, false), channel(901, "Raid planning", 0, false), channel(902, "Squad one", 1, false), channel(903, "Squad two", 1, false), channel(904, "Officers", 0, true), channel(905, "Music", 0, false), channel(906, "Away", 0, false)];
+    let names = ["Sara", "Navid", "Leila", "Kian", "Mina", "Omid", "Yasmin", "Dara", "Roya", "Arash"];
+    let places = [here, here, here, here, 902, 902, 903, 905, 906, here];
+    for i in 0..people {
+        let n = i as usize % names.len();
+        let name = if i < 10 { names[n].to_string() } else { format!("{} {i}", names[n]) };
+        let muted = Muted { microphone: i % 4 == 2, speakers: i % 8 == 6 };
+        let role = if i == 0 { Role::Admin } else { Role::Guest };
+        s.users.insert(5000 + i, UserInfo { id: 5000 + i, name, channel: places[n], muted, role, away: (n == 8).then(String::new), ..Default::default() });
+    }
+    let texts = [
+        "Everyone ready for tonight? We start at **21:00** sharp.",
+        "Yes, finishing dinner first",
+        "I moved the plan here: https://example.com/raid-plan and the old one is gone. Read the part about the second gate, it changed since last week and we lost there twice.",
+        "ok",
+        "سلام، من ده دقیقه دیر می‌رسم",
+        "Bring `potions x20` this time",
+    ];
+    let start = chrono::Local::now().timestamp_millis() as u64 - lines * 90_000;
+    let chat: Vec<ChatLine> = (0..lines)
+        .map(|i| {
+            let from = names[[0, 1, 0, 0, 2, 3][i as usize % 6]];
+            let mut l = ChatLine { id: 1_000_000 + i, ..ChatLine::new(from.into(), texts[i as usize % 6], start + i * 90_000, false) };
+            if i % 6 == 1 {
+                l.quote = Some(Quote::new("Sara", texts[0]));
+                l.kept = Some(Kept { id: i as _, ours: false, edited: false, raw: String::new(), reactions: vec![Reaction { emoji: "👍".into(), by: vec!["Sara".into(), "Amir".into()] }, Reaction { emoji: "🎉".into(), by: vec!["Kian".into()] }] });
+            }
+            l
+        })
+        .collect();
+    s.chat.insert(here, chat);
+    s.talks.push(Talk { user: Some(5001), uid: None, name: "Navid".into(), lines: Vec::new(), unread: 2, input: String::new() });
+    s
+}
+
+struct Texture {
+    size: [usize; 2],
+    pixels: Vec<Color32>,
+}
+
+/// Half a minute of a tone, as a WAV file.
+fn tone(dir: &std::path::Path) -> PathBuf {
+    let pcm: Vec<u8> = (0..48_000 * 30).flat_map(|i| (((i as f32 * 0.0576).sin() * 9000.0) as i16).to_le_bytes()).collect();
+    let mut w = b"RIFF".to_vec();
+    w.extend((36 + pcm.len() as u32).to_le_bytes());
+    w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    w.extend(48_000u32.to_le_bytes());
+    w.extend(96_000u32.to_le_bytes());
+    w.extend(b"\x02\0\x10\0data");
+    w.extend((pcm.len() as u32).to_le_bytes());
+    w.extend(pcm);
+    let path = dir.join("tone.wav");
+    std::fs::write(&path, w).unwrap();
+    path
+}
+
+/// Stands in for the window and the graphics card.
+struct Screen {
+    ctx: Context,
+    size: Vec2,
+    time: f64,
+    textures: HashMap<TextureId, Texture>,
+}
+
+struct Drawn {
+    picture: Vec<egui::ClippedPrimitive>,
+    took: Duration,
+    /// When the app wants to draw again by itself.
+    again: Duration,
+}
+
+impl Screen {
+    fn new(size: Vec2) -> Self {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+        Self { ctx, size, time: 0.0, textures: HashMap::new() }
+    }
+
+    fn frame(&mut self, app: &mut App, events: Vec<Event>) -> Drawn {
+        self.time += 1.0 / 60.0;
+        // As on a computer set to light: the app is dark all the same.
+        let system = egui::Theme::Light;
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), system_theme: Some(system), focused: true, events, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ZOOM);
+        let start = Instant::now();
+        mirror::before(&self.ctx, &mut raw);
+        let mut out = self.ctx.run_ui(raw, |ui| app.ui(ui));
+        mirror::after(&self.ctx, &mut out);
+        let picture = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        let took = start.elapsed();
+        for (id, deltas) in &out.textures_delta.set {
+            for d in deltas {
+                let egui::ImageData::Color(new) = &d.image;
+                let new = Texture { size: new.resolution(), pixels: new.pixels().to_vec() };
+                match (d.pos, self.textures.get_mut(id)) {
+                    (Some([x, y]), Some(old)) => {
+                        for row in 0..new.size[1] {
+                            let to = (y + row) * old.size[0] + x;
+                            old.pixels[to..to + new.size[0]].copy_from_slice(&new.pixels[row * new.size[0]..][..new.size[0]]);
+                        }
+                    }
+                    (_, _) => _ = self.textures.insert(*id, new),
+                }
+            }
+        }
+        let again = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        Drawn { picture, took, again }
+    }
+
+    /// Until nothing moves any more.
+    fn settle(&mut self, app: &mut App, pointer: Option<Pos2>) -> Drawn {
+        self.frame(app, vec![pointer.map_or(Event::PointerGone, Event::PointerMoved)]);
+        (0..40).for_each(|_| _ = self.frame(app, Vec::new()));
+        self.frame(app, Vec::new())
+    }
+
+    fn click(&mut self, app: &mut App, pos: Pos2) {
+        self.frame(app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.frame(app, vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+    }
+
+    fn save(&self, drawn: &Drawn, name: &str) {
+        let Some(dir) = std::env::var_os("SCREENS").map(PathBuf::from) else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = ((self.size.x * ZOOM) as usize, (self.size.y * ZOOM) as usize);
+        let mut to = vec![[0f32; 3]; w * h];
+        for p in &drawn.picture {
+            let Primitive::Mesh(mesh) = &p.primitive else { continue };
+            let Some(texture) = self.textures.get(&mesh.texture_id) else { continue };
+            for t in mesh.indices.as_chunks::<3>().0 {
+                triangle(&mut to, [w, h], p.clip_rect, t.map(|i| &mesh.vertices[i as usize]), texture);
+            }
+        }
+        let bytes = to.iter().flatten().map(|v| v.round().clamp(0.0, 255.0) as u8).collect();
+        image::RgbImage::from_raw(w as u32, h as u32, bytes).unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+fn triangle(to: &mut [[f32; 3]], [w, h]: [usize; 2], clip: Rect, v: [&egui::epaint::Vertex; 3], texture: &Texture) {
+    let p = v.map(|v| v.pos * ZOOM);
+    let edge = |a: Pos2, b: Pos2, x: f32, y: f32| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+    let area = edge(p[0], p[1], p[2].x, p[2].y);
+    if area == 0.0 {
+        return;
+    }
+    let clip = Rect::from_min_max((clip.min * ZOOM).round(), (clip.max * ZOOM).round());
+    let r = Rect::from_points(&p).intersect(clip).intersect(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32)));
+    // A point on an edge belongs to only one of the triangles that share it.
+    let owns = |a: Pos2, b: Pos2| (b.y - a.y) * area.signum() < 0.0 || (b.y == a.y && (b.x - a.x) * area.signum() > 0.0);
+    let sides = [(p[1], p[2]), (p[2], p[0]), (p[0], p[1])];
+    for y in r.top().floor().max(0.0) as usize..(r.bottom().ceil().max(0.0) as usize).min(h) {
+        for x in r.left().floor().max(0.0) as usize..(r.right().ceil().max(0.0) as usize).min(w) {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if !r.contains(egui::pos2(cx, cy)) {
+                continue;
+            }
+            let k = sides.map(|(a, b)| edge(a, b, cx, cy) / area);
+            if (0..3).any(|i| k[i] < 0.0 || (k[i] == 0.0 && !owns(sides[i].0, sides[i].1))) {
+                continue;
+            }
+            let mix = |f: &dyn Fn(&egui::epaint::Vertex) -> f32| k[0] * f(v[0]) + k[1] * f(v[1]) + k[2] * f(v[2]);
+            let texel = sample(texture, mix(&|v| v.uv.x), mix(&|v| v.uv.y));
+            let color: [f32; 4] = std::array::from_fn(|i| mix(&|v| f32::from(v.color.to_array()[i])) * texel[i] / 255.0);
+            let at = &mut to[y * w + x];
+            (0..3).for_each(|i| at[i] = color[i] + at[i] * (1.0 - color[3] / 255.0));
+        }
+    }
+}
+
+fn sample(t: &Texture, u: f32, v: f32) -> [f32; 4] {
+    let [w, h] = t.size;
+    let (x, y) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
+    let at = |x: f32, y: f32| -> Color32 { t.pixels[(y.max(0.0) as usize).min(h - 1) * w + (x.max(0.0) as usize).min(w - 1)] };
+    let (fx, fy) = (x - x.floor(), y - y.floor());
+    let (x, y) = (x.floor(), y.floor());
+    let parts = [(at(x, y), (1.0 - fx) * (1.0 - fy)), (at(x + 1.0, y), fx * (1.0 - fy)), (at(x, y + 1.0), (1.0 - fx) * fy), (at(x + 1.0, y + 1.0), fx * fy)];
+    std::array::from_fn(|i| parts.iter().map(|(c, k)| f32::from(c.to_array()[i]) * k).sum())
+}
+
+/// What a frame costs: the middle one of many, so that a busy computer matters less.
+fn measure(screen: &mut Screen, app: &mut App, name: &str) {
+    let last = screen.settle(app, None);
+    let again = last.again;
+    let mut times: Vec<_> = (0..600).map(|_| screen.frame(app, Vec::new()).took).collect();
+    times.sort();
+    let meshes = last.picture.iter().filter_map(|p| if let Primitive::Mesh(m) = &p.primitive { Some(m) } else { None });
+    let triangles: usize = meshes.clone().map(|m| m.indices.len() / 3).sum();
+    let us = |d: Duration| d.as_secs_f64() * 1e6;
+    let idle = if again > Duration::from_secs(60) { "never".to_string() } else { format!("{again:?}") };
+    println!("{name:<18} median {:>7.1} us   p95 {:>7.1} us   {triangles:>6} triangles   {:>3} draws   repaints by itself: {idle}", us(times[times.len() / 2]), us(times[times.len() * 95 / 100]), meshes.count());
+}
+
+#[test]
+#[ignore = "makes pictures and measures, tests nothing"]
+fn screens() {
+    let dir = std::env::temp_dir().join(format!("duskhope-screens-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+    std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
+    // Nobody is asked about sounds from the site either.
+    std::env::set_var("DUSKHOPE_SITE", "http://127.0.0.1:9");
+    let _server = server(&dir);
+    let desk = egui::vec2(1080.0, 700.0);
+    for language in [Lang::English, Lang::Persian] {
+        language.set();
+        let fa = language == Lang::Persian;
+        let name = |n: &str| if fa { format!("fa-{n}") } else { n.to_string() };
+        let mut screen = Screen::new(desk);
+        let app = &mut app(&screen.ctx);
+        let shot = |screen: &mut Screen, app: &mut App, n: &str, pointer: Option<Pos2>| {
+            let drawn = screen.settle(app, pointer);
+            screen.save(&drawn, &name(n));
+        };
+        shot(&mut screen, app, "login", None);
+        if !fa {
+            measure(&mut screen, app, "login");
+            app.error = Some("connection timed out".into());
+            app.show_missing = true;
+            app.form.nickname.clear();
+            shot(&mut screen, app, "login-error", None);
+            app.error = None;
+            app.show_missing = false;
+        }
+        // The bin of the second one, which asks first.
+        screen.click(app, egui::pos2(215.0, 179.0));
+        let kept = app.profiles.len();
+        shot(&mut screen, app, "login-remove", Some(egui::pos2(215.0, 179.0)));
+        assert_eq!(app.profiles.len(), kept, "one click deletes nothing");
+        // Going away is a no; then the keyboard goes to the first in the list.
+        screen.settle(app, None);
+        let tab = |pressed| Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        for _ in 0..3 {
+            screen.frame(app, vec![tab(true), tab(false)]);
+        }
+        let drawn = screen.frame(app, Vec::new());
+        screen.save(&drawn, &name("login-keyboard"));
+        app.session = Some(session(10, 24));
+        shot(&mut screen, app, "session", Some(egui::pos2(600.0, 300.0)));
+        {
+            let c = &app.session.as_ref().unwrap().client;
+            c.set_muted(true);
+            c.set_deafened(true);
+        }
+        shot(&mut screen, app, "muted", None);
+        app.session.as_ref().unwrap().client.set_deafened(false);
+        app.session.as_ref().unwrap().client.set_muted(false);
+        app.panels.page = Some(Section::Voice);
+        shot(&mut screen, app, "settings", None);
+        if !fa {
+            measure(&mut screen, app, "settings");
+        }
+        for (page, n) in [(Section::App, "settings-app"), (Section::About, "settings-about")] {
+            app.panels.page = Some(page);
+            shot(&mut screen, app, n, None);
+        }
+        app.panels.page = None;
+        screen.click(app, egui::pos2(if fa { 1000.0 } else { 80.0 }, 26.0));
+        shot(&mut screen, app, "server", None);
+        app.session.as_mut().unwrap().ask = None;
+        app.session.as_mut().unwrap().video.pretend_picker();
+        shot(&mut screen, app, "camera", None);
+        app.session.as_mut().unwrap().video.pretend_no_picker();
+        {
+            let s = app.session.as_mut().unwrap();
+            s.client.kind = ServerKind::TeamSpeak;
+            let up = Some((Duration::from_secs(405_526), Instant::now()));
+            s.facts = Some(Facts { version: "6.0.0-beta15".into(), platform: "Linux".into(), up, room: Some(32), welcome: "Welcome to TeamSpeak, check [URL]www.teamspeak.com[/URL] for latest information".into() });
+            s.ask(Question::Server);
+        }
+        shot(&mut screen, app, "server-ts", None);
+        app.session.as_mut().unwrap().ask = None;
+        app.panels.dock = Some(Dock::Music);
+        app.panels.music.pretend("raiders.example.com");
+        shot(&mut screen, app, "queue", None);
+        let (row, handle) = if fa { (egui::pos2(150.0, 330.0), 304.0) } else { (egui::pos2(930.0, 330.0), 776.0) };
+        shot(&mut screen, app, "queue-over", Some(row));
+        // Held by its handle, two places further down.
+        let at = |y| Event::PointerMoved(egui::pos2(handle, y));
+        screen.frame(app, vec![at(330.0)]);
+        screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 330.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+        (1..=10).for_each(|i| _ = screen.frame(app, vec![at(330.0 + 9.6 * i as f32)]));
+        let drawn = screen.settle(app, Some(egui::pos2(handle, 426.0)));
+        screen.save(&drawn, &name("queue-drag"));
+        screen.frame(app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 426.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        app.panels.dock = None;
+        app.session.as_mut().unwrap().client.kind = ServerKind::Dusk;
+        if fa {
+            continue;
+        }
+        app.panels.dock = Some(Dock::Sounds);
+        shot(&mut screen, app, "sounds", None);
+        app.panels.dock = None;
+        // A sound of ours counts as talking.
+        let clip = Clip::load(&tone(&dir)).unwrap();
+        app.session.as_ref().unwrap().client.sounds().play(1, &clip, 1.0, false);
+        std::thread::sleep(Duration::from_millis(400));
+        shot(&mut screen, app, "talking", None);
+        app.session.as_ref().unwrap().client.sounds().stop_all();
+        app.session.as_mut().unwrap().ask(Question::Kick { user: 5000 });
+        shot(&mut screen, app, "dialog", None);
+        app.session.as_mut().unwrap().ask = None;
+        // Somebody in the list.
+        screen.click(app, egui::pos2(100.0, 178.0));
+        shot(&mut screen, app, "person", Some(egui::pos2(100.0, 178.0)));
+        screen.click(app, egui::pos2(700.0, 200.0));
+        app.session.as_mut().unwrap().chat.clear();
+        shot(&mut screen, app, "empty", None);
+        let mut phone = Screen::new(egui::vec2(400.0, 780.0));
+        shot(&mut phone, app, "phone", None);
+        app.session = Some(session(10, 24));
+        app.panels.chat = true;
+        shot(&mut phone, app, "phone-chat", None);
+        app.session = None;
+        shot(&mut phone, app, "phone-login", None);
+        app.session = Some(session(60, 1000));
+        measure(&mut screen, app, "busy session");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

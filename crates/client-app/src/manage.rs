@@ -224,6 +224,7 @@ pub fn field(ui: &mut Ui, id: &str, text: &mut String, hint: &str, password: boo
             edit.hint_text(RichText::new(hint).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
         })
     });
+    theme::field_edge(ui, r.response.rect, 9, r.inner.has_focus(), false);
     // A dialog's first frame only measures it.
     if *focus && !ui.is_sizing_pass() {
         r.inner.request_focus();
@@ -387,14 +388,14 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 }
                 (None, TEXT)
             }
-            Question::ChannelPassword { .. } | Question::Poke { .. } => (None, TEXT),
+            Question::ChannelPassword { .. } | Question::Poke { .. } | Question::Server => (None, TEXT),
         };
         ui.horizontal(|ui| match button {
             Some(text) => {
                 let half = egui::vec2((WIDTH - 8.0) * 0.5, 36.0);
                 done |= if color == DANGER {
-                    let text = RichText::new(text).font(theme::semibold(14.0)).color(egui::Color32::WHITE);
-                    ui.add_sized(half, egui::Button::new(text).fill(DANGER.gamma_multiply(0.75))).clicked()
+                    let text = RichText::new(text).font(theme::semibold(14.0)).color(TEXT);
+                    ui.add_sized(half, egui::Button::new(text).fill(theme::DANGER_DEEP)).clicked()
                 } else {
                     theme::primary_button(ui, text, half, true).clicked()
                 };
@@ -633,7 +634,7 @@ pub fn start(s: &mut Session, what: Question) {
 
 /// Whether [`dialog`] is the one to draw it.
 pub fn is_ours(what: &Question) -> bool {
-    !matches!(what, Question::ChannelPassword { .. } | Question::Poke { .. })
+    !matches!(what, Question::ChannelPassword { .. } | Question::Poke { .. } | Question::Server)
 }
 
 #[cfg(test)]

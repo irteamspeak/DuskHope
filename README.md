@@ -56,39 +56,42 @@ releasing: [docs/development.md](docs/development.md).
 
 ## Compared with TeamSpeak 3
 
-Server only, measured on 2026-12-23: DuskHope at 6f4031a against TeamSpeak 3.13.9 without a license, one
-at a time on one machine (i7-11700K, 16 threads, Docker). Headless clients sit in one channel; each
-speaker sends an 80 byte voice packet every 20 ms. Median of 30 second runs, lowest and highest in
-brackets. Memory is the server process's resident set.
+Server only, measured on 2026-12-26: DuskHope against TeamSpeak 3.13.9 without a license, one at a time on one
+machine (i7-6700HQ, 8 threads, Docker). Headless clients sit in one channel; each speaker sends an 80 byte
+voice packet every 20 ms. One 30 second run of each case, and with 5 speaking one or two more of 15 seconds: the
+figure is the median, with lowest and highest in brackets. Memory is the server process's resident set.
 
 ![Bar charts of server memory, upload and CPU for DuskHope and TeamSpeak 3; the figures are in the table below](docs/benchmark.svg)
 
 | Clients | Server | Runs | CPU, % of one core | Memory, MiB | Server sends, kB/s |
 |---|---|---|---|---|---|
-| none | DuskHope | 3 | 0.00 (0.00-0.00) | 4.9 (4.8-5.1) | 0 |
-| none | TeamSpeak 3 | 3 | 0.27 (0.25-0.38) | 27.1 (27.0-27.2) | 0 |
-| 30, silent | DuskHope | 3 | 0.27 (0.13-0.35) | 6.0 (5.8-6.0) | 2.1 |
-| 30, silent | TeamSpeak 3 | 3 | 0.66 (0.29-0.69) | 27.4 (27.3-27.6) | 2.9 |
-| 10, 1 speaking | DuskHope | 3 | 0.86 (0.56-1.21) | 5.4 (5.3-5.6) | 71.8 |
-| 10, 1 speaking | TeamSpeak 3 | 2 | 1.70 (1.55-1.84) | 26.0 (25.9-26.0) | 62.7 |
-| 30, 1 speaking | DuskHope | 2 | 2.42 (1.69-3.16) | 6.0 (5.9-6.0) | 231 |
-| 30, 1 speaking | TeamSpeak 3 | 2 | 2.78 (2.03-3.53) | 27.3 (27.2-27.3) | 202 |
-| 30, 5 speaking | DuskHope | 2 | 10.86 (6.89-14.83) | 6.0 (5.8-6.1) | 1147 |
-| 30, 5 speaking | TeamSpeak 3 | 2 | 6.05 (5.51-6.60) | 27.5 (27.4-27.5) | 1002 |
+| none | DuskHope | 1 | 0.0 | 5.2 | 0 |
+| none | TeamSpeak 3 | 1 | 0.7 | 26.5 | 0 |
+| 30, silent | DuskHope | 1 | 0.4 | 6.5 | 1.8 |
+| 30, silent | TeamSpeak 3 | 1 | 1.8 | 27.0 | 3.0 |
+| 10, 1 speaking | DuskHope | 1 | 1.9 | 5.7 | 61.7 |
+| 10, 1 speaking | TeamSpeak 3 | 1 | 4.9 | 25.7 | 62.6 |
+| 30, 1 speaking | DuskHope | 1 | 4.6 | 6.2 | 199 |
+| 30, 1 speaking | TeamSpeak 3 | 1 | 9.8 | 27.1 | 201 |
+| 30, 5 speaking | DuskHope | 2 | 21.1 (19.2-23.0) | 6.4 (6.3-6.4) | 985 |
+| 30, 5 speaking | TeamSpeak 3 | 3 | 53.0 (52.4-82.1) | 27.0 (26.8-27.2) | 1001 |
 
 Every voice packet arrived and no client dropped, on both.
 
 | Docker image | DuskHope | TeamSpeak 3 |
 |---|---|---|
-| Size | 77.8 MB | 32.8 MB |
-| Size, gzipped | 29.7 MB | 17.1 MB |
+| Size | 118.7 MB | 53.2 MB |
+| Size, gzipped | 29.7 MB | 17.5 MB |
 
-**Where DuskHope does better:** it used between a sixth and a quarter of the memory, and less CPU with nobody
-connected (next to none) and with 10 clients and 1 speaking.
+**Where DuskHope does better:** it used about a quarter of the memory and, in these runs, less than half the CPU.
+It sends 1 to 2% less for the same voice.
 
-**Where DuskHope does worse:** the image is more than twice as large, it sends about 15% more bytes for
-the same voice, and with 5 people speaking it used more CPU in both runs. CPU varies a lot between runs,
-and with 30 clients and 1 speaking the two cannot be told apart.
+**Where DuskHope does worse:** the Docker image is more than twice as large.
+
+**How sure this is:** what the servers send hardly changes between runs; CPU does. In
+[older runs](bench/README.md#earlier-runs) on another machine, TeamSpeak used less CPU with 5 people speaking. Those
+were of a DuskHope that sent about 15% more than TeamSpeak. Servers and apps from before the shorter voice packets
+go on working with newer ones, but the server sends such an app as much as before.
 
 **Where it does less:** four fixed roles instead of TeamSpeak's fine-grained permissions, and no iOS client.
 

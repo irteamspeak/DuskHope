@@ -14,7 +14,7 @@ use crate::{
     i18n::{problem, tr, trf},
     library::{Library, Published},
     site::{Error, Site},
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
+    theme::{self, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
 };
 
 /// Decoded clips kept in memory.
@@ -269,9 +269,9 @@ impl SiteSounds {
         ui.painter().rect_filled(rect, round, if ui.rect_contains_pointer(rect) { CARD_HOVER } else { CARD });
         let progress = player.progress(id);
         if let Some(p) = progress {
-            ui.painter().rect_filled(rect, round, ACCENT.gamma_multiply(0.35));
+            ui.painter().rect_filled(rect, round, ACCENT_DEEP.gamma_multiply(0.5));
             let done = rect.with_max_x(rect.left() + rect.width() * p);
-            ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, ACCENT);
+            ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, ACCENT_DEEP);
         }
         let failed = self.failed.get(&s.id);
         // Offline, what was never downloaded can't be played.

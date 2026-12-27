@@ -24,7 +24,7 @@ use crate::{
     mirror,
     session_ui::dock_header,
     site_sounds::SiteSounds,
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
+    theme::{self, ACCENT, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
 };
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -388,7 +388,7 @@ impl Sounds {
             ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(17.0)).color(SUBTLE));
             ui.spacing_mut().slider_width = ui.available_width() - 52.0;
             let mut percent = self.volume * 100.0;
-            let r = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false)).on_hover_text(tr("How loud everyone hears your sounds"));
+            let r = theme::slider(ui, &mut percent, 0.0..=100.0, 0.0).on_hover_text(tr("How loud everyone hears your sounds"));
             ui.label(RichText::new(format!("{percent:.0}%")).size(12.5).color(MUTED));
             if r.changed() {
                 self.volume = percent / 100.0;
@@ -498,7 +498,7 @@ impl Sounds {
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                         let on = sound.entry.emoji == e;
                         if on || resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(8), if on { ACCENT } else { CARD_HOVER });
+                            ui.painter().rect_filled(r, CornerRadius::same(8), if on { ACCENT_DEEP } else { CARD_HOVER });
                         }
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, e, theme::regular(18.0), TEXT);
                         if resp.clicked() {
@@ -511,7 +511,7 @@ impl Sounds {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().slider_width = ui.available_width() - 60.0;
                     let mut percent = sound.entry.volume * 100.0;
-                    if ui.add(egui::Slider::new(&mut percent, 0.0..=200.0).show_value(false)).changed() {
+                    if theme::slider(ui, &mut percent, 0.0..=200.0, 0.0).changed() {
                         sound.entry.volume = percent / 100.0;
                     }
                     ui.label(RichText::new(format!("{percent:.0}%")).size(13.0).color(SUBTLE));
@@ -678,9 +678,9 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
     ui.painter().rect_filled(rect, round, if hover { CARD_HOVER } else { CARD });
     let progress = player.progress(s.id);
     if let Some(p) = progress {
-        ui.painter().rect_filled(rect, round, ACCENT.gamma_multiply(0.35));
+        ui.painter().rect_filled(rect, round, ACCENT_DEEP.gamma_multiply(0.5));
         let done = rect.with_max_x(rect.left() + rect.width() * p);
-        ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, ACCENT);
+        ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, ACCENT_DEEP);
     }
     let color = match s.audio {
         Audio::Loading => MUTED,

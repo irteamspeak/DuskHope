@@ -1,6 +1,12 @@
-//! Sharing the screen, and seeing what others share. Only on DuskHope servers.
+//! Sharing the screen or a camera, and seeing what others share. A DuskHope server passes
+//! it on; on TeamSpeak 6 it goes straight from one to the other.
 
+#[cfg(target_os = "macos")]
+mod camera;
 mod chip;
+mod direct;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub use direct::LOSS;
 mod listen;
 mod picture;
 mod screen;
@@ -13,13 +19,19 @@ pub use listen::possible as sound_possible;
 pub use picture::Frame;
 #[cfg(target_os = "android")]
 pub use screen::phone;
-pub use screen::{sources, Source, SourceKind};
+pub use screen::{cameras, sources, CAMERAS, Source, SourceKind};
 pub use share::{Share, ShareStatus};
 pub use watch::{Watch, WatchStatus};
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use duskhope_protocol::video::ALIVE_SECS;
+use parking_lot::Mutex;
+
+use crate::{
+    dusk::{Door, Place},
+    ts_streams::Hub,
+};
 
 /// The server says something more often than this.
 const SILENCE: Duration = Duration::from_secs(3 * ALIVE_SECS);
@@ -33,4 +45,10 @@ pub enum NoWay {
     /// The server said no.
     Refused(String),
     Lost,
+}
+
+/// How pictures get to the others.
+pub enum Way {
+    Server { door: Arc<Door>, place: Arc<Mutex<Place>> },
+    Direct(Arc<Hub>),
 }

@@ -219,7 +219,7 @@ fn snippet(ui: &Ui, text: &str, marks: &[Range<usize>], width: f32) -> Arc<Galle
         let mut add = |part: Range<usize>, marked| {
             let part = &text[part.start.min(end)..part.end.min(end)];
             if !part.is_empty() {
-                job.append(&bidi::apart(part), 0.0, if marked { format(TEXT, ACCENT.gamma_multiply(0.45)) } else { format(SUBTLE, Color32::TRANSPARENT) });
+                job.append(&bidi::apart(part), 0.0, if marked { format(TEXT, theme::ACCENT_DEEP) } else { format(SUBTLE, Color32::TRANSPARENT) });
             }
         };
         let mut at = 0;

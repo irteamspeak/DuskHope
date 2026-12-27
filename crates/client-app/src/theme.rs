@@ -9,19 +9,33 @@ use eframe::egui::{
     Ui, Vec2, WidgetInfo, Role,
 };
 
-pub const BG: Color32 = Color32::from_rgb(17, 18, 24);
-pub const PANEL: Color32 = Color32::from_rgb(23, 24, 32);
-pub const CARD: Color32 = Color32::from_rgb(32, 34, 45);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(43, 46, 61);
-pub const LINE: Color32 = Color32::from_rgb(36, 38, 50);
-pub const ACCENT: Color32 = Color32::from_rgb(116, 98, 238);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(134, 118, 248);
-pub const GREEN: Color32 = Color32::from_rgb(67, 209, 130);
-pub const AMBER: Color32 = Color32::from_rgb(240, 180, 80);
-pub const TEXT: Color32 = Color32::from_rgb(232, 233, 240);
-pub const SUBTLE: Color32 = Color32::from_rgb(178, 182, 199);
-pub const MUTED: Color32 = Color32::from_rgb(133, 138, 158);
-pub const DANGER: Color32 = Color32::from_rgb(242, 96, 108);
+// Dusk: the sky after sunset, and one ember in it. The ember is for what can be done or is chosen; green, amber
+// and red only ever tell a state, and never without a sign or a word. Text has a contrast of at least 4.5 on
+// every surface, the edge of a box to type in 3 on those it lies on (a test looks after that).
+pub const BG: Color32 = Color32::from_rgb(15, 14, 23);
+pub const PANEL: Color32 = Color32::from_rgb(22, 21, 33);
+pub const CARD: Color32 = Color32::from_rgb(33, 31, 48);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(47, 44, 67);
+/// While the pointer holds it down.
+pub const PRESSED: Color32 = Color32::from_rgb(27, 25, 40);
+pub const LINE: Color32 = Color32::from_rgb(40, 38, 57);
+/// The edge of a box to type in.
+pub const OUTLINE: Color32 = Color32::from_rgb(108, 103, 138);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 150, 92);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 176, 128);
+pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(226, 124, 70);
+/// Behind light text.
+pub const ACCENT_DEEP: Color32 = Color32::from_rgb(140, 66, 36);
+/// On [`ACCENT`].
+pub const INK: Color32 = Color32::from_rgb(36, 18, 10);
+pub const GREEN: Color32 = Color32::from_rgb(84, 214, 150);
+pub const AMBER: Color32 = Color32::from_rgb(246, 206, 92);
+pub const TEXT: Color32 = Color32::from_rgb(240, 238, 247);
+pub const SUBTLE: Color32 = Color32::from_rgb(199, 196, 216);
+pub const MUTED: Color32 = Color32::from_rgb(161, 157, 184);
+pub const DANGER: Color32 = Color32::from_rgb(255, 107, 129);
+/// Behind light text.
+pub const DANGER_DEEP: Color32 = Color32::from_rgb(170, 40, 66);
 
 /// Height of the bars at the top of the sidebar and the chat, which line up.
 pub const HEADER: f32 = 54.0;
@@ -84,17 +98,21 @@ fn fonts() -> egui::FontDefinitions {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
+    // All colors here are for the dark. On a computer set to light, egui would take its own light ones for the rest,
+    // and the window its light frame.
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = PANEL;
-    v.window_fill = CARD;
-    v.window_stroke = Stroke::new(1.0, CARD_HOVER);
+    v.window_fill = PANEL;
+    v.window_stroke = Stroke::new(1.0, OUTLINE);
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(10);
     v.extreme_bg_color = BG;
     v.faint_bg_color = CARD;
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.bg_fill = ACCENT_DEEP;
+    v.selection.stroke = Stroke::new(1.0, TEXT);
+    v.handle_shape = egui::style::HandleShape::Circle;
     v.slider_trailing_fill = true;
     let r = CornerRadius::same(8);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
@@ -105,21 +123,22 @@ pub fn apply(ctx: &egui::Context) {
     for (w, fill) in [
         (&mut v.widgets.inactive, CARD),
         (&mut v.widgets.hovered, CARD_HOVER),
-        (&mut v.widgets.active, CARD_HOVER),
+        (&mut v.widgets.active, PRESSED),
         (&mut v.widgets.open, CARD_HOVER),
     ] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
         w.bg_stroke = Stroke::NONE;
     }
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
+    ctx.all_styles_mut(|s| {
+        s.visuals = v.clone();
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.interact_size.y = 32.0;
         s.spacing.slider_rail_height = 4.0;
         s.spacing.menu_margin = egui::Margin::same(6);
-        s.spacing.scroll = egui::style::ScrollStyle::thin();
+        // The bar shows while the pointer is over what it scrolls.
+        s.spacing.scroll = egui::style::ScrollStyle { dormant_background_opacity: 0.0, dormant_handle_opacity: 0.0, active_background_opacity: 0.0, ..egui::style::ScrollStyle::thin() };
         s.text_styles.insert(egui::TextStyle::Body, regular(14.0));
         s.text_styles.insert(egui::TextStyle::Button, regular(14.0));
         s.text_styles.insert(egui::TextStyle::Small, regular(12.0));
@@ -139,7 +158,7 @@ pub fn readable(color: Color32) -> Color32 {
 }
 
 const PALETTE: [Color32; 8] = [
-    Color32::from_rgb(134, 118, 248),
+    Color32::from_rgb(150, 136, 250),
     Color32::from_rgb(88, 156, 250),
     Color32::from_rgb(62, 186, 150),
     Color32::from_rgb(232, 158, 72),
@@ -234,13 +253,41 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -
     .inner
 }
 
+/// Around what the keyboard is on, whatever it is. The pointer never puts it there, and a box to type in has an
+/// edge of its own. To be called once, after everything else.
+pub fn focus_ring(ctx: &egui::Context) {
+    let Some(resp) = ctx.memory(|m| m.focused()).filter(|_| !ctx.text_edit_focused()).and_then(|id| ctx.read_response(id)) else { return };
+    let paint = ctx.layer_painter(resp.layer_id);
+    paint.rect_stroke(resp.rect.intersect(resp.interact_rect), CornerRadius::same(8), Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
+}
+
+/// The edge of a box to type in: it has to be seen where the box is, and which one has the cursor.
+pub fn field_edge(ui: &Ui, rect: Rect, round: u8, focus: bool, wrong: bool) {
+    let stroke = if wrong { Stroke::new(1.5, DANGER) } else if focus { Stroke::new(1.5, ACCENT) } else { Stroke::new(1.0, OUTLINE) };
+    ui.painter().rect_stroke(rect, CornerRadius::same(round), stroke, egui::StrokeKind::Inside);
+}
+
+/// A slider that can be seen on any surface.
+pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64) -> Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.bg_fill = OUTLINE;
+        v.selection.bg_fill = ACCENT;
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.add(egui::Slider::new(value, range).step_by(step).show_value(false))
+    })
+    .inner
+}
+
 /// Square, frameless icon button. `tip` is also its name for screen readers.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), CARD_HOVER);
+        ui.painter().rect_filled(rect, CornerRadius::same(8), if resp.is_pointer_button_down_on() { PRESSED } else { CARD_HOVER });
     }
+    // Leaving looks like what it is before it is clicked.
+    let color = if icon == ph::SIGN_OUT && resp.hovered() { DANGER } else { color };
     let g = ui.painter().layout_no_wrap(icon.to_owned(), icons(19.0), color);
     let mut text = egui::epaint::TextShape::new(Align2::CENTER_CENTER.anchor_size(rect.center(), g.size()).min, g, color);
     // These point somewhere: forward, back or out.
@@ -256,8 +303,9 @@ pub fn primary_button(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> Res
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     let (fill, color) = match (enabled, resp.hovered() || resp.has_focus()) {
         (false, _) => (CARD, MUTED),
-        (true, false) => (ACCENT, Color32::WHITE),
-        (true, true) => (ACCENT_HOVER, Color32::WHITE),
+        (true, false) => (ACCENT, INK),
+        (true, true) if resp.is_pointer_button_down_on() => (ACCENT_PRESSED, INK),
+        (true, true) => (ACCENT_HOVER, INK),
     };
     ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, semibold(14.5), color);
@@ -318,7 +366,7 @@ pub fn hline(ui: &Ui, x: egui::Rangef, y: f32) {
 
 /// Rounded text field with an icon in front.
 pub fn icon_field(ui: &mut Ui, icon: &str, text: &mut String, hint: &str, password: bool) -> Response {
-    egui::Frame::new()
+    let field = egui::Frame::new()
         .fill(ui.visuals().widgets.inactive.bg_fill)
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(10, 2))
@@ -336,8 +384,9 @@ pub fn icon_field(ui: &mut Ui, icon: &str, text: &mut String, hint: &str, passwo
                 })
             })
             .inner
-        })
-        .inner
+        });
+    field_edge(ui, field.response.rect, 9, field.inner.has_focus(), false);
+    field.inner
 }
 
 /// A text box of one line. A `password` shows dots, which have no direction.
@@ -364,11 +413,54 @@ pub fn text_box(
 
 /// Around menus and dialogs.
 pub fn menu_frame() -> egui::Frame {
-    egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, CARD_HOVER)).corner_radius(CornerRadius::same(12)).inner_margin(14.0)
+    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, OUTLINE)).corner_radius(CornerRadius::same(12)).inner_margin(14.0)
 }
 
 /// Small heading above a group of things.
 pub fn section(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(text).font(semibold(12.0)).color(MUTED));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| {
+            let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0).map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    /// egui follows the system, and has a second set of colors for a light one.
+    #[test]
+    fn looks_the_same_on_a_light_system() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        for system in [egui::Theme::Light, egui::Theme::Dark] {
+            let mut seen = false;
+            let mut out = ctx.run_ui(egui::RawInput { system_theme: Some(system), ..Default::default() }, |ui| {
+                let v = ui.visuals();
+                assert!(v.dark_mode, "{system:?}");
+                assert_eq!((v.override_text_color, v.panel_fill, v.widgets.inactive.weak_bg_fill), (Some(TEXT), PANEL, CARD), "{system:?}");
+                seen = true;
+            });
+            out.textures_delta.clear();
+            assert!(seen);
+        }
+    }
+
+    #[test]
+    fn everything_can_be_read() {
+        for on in [BG, PANEL, CARD, CARD_HOVER, PRESSED] {
+            for text in [TEXT, SUBTLE, MUTED, ACCENT, ACCENT_HOVER, GREEN, AMBER, DANGER] {
+                assert!(contrast(text, on) >= 4.5, "{text:?} on {on:?}: {}", contrast(text, on));
+            }
+        }
+        assert!([ACCENT, ACCENT_HOVER, ACCENT_PRESSED].iter().all(|on| contrast(INK, *on) >= 4.5) && [ACCENT_DEEP, DANGER_DEEP].iter().all(|on| contrast(TEXT, *on) >= 4.5));
+        assert!([BG, PANEL].iter().all(|on| contrast(OUTLINE, *on) >= 3.0));
+    }
 }

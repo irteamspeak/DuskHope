@@ -19,7 +19,7 @@ use crate::{
     pictures::{Pictures, Source},
     store::Volumes,
 };
-use duskhope_client_core::{shared_files, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, FileId, FileInfo, Line, LineId, OldLine, Reaction, Role, ServerKind, Transfer, UserId, UserInfo};
+use duskhope_client_core::{shared_files, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, OldLine, Reaction, Role, ServerKind, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -114,6 +114,8 @@ pub struct Ask {
 pub enum Question {
     ChannelPassword { channel: ChannelId, wrong: bool },
     Poke { user: UserId },
+    /// What there is to know about the server.
+    Server,
     // Those of `manage`.
     Move { user: UserId },
     Kick { user: UserId },
@@ -211,6 +213,7 @@ pub struct Session {
     pub pictures: Pictures,
     pub faces: Faces,
     pub video: crate::video_ui::Video,
+    pub facts: Option<Facts>,
     /// Shown large.
     pub viewing: Option<(Source, Option<FileInfo>)>,
     /// What to say about being away.
@@ -276,6 +279,7 @@ impl Session {
             search: Default::default(),
             pictures: Pictures::default(),
             video: Default::default(),
+            facts: None,
             viewing: None,
             away_text: String::new(),
             muted_before: None,
@@ -750,6 +754,7 @@ impl Session {
             Event::BanLifted(r) => self.bans.lifted(r),
             Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
             Event::Transfer(_) => {}
+            Event::Facts(f) => self.facts = Some(f),
             Event::ShareStarted(_) | Event::ShareEnded(_) => crate::video_ui::news(&mut self.video, &ev),
         }
     }

@@ -53,3 +53,7 @@ ashpd = { version = "0.14.3", default-features = false, features = ["global_shor
 futures = "0.3"
 ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# As in eframe, for pictures of the screens.
+egui_system_font_provider = "0.38.1"

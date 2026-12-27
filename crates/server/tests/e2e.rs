@@ -11,7 +11,7 @@ use std::{
 use duskhope_protocol::{
     decode_body, encode_frame,
     video::{picture_head, ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp},
-    voice::VoiceCipher, Access, Change, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Reaction, Role, ServerMsg,
+    voice::{Ears, VoiceCipher}, Access, Change, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Reaction, Role, ServerMsg,
     UserInfo,
 };
 
@@ -81,10 +81,13 @@ struct Cl {
     udp: UdpSocket,
     id: u32,
     cipher: VoiceCipher,
+    ears: Ears,
+    /// Sends short voice packets.
+    short: bool,
     token: [u8; 16],
 }
 
-fn login(port: u16, name: &str) -> Cl {
+fn login(port: u16, name: &str, short: bool) -> Cl {
     let mut tcp = tls_connect(port);
     tcp.write_all(&encode_frame(&Hello::Control { name: name.into(), password: String::new() }).unwrap()).unwrap();
     let ServerMsg::Welcome { user, voice_key, file_token: token, .. } = read_msg(&mut tcp) else { panic!("no welcome") };
@@ -94,12 +97,13 @@ fn login(port: u16, name: &str) -> Cl {
     let cipher = VoiceCipher::new(&voice_key);
     // Register UDP address with a keep-alive and wait for the echo.
     let mut pkt = Vec::new();
-    cipher.seal_c2s(user, 1, &[], &mut pkt);
+    let mut ears = Ears::default();
+    cipher.seal_c2s(user, 1, &[], short, &mut pkt);
     udp.send(&pkt).unwrap();
     let mut buf = [0u8; 1500];
     let n = udp.recv(&mut buf).unwrap();
-    assert!(cipher.open_s2c(&mut buf[..n]).is_some());
-    Cl { tcp, udp, id: user, cipher, token }
+    assert!(ears.open(&cipher, &mut buf[..n], std::time::Instant::now()).is_some());
+    Cl { tcp, udp, id: user, cipher, ears, short, token }
 }
 
 #[test]
@@ -114,20 +118,30 @@ fn chat_and_voice() {
     );
     wait_for(port);
 
-    let mut a = login(port, "alice");
-    let mut b = login(port, "bob");
+    // An app from before short voice packets, and a newer one.
+    let mut a = login(port, "alice", false);
+    let mut b = login(port, "bob", true);
 
     // alice sees bob join
     assert!(matches!(read_msg(&mut a.tcp), ServerMsg::UserJoined(u) if u.name == "bob"));
 
     // Both in Lobby: voice from alice reaches bob, not alice.
     let mut pkt = Vec::new();
-    a.cipher.seal_c2s(a.id, 10, b"frame-1", &mut pkt);
+    a.cipher.seal_c2s(a.id, 10, b"frame-1", a.short, &mut pkt);
     a.udp.send(&pkt).unwrap();
     let mut buf = [0u8; 1500];
     let n = b.udp.recv(&mut buf).unwrap();
-    let (sender, fseq, opus) = b.cipher.open_s2c(&mut buf[..n]).unwrap();
-    assert_eq!((sender, fseq, opus), (a.id, 10, &b"frame-1"[..]));
+    assert_eq!(n, 7 + 14, "bob gets short packets");
+    let (sender, fseq, opus) = b.ears.open(&b.cipher, &mut buf[..n], std::time::Instant::now()).unwrap();
+    assert_eq!((sender, fseq % (1 << 16), opus), (a.id, 10, &b"frame-1"[..]));
+    // And the other way, where they are long.
+    b.cipher.seal_c2s(b.id, 10, b"frame-1", b.short, &mut pkt);
+    b.udp.send(&pkt).unwrap();
+    let n = a.udp.recv(&mut buf).unwrap();
+    assert_eq!(n, 7 + 36, "alice only knows long ones");
+    assert_eq!(a.ears.open(&a.cipher, &mut buf[..n], std::time::Instant::now()).unwrap(), (b.id, 10, &b"frame-1"[..]));
+    b.udp.send(&pkt).unwrap();
+    a.cipher.seal_c2s(a.id, 10, b"frame-1", a.short, &mut pkt);
     a.udp.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     assert!(a.udp.recv(&mut buf).is_err(), "sender must not hear itself");
 
@@ -138,14 +152,16 @@ fn chat_and_voice() {
 
     // Forged packet (wrong key) is dropped.
     let evil = VoiceCipher::new(&[9; 32]);
-    evil.seal_c2s(a.id, 99, b"evil", &mut pkt);
-    a.udp.send(&pkt).unwrap();
+    for short in [false, true] {
+        evil.seal_c2s(a.id, 99, b"evil", short, &mut pkt);
+        a.udp.send(&pkt).unwrap();
+    }
     assert!(b.udp.recv(&mut buf).is_err(), "forged packet must be dropped");
 
     // After bob moves to another channel, alice's voice no longer reaches him.
     b.tcp.write_all(&encode_frame(&ClientMsg::Join { channel: 2 }).unwrap()).unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    a.cipher.seal_c2s(a.id, 11, b"frame-2", &mut pkt);
+    a.cipher.seal_c2s(a.id, 11, b"frame-2", a.short, &mut pkt);
     a.udp.send(&pkt).unwrap();
     assert!(b.udp.recv(&mut buf).is_err(), "other channel must not hear");
 
@@ -888,14 +904,14 @@ fn the_end_of_a_picture_does_not_wait_for_the_next() {
 }
 
 /// How late voice packets are, sorted; none may be missing.
-fn delays(from: &Cl, to: &Cl, first: u64, count: u64) -> Vec<Duration> {
+fn delays(from: &Cl, to: &mut Cl, first: u64, count: u64) -> Vec<Duration> {
     let (mut pkt, mut buf, mut late) = (Vec::new(), [0u8; 1500], Vec::new());
     for n in first..first + count {
         let sent = std::time::Instant::now();
-        from.cipher.seal_c2s(from.id, n, &[5; 80], &mut pkt);
+        from.cipher.seal_c2s(from.id, n, &[5; 80], from.short, &mut pkt);
         from.udp.send(&pkt).unwrap();
         let len = to.udp.recv(&mut buf).expect("a voice packet was lost");
-        assert_eq!(to.cipher.open_s2c(&mut buf[..len]).unwrap().1, n);
+        assert_eq!(to.ears.open(&to.cipher, &mut buf[..len], std::time::Instant::now()).unwrap().1 % (1 << 16), n);
         late.push(sent.elapsed());
         std::thread::sleep(Duration::from_millis(20).saturating_sub(sent.elapsed()));
     }
@@ -907,8 +923,8 @@ fn delays(from: &Cl, to: &Cl, first: u64, count: u64) -> Vec<Duration> {
 fn voice_goes_on_beside_a_share() {
     let (port, dir) = (47_898, temp("voicevideo"));
     let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
-    let (ali, sara) = (login(port, "ali"), login(port, "sara"));
-    let alone = delays(&ali, &sara, 10, 100);
+    let (ali, mut sara) = (login(port, "ali", true), login(port, "sara", true));
+    let alone = delays(&ali, &mut sara, 10, 100);
     let mut screen = video(port, VideoReq::Share { token: ali.token, kind: VideoKind::Screen }).unwrap();
     for _ in 0..4 {
         let mut watch = video(port, VideoReq::Watch { token: sara.token, id: 1 }).unwrap();
@@ -922,7 +938,7 @@ fn voice_goes_on_beside_a_share() {
         }
     });
     std::thread::sleep(Duration::from_millis(500));
-    let beside = delays(&ali, &sara, 200, 200);
+    let beside = delays(&ali, &mut sara, 200, 200);
     let at = |d: &[Duration], percent: usize| d[(d.len() * percent / 100).min(d.len() - 1)];
     println!("voice alone: {:?}, {:?}; beside a share: {:?}, {:?} (half, 95 %)", at(&alone, 50), at(&alone, 95), at(&beside, 50), at(&beside, 95));
     assert!(at(&beside, 95) < Duration::from_millis(20), "{:?}", at(&beside, 95));

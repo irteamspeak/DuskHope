@@ -158,7 +158,7 @@ mod tests {
     use super::*;
 
     fn line(place: Place, n: usize) -> Line {
-        Line { place, from: "علی".into(), text: format!("خط\n**{n}**"), ts_ms: n as u64, uid: (n % 2 == 0).then(|| "ab12".into()) }
+        Line { place, from: "علی".into(), text: format!("خط\n**{n}**"), ts_ms: n as u64, uid: n.is_multiple_of(2).then(|| "ab12".into()) }
     }
 
     #[test]

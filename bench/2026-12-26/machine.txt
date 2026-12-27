@@ -1,0 +1,10 @@
+date: 2026-12-26
+cpu: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz
+threads: 8
+memory: 11 GiB
+kernel: 7.0.0-48-generic
+docker: 29.9.3
+load at start: 2.24 2.04 2.14
+commit: 81c029a and the changes that came with this folder
+image dhbench-duskhope: 118734005 bytes, 29673993 bytes gzipped
+image teamspeak:3.13.9: 53212443 bytes, 17489660 bytes gzipped
