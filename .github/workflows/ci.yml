@@ -109,12 +109,39 @@ jobs:
           name: duskhope-client-Android-bundle
           path: target/android/DuskHope.aab
           if-no-files-found: error
+  server-image:
+    # The server as an image, which VoiceTeam runs for its customers. The release waits for it, so whoever
+    # sees a new release finds its image too.
+    if: github.event_name == 'push'
+    needs: [lint, server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/irteamspeak/duskhope-server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          docker build -t "$IMAGE:${GITHUB_REF_NAME#v}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" .
+          test "$(docker run --rm "$IMAGE:${GITHUB_REF_NAME#v}" --version)" = "duskhope-server ${GITHUB_REF_NAME#v}"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:${GITHUB_REF_NAME#v}"
   release:
     # It runs even when a client build is missing: the Package step decides which ones it needs.
     if: >-
       always() && github.event_name == 'push'
       && needs.lint.result == 'success' && needs.server.result == 'success' && needs.android.result == 'success'
-    needs: [lint, client, android, server]
+      && needs.server-image.result == 'success'
+    needs: [lint, client, android, server, server-image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
