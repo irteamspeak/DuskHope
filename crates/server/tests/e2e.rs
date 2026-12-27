@@ -216,7 +216,7 @@ fn all_heard(c: &mut Cl) -> Vec<(bool, Vec<u64>)> {
 
 #[test]
 fn everybody_hears_the_version_that_fits_their_connection() {
-    let port = 47_899;
+    let port = 47_888;
     let dir = std::env::temp_dir().join("duskhope-e2e-versions");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
