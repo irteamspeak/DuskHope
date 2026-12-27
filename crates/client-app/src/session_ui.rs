@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -26,7 +27,9 @@ use crate::{
     sounds::{Ask, Sounds},
     store::Settings,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, INK, MUTED, PANEL, SUBTLE, TEXT},
-    server_info, video_ui,
+    server_info,
+    update::Updates,
+    video_ui,
     wake_app,
 };
 
@@ -126,7 +129,7 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
 }
 
 /// Draw the session. Returns true when the user wants to leave.
-pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&str>) -> bool {
+pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Updates>) -> bool {
     let ctx = ui.ctx().clone();
     s.faces.poll(&ctx, &s.client, s.users.get(&s.me).map_or(&[], |u| &u.groups));
     if panels.page.is_none() && search_ui::keys(&ctx, s) {
@@ -150,7 +153,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
     let ptt = ctx.input(|i| i.key_down(egui::Key::Backtick)) && !ctx.egui_wants_keyboard_input();
     s.client.set_ptt(ptt);
     if panels.page.is_some() {
-        settings::show(ui, panels, Some(&s.client), newer);
+        settings::show(ui, panels, Some(&s.client), updates);
         return false;
     }
     if video_ui::begin(ui, s) {
@@ -168,6 +171,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
     let mut leave = false;
     let mut to_chat = false;
     let mut to_settings = false;
+    let mut to_update = false;
     let narrow = ui.available_width() < NARROW;
     let side = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -180,6 +184,12 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
             }
             if signs::silent(s) {
                 signs::cant_speak(ui, s);
+                ui.add_space(6.0);
+            }
+            // Not done right here, as it may interrupt the call: the page says so.
+            if let Some((text, true)) = updates.offer() {
+                let text = theme::with_icon(icon::ARROW_CIRCLE_UP, &text, 12.5, ACCENT);
+                to_update = ui.add(egui::Button::new(text).frame(false).truncate()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 ui.add_space(6.0);
             }
             to_settings = voice_card(ui, s);
@@ -199,7 +209,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         egui::Panel::left("side").exact_size(264.0).resizable(false).frame(frame).show(ui, side);
     } else if !panels.chat {
         egui::CentralPanel::default().frame(frame).show(ui, side);
-        if to_settings {
+        if to_update {
+            panels.last_page = Section::About;
+        }
+        if to_settings || to_update {
             settings::open(&ctx, panels);
         }
         if to_chat {
@@ -208,7 +221,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
         }
         return leave;
     }
-    if to_settings {
+    if to_update {
+        panels.last_page = Section::About;
+    }
+    if to_settings || to_update {
         settings::open(&ctx, panels);
     }
 

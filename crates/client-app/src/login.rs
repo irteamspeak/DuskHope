@@ -4,13 +4,13 @@ use eframe::egui::{self, Align2, CornerRadius, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
-    i18n::{problem, tr, trf},
+    i18n::{problem, tr},
     invite::Invite,
     session_ui::{Panels, NARROW},
     settings,
     store::Profile,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, INK, MUTED, PANEL, PRESSED, SUBTLE, TEXT},
-    update, App,
+    App,
 };
 
 enum Pick {
@@ -23,7 +23,7 @@ enum Pick {
 impl App {
     pub(crate) fn login_ui(&mut self, ui: &mut Ui) {
         if self.panels.page.is_some() {
-            return settings::show(ui, &mut self.panels, None, self.newer.get().map(String::as_str));
+            return settings::show(ui, &mut self.panels, None, &self.updates);
         }
         let mut pick = None;
         let mut connect = false;
@@ -183,12 +183,13 @@ impl App {
         if let Some(n) = &self.notice {
             ui.label(RichText::new(n).size(12.0).color(MUTED));
         }
-        if let Some(v) = self.newer.get() {
+        if let Some((text, clickable)) = self.updates.offer() {
             ui.add_space(6.0);
-            let text = theme::with_icon(icon::ARROW_CIRCLE_UP, &trf("Version {} is out. Download it", &[v]), 13.0, ACCENT);
-            let button = egui::Button::new(text).frame(false);
-            if ui.add(button).on_hover_text(update::PAGE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+            let text = theme::with_icon(icon::ARROW_CIRCLE_UP, &text, 13.0, if clickable { ACCENT } else { MUTED });
+            if !clickable {
+                ui.label(text);
+            } else if ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.updates.accept();
             }
         }
         connect

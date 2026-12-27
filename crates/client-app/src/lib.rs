@@ -12,6 +12,8 @@ mod format;
 mod hotkeys;
 mod i18n;
 #[cfg(not(target_os = "android"))]
+mod install;
+#[cfg(not(target_os = "android"))]
 mod instance;
 mod invite;
 mod key;
@@ -115,11 +117,12 @@ struct App {
     panels: session_ui::Panels,
     /// The user is looking at the app, so there is nothing to notify them of.
     watched: bool,
-    newer: update::Newer,
+    updates: Arc<update::Updates>,
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
+    /// `back` to the last server, whatever the settings say.
+    fn new(ctx: &egui::Context, back: bool) -> Self {
         let settings = store::Settings::load();
         settings.language.unwrap_or_else(i18n::Lang::of_system).set();
         let profiles = store::load();
@@ -127,7 +130,7 @@ impl App {
         let keys = store::Keychain::new(key_tx, ctx.clone());
         keys.load(profiles.iter().flat_map(|p| [p.id(), store::account_key(&p.id())]).chain([music::KEY.to_string()]).collect());
         pictures::clean();
-        let returning = settings.last.clone().filter(|_| settings.reconnect).map(|id| Return { id, tries: 0, next: Instant::now() });
+        let returning = settings.last.clone().filter(|_| settings.reconnect || back).map(|id| Return { id, tries: 0, next: Instant::now() });
         let mut app = Self {
             ctx: ctx.clone(),
             profiles,
@@ -158,7 +161,7 @@ impl App {
                 choosing: None,
             },
             watched: true,
-            newer: update::check(ctx.clone()),
+            updates: update::check(ctx.clone()),
         };
         if !app.profiles.is_empty() {
             app.select(0);
@@ -376,6 +379,7 @@ impl App {
         }
         self.check_invite();
         self.check_return();
+        self.updates.in_call(self.session.is_some() || self.pending.is_some());
         if std::mem::take(&mut self.panels.forget_chats) {
             if let Some(s) = &mut self.session {
                 s.forget_chats();
@@ -485,6 +489,11 @@ impl Background {
                 }
             }
         }
+        if !self.quitting && app.updates.state() == update::State::Installed {
+            install::return_to_server(app.session.is_some());
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if let Some(frames) = self.hide_in {
             self.hide_in = frames.checked_sub(1);
             if self.hide_in.is_none() {
@@ -564,7 +573,7 @@ impl App {
                 if self.panels.settings.overlay && see_through() && overlay::possible() {
                     overlay::show(ui.ctx(), s);
                 }
-                if session_ui::show(ui, s, &mut self.panels, self.newer.get().map(String::as_str)) || answer == Some(true) {
+                if session_ui::show(ui, s, &mut self.panels, &self.updates) || answer == Some(true) {
                     self.leave();
                 } else if answer == Some(false) {
                     self.invite = None;
@@ -616,12 +625,16 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     opts.viewport = opts.viewport.with_inner_size([1080.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_app_id("VoiceTeam.DuskHope").with_icon(icon);
-    eframe::run_native(
+    let done = eframe::run_native(
         "DuskHope",
         opts,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            let app = Arc::new(Mutex::new(App::new(&cc.egui_ctx)));
+            #[cfg(target_os = "android")]
+            let back = false;
+            #[cfg(not(target_os = "android"))]
+            let back = arguments.iter().any(|a| a == install::RETURN);
+            let app = Arc::new(Mutex::new(App::new(&cc.egui_ctx, back)));
             #[cfg(target_os = "android")]
             {
                 let app = app.clone();
@@ -642,7 +655,11 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
                 background: Background { hide_in: arguments.iter().any(|a| a == desktop::HIDDEN).then_some(2), ..Default::default() },
             }))
         }),
-    )
+    );
+    // After an update.
+    #[cfg(not(target_os = "android"))]
+    install::restart();
+    done
 }
 
 pub fn desktop_options() -> eframe::NativeOptions {

@@ -266,8 +266,23 @@ encrypted with a key from its keystore.
 
 ## New versions
 
-When it starts, the app asks GitHub for the newest version, and the connect screen links to it if it is newer
-than yours. The request says nothing about you beyond what any visit to a web page does.
+The app asks GitHub for the newest version when it starts and every six hours. The requests say nothing about
+you beyond what any visit to a web page does.
+
+On Windows, macOS (Apple Silicon) and Linux (x64) it then downloads the new version by itself, but not during a
+call unless you ask for it. When it is ready, the connect screen, the channel list and **About** offer to restart.
+Nothing is installed before you click that. If you were in a call, the app goes back to that server.
+
+It only installs what was signed with DuskHope's key. Where that is not possible, the same places link to
+the download page instead:
+
+- on Android,
+- if you may not change the folder that the app is in,
+- on a Mac, if the app still runs from where it was downloaded: move it to Applications,
+- if you built the app yourself, for another system or without optimizations.
+
+On a Mac the system may ask for the microphone and the screen again after an update, because the app has no
+certificate from Apple.
 
 ## Music bot
 

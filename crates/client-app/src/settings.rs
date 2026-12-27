@@ -1,7 +1,7 @@
 //! The settings page. It takes the whole window, during a call and on the connect screen alike: sections
 //! on the left, or all of them below each other on a phone. Changes count at once and are saved at once.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use duskhope_client_core::{Client, MicMode};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2, WidgetInfo};
@@ -14,7 +14,7 @@ use crate::{
     session_ui::{Panels, NARROW},
     store::Settings,
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
-    update,
+    update::{State, Updates},
 };
 
 /// Every language in itself, for those who can't read the other one.
@@ -75,8 +75,8 @@ pub fn open(ctx: &egui::Context, panels: &mut Panels) {
     }
 }
 
-/// `client` is the running connection, if there is one. `newer` is a version that could be installed.
-pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Option<&str>) {
+/// `client` is the running connection, if there is one. `updates` knows of a version that could be installed.
+pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: &Arc<Updates>) {
     let Some(mut section) = panels.page else { return };
     let before = panels.settings.clone();
     let narrow = ui.available_width() < NARROW;
@@ -101,13 +101,13 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Op
                     for s in Section::all() {
                         ui.add_space(6.0);
                         ui.label(RichText::new(s.look().1).font(theme::semibold(16.0)));
-                        content(ui, s, panels, client, newer);
+                        content(ui, s, panels, client, updates);
                         ui.add_space(12.0);
                     }
                 } else {
                     ui.label(RichText::new(section.look().1).font(theme::semibold(20.0)));
                     ui.add_space(4.0);
-                    content(ui, section, panels, client, newer);
+                    content(ui, section, panels, client, updates);
                 }
             });
         });
@@ -169,7 +169,7 @@ fn tab(ui: &mut Ui, section: Section, chosen: &mut Section) {
     }
 }
 
-fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&Client>, newer: Option<&str>) {
+fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&Client>, updates: &Arc<Updates>) {
     let settings = &mut panels.settings;
     match section {
         Section::Voice => {
@@ -255,13 +255,18 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                         hint(ui, &trf("Version {}", &[env!("CARGO_PKG_VERSION")]));
                     });
                 });
-                match newer {
-                    Some(v) => {
-                        if theme::primary_button(ui, &trf("Version {} is out. Download it", &[v]), egui::vec2(ui.available_width(), 38.0), true).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                match updates.offer() {
+                    Some((text, clickable)) => {
+                        if theme::primary_button(ui, &text, egui::vec2(ui.available_width(), 38.0), clickable).clicked() {
+                            updates.accept();
                         }
                     }
-                    None => hint(ui, tr("The app looks for a new version when it starts, and tells you here and on the connect screen.")),
+                    None => hint(ui, tr("The app looks for new versions by itself, and tells you here and on the connect screen.")),
+                }
+                match updates.state() {
+                    State::Page { problem: Some(e), .. } => hint(ui, &trf("It could not be installed by itself: {}", &[&problem(&e)])),
+                    State::Ready { .. } if client.is_some() => hint(ui, tr("This interrupts the call. The app comes back to this server by itself.")),
+                    _ => {}
                 }
                 let text = theme::with_icon(icon::GITHUB_LOGO, tr("DuskHope on GitHub"), 14.0, ACCENT);
                 if ui.add(egui::Button::new(text).frame(false)).on_hover_text(SOURCE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

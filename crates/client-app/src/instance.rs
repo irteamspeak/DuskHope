@@ -75,6 +75,11 @@ pub fn listen(ctx: egui::Context) {
     }
 }
 
+/// The next start is on its own, although this one may still be here for a moment.
+pub fn forget() {
+    let _ = std::fs::remove_file(path());
+}
+
 fn receive(mut s: TcpStream, secret: &str) -> Option<String> {
     s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
     let mut lines = BufReader::new((&s).take(MAX_LINE)).lines();

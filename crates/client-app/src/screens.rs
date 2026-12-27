@@ -25,7 +25,9 @@ use crate::{
     session_ui::{Dock, Panels},
     settings::Section,
     store::{self, Profile},
-    theme, App, Form,
+    theme,
+    update::State,
+    App, Form,
 };
 
 const PORT: u16 = 47_931;
@@ -87,7 +89,7 @@ fn app(ctx: &Context) -> App {
             choosing: None,
         },
         watched: true,
-        newer: Default::default(),
+        updates: Default::default(),
     }
 }
 
@@ -329,6 +331,9 @@ fn screens() {
             app.error = None;
             app.show_missing = false;
         }
+        app.updates.set(State::Loading { version: "9.0.0".into(), percent: 40 });
+        shot(&mut screen, app, "login-update", None);
+        app.updates.set(State::Newest);
         // The bin of the second one, which asks first.
         screen.click(app, egui::pos2(215.0, 179.0));
         let kept = app.profiles.len();
@@ -361,7 +366,11 @@ fn screens() {
             app.panels.page = Some(page);
             shot(&mut screen, app, n, None);
         }
+        app.updates.set(State::Ready { version: "9.0.0".into() });
+        shot(&mut screen, app, "settings-update", None);
         app.panels.page = None;
+        shot(&mut screen, app, "session-update", None);
+        app.updates.set(State::Newest);
         screen.click(app, egui::pos2(if fa { 1000.0 } else { 80.0 }, 26.0));
         shot(&mut screen, app, "server", None);
         app.session.as_mut().unwrap().ask = None;
