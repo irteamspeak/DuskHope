@@ -103,6 +103,8 @@ publishing, start it by hand: Actions → ci → Run workflow. For a version, wh
 
 1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
 2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
+   Before that it publishes the server as `ghcr.io/irteamspeak/duskhope-server`, with the version as its tag.
+   VoiceTeam looks for new releases by itself and gives new servers that image, if it starts.
    If GitHub has no Mac free, the macOS app is added later: CI tries again for about an hour, and after that
    "Re-run failed jobs" does it.
 
