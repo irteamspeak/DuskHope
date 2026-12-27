@@ -3,7 +3,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -86,6 +86,8 @@ pub struct Session {
     pub name: String,
     pub channel: AtomicU32,
     pub cipher: VoiceCipher,
+    /// It sent us a short voice packet, so it understands them.
+    pub short: AtomicBool,
     pub file_token: [u8; 16],
     pub tx: Outbox,
     /// What the client understands, see [`LEVEL`].
@@ -191,6 +193,7 @@ pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
 }
 
 pub struct State {
+    started: std::time::Instant,
     tables: RwLock<Tables>,
     pub roster: Roster,
     files: RwLock<Shelf>,
@@ -218,6 +221,7 @@ impl State {
         Room::arrange(&mut rooms);
         let files = Shelf::load(&files_dir, &infos(&rooms));
         Self {
+            started: std::time::Instant::now(),
             history: History::load(&files_dir, history, older, &infos(&rooms), |id| files.files.contains_key(&id)),
             talk: Mutex::default(),
             tables: RwLock::new(Tables { rooms, ..Default::default() }),
@@ -260,6 +264,7 @@ impl State {
             name: new.name,
             channel: AtomicU32::new(channel),
             cipher: VoiceCipher::new(&voice_key),
+            short: AtomicBool::new(false),
             file_token,
             tx,
             level,
@@ -330,6 +335,9 @@ impl State {
         if level >= 4 {
             let me = s.owner();
             s.tx.send(ServerMsg::Files(shared.into_iter().map(|f| Shared { ours: f.owner.is(&me), file: f.info, by: f.by }).collect()));
+        }
+        if level >= 6 {
+            s.tx.send(ServerMsg::About { version: env!("CARGO_PKG_VERSION").into(), up_secs: self.started.elapsed().as_secs() });
         }
         self.send_history(&s, channel);
         self.send_shares(&s, channel);

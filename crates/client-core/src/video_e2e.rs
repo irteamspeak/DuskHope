@@ -2,7 +2,9 @@
 //! (`cargo build -p duskhope-server` first).
 use std::time::{Duration, Instant};
 
-use crate::{video::pretend, Client, Event, Frame, ShareInfo, ShareStatus, Watch, WatchStatus};
+use duskhope_protocol::video::VideoKind;
+
+use crate::{video::pretend, Client, Event, Frame, ShareInfo, ShareStatus, SourceKind, Watch, WatchStatus};
 
 #[path = "../tests/net/mod.rs"]
 mod net;
@@ -148,5 +150,26 @@ fn others_see_what_somebody_shares() {
     until("nothing to see", || matches!(watch.status(), WatchStatus::Over(_)));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(share.status(), ShareStatus::Over(Some("the window was closed".into())));
+
+    // The screen and the camera at the same time, and whoever shares can see what the others see.
+    let screen = ali.share(pretend::source(true), false, || {}).unwrap();
+    assert_eq!(started(&sara).kind, VideoKind::Screen);
+    let camera = ali.share(crate::Source { kind: SourceKind::Camera, ..pretend::source(true) }, false, || {}).unwrap();
+    let info = started(&sara);
+    assert_eq!((info.kind, camera.kind), (VideoKind::Camera, VideoKind::Camera));
+    let own = std::iter::repeat_with(|| started(&ali)).find(|i| i.id == info.id).unwrap();
+    let (theirs, ours) = (sara.watch(info.id, || {}).unwrap(), ali.watch(own.id, || {}).unwrap());
+    frame(&theirs);
+    frame(&ours);
+    viewers(&camera, 2);
+    viewers(&screen, 0);
+    drop(camera);
+    next("the camera is off", &sara, |e| matches!(e, Event::ShareEnded(id) if id == info.id).then_some(()));
+    viewers(&screen, 0);
+
+    let new = enter(47_941, "new");
+    let facts = next("facts", &new, |e| if let Event::Facts(f) = e { Some(f) } else { None });
+    assert_eq!(facts.version, env!("CARGO_PKG_VERSION"));
+    assert!(facts.up.is_some_and(|(up, _)| up < Duration::from_secs(300)));
     let _ = std::fs::remove_dir_all(&dir);
 }

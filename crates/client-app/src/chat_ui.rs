@@ -20,13 +20,15 @@ use crate::{
     pictures::{is_picture, shown, Look, Pictures, Source},
     session::{ChatLine, Question, Session},
     session_ui::file_row,
-    theme::{self, ACCENT, ACCENT_HOVER, BG, CARD, DANGER, MUTED, SUBTLE, TEXT},
+    theme::{self, ACCENT, ACCENT_DEEP, ACCENT_HOVER, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
 };
 
 /// Messages by the same person within this time share one header.
 const GROUP_MS: u64 = 5 * 60 * 1000;
 /// Where the text of messages starts, right of the avatar.
 const TEXT_X: f32 = 64.0;
+/// Longer lines are hard to follow back to the start of the next.
+const TEXT_WIDTH: f32 = 760.0;
 const PICTURE: Vec2 = Vec2::new(320.0, 240.0);
 
 /// What the user wants with a message.
@@ -97,7 +99,8 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
             }
             ui.add_space(4.0);
         }
-        Frame::new().fill(CARD).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
+        let mut typing = false;
+        let field = Frame::new().fill(PANEL).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if files && !editing {
@@ -127,6 +130,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                         state.store(ui.ctx(), id);
                     }
                 }
+                typing = r.has_focus();
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let faces = theme::icon_button(ui, icon::SMILEY, tr("Emoji"), MUTED);
                 egui::Popup::menu(&faces)
@@ -147,6 +151,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                 }
             });
         });
+        theme::field_edge(ui, field.response.rect, 12, typing, false);
     });
     editing &= !stop;
     if stop {
@@ -258,7 +263,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
                 let button = Rect::from_min_size(Pos2::new(ui.clip_rect().right() - 46.0, r.bottom() - 28.0), Vec2::splat(28.0));
                 let resp = ui.interact(button, ui.scope_id().with(("reply", l.id)), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Reply")));
-                ui.painter().rect_filled(button, CornerRadius::same(8), CARD);
+                ui.painter().rect_filled(button, CornerRadius::same(8), if resp.hovered() { CARD_HOVER } else { CARD });
                 ui.painter().text(button.center(), Align2::CENTER_CENTER, icon::ARROW_BEND_UP_LEFT, theme::icons(15.0), if resp.hovered() { TEXT } else { MUTED });
                 if resp.on_hover_text(tr("Reply")).clicked() {
                     act = Some(Act::Reply(answer_to(l)));
@@ -364,7 +369,7 @@ fn foot(ui: &mut Ui, l: &ChatLine, width: f32, see: &See, act: &mut Option<Act>)
                 for r in &k.reactions {
                     let mine = reacted(std::slice::from_ref(r), &r.emoji, &see.me);
                     let text = RichText::new(format!("{} {}", r.emoji, r.by.len())).size(13.0).color(if mine { TEXT } else { SUBTLE });
-                    let fill = if mine { ACCENT.gamma_multiply(0.3) } else { CARD };
+                    let fill = if mine { ACCENT_DEEP } else { CARD };
                     let chip = ui.add(egui::Button::new(text).fill(fill).corner_radius(CornerRadius::same(9)));
                     if chip.on_hover_text(r.by.join(", ")).clicked() {
                         *act = Some(Act::React(k.id, r.emoji.clone(), !mine));
@@ -377,7 +382,7 @@ fn foot(ui: &mut Ui, l: &ChatLine, width: f32, see: &See, act: &mut Option<Act>)
 
 fn message(ui: &mut Ui, l: &ChatLine, first: bool, pictures: &mut Pictures, see: &See, act: &mut Option<Act>) {
     let (left, width) = (ui.cursor().left(), ui.available_width());
-    let text_width = width - TEXT_X - 20.0;
+    let text_width = (width - TEXT_X - 20.0).min(TEXT_WIDTH);
     let mut body = |ui: &mut Ui, top: f32, size: f32, color: Color32| {
         ui.add_space(top);
         // Otherwise egui has everything in the right place already.

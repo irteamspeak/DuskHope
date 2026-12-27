@@ -2,14 +2,17 @@
 
 ## Language
 
-The app speaks English and Persian. It starts in the language of the system; change it at the top of the
-connect screen, or in the settings under **App**. In Persian the whole window runs from right to left.
+The app speaks English and Persian. It starts in the language of the system; change it in the
+settings, behind the globe: **Language and app**. In Persian the whole window runs from right to left.
 
 ## Settings
 
 The gear next to your name, or on the connect screen, opens the settings. They take the whole window; a
 running call goes on behind them. Every change counts at once and is kept, also for the next connection.
-The arrow at the top, Esc, or Android's back button leads back.
+The arrow at the top, Esc, or Android's back button leads back. Ctrl+comma (Cmd+comma on a Mac) opens them too, where
+you left them. The version of the app is under **About**.
+
+The app is always dark, also on a computer set to light.
 
 They are in `settings.json` in the app's config folder. If one value there can't be read, only that one goes
 back to its default.
@@ -32,8 +35,12 @@ In the same place:
 
 - **Reduce background noise** and **Cancel echo** clean up your microphone. Both are on. Turn the first
   off to send music through the microphone. They use [`sonora`](https://crates.io/crates/sonora), a Rust
-  version of WebRTC's audio processing.
-- **Devices**: which microphone and speakers to use. While the chosen one is not plugged in, the system's
+  version of WebRTC's audio processing. Only what DuskHope itself plays is known to it: the sound of a game or
+  of another app still reaches your microphone. The echo may come up to about a second late, as it does with
+  televisions and wireless speakers.
+- **Devices**: which microphone and speakers to use. On a Mac, **Automatic** takes the computer's own microphone
+  when your headphones would otherwise be both: wireless ones sound like a telephone as soon as their
+  microphone is on. **System default** uses what the system says, whatever it is. While the chosen one is not plugged in, the system's
   own choice stands in for it. Not on Android, which picks a connected headset by itself.
 - **Hear people from different sides** gives everyone in your channel their own place from left to right.
   It needs headphones and is off at first.
@@ -65,9 +72,12 @@ while you are in another window. It can't be clicked and never takes the keyboar
 the app again. A game that takes the whole screen for itself ("exclusive fullscreen") covers it: use its
 "borderless window" mode. Not on Android, nor on Wayland, where no window may choose its place.
 
-## Sharing the screen
+## Sharing the screen and the camera
 
-On DuskHope servers, the button with the screen above the chat shares a screen or a window with your channel.
+On DuskHope and TeamSpeak 6 servers, the button with the screen above the chat shares a screen or a window with your channel.
+On a Mac, the one with the camera next to it turns your camera on; both can be on at the same time. macOS asks
+you the first time. The camera only runs while somebody watches, and **See what the others see** shows you
+yourself.
 While you share, a red box above your name says so and how many are watching, and has the button to stop.
 Changing the channel or leaving also stops it. Nothing is sent while nobody watches.
 
@@ -78,6 +88,18 @@ viewers need DuskHope 0.4.0 or newer.
 
 Whoever shares has a small screen next to their name. Click it, or **Watch** above the chat, to see it; the
 button with the corners, or a double click, gives it the whole window.
+
+On **TeamSpeak 6** the pictures go straight from whoever shares to everyone who watches, not through the server:
+
+* They can find out each other's IP address. TeamSpeak's own app does it the same way.
+* Whoever shares sends them once for each viewer, so five viewers need five times the upload.
+* Behind some routers and with some mobile providers no direct connection is possible. The app says so then. To
+  find out how it can be reached from outside, it asks `stun.cloudflare.com` and `stun.l.google.com` when somebody
+  shares to, or watches, somebody else.
+* For now, only people who use DuskHope can watch what you share: others reported that TeamSpeak's own app can crash
+  from pictures that another program made.
+
+TeamSpeak 3 has no video.
 
 On **Android** the same button shares the screen. Android asks you each time, and lets you choose a single app
 instead where it can. Everything on the screen is seen by those who watch, notifications too. It goes on while
@@ -245,7 +267,8 @@ than yours. The request says nothing about you beyond what any visit to a web pa
 ## Music bot
 
 On TeamSpeak servers hosted by [VoiceTeam](https://voiceteam.ir), the music notes button opens the
-bot's controls: search, play in your channel, queue, pause, next and stop. Two kinds of people get them:
+bot's controls: search, play in your channel, queue, pause, next and stop. Drag a waiting song by its handle to
+move it, or use the arrows that show when the pointer is on it. Two kinds of people get them:
 
 - **DJs**: anyone with a server group named `DJ` (`🎧 DJ` works too). No account needed: the app proves
   who you are by signing a challenge with your TeamSpeak identity, and the website checks the role on

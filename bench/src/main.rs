@@ -13,7 +13,7 @@ use std::{
 use anyhow::{bail, Context};
 use duskhope_protocol::{
     decode_body, encode_frame,
-    voice::{VoiceCipher, MAX_PACKET},
+    voice::{Ears, VoiceCipher, MAX_PACKET},
     ClientMsg, Hello, ServerMsg,
 };
 use futures::StreamExt;
@@ -89,7 +89,7 @@ async fn dusk(addr: String, password: String, n: usize, speaker: bool, count: Rc
 
     let udp = UdpSocket::bind("0.0.0.0:0").await?;
     udp.connect(server).await?;
-    let cipher = VoiceCipher::new(&voice_key);
+    let (cipher, mut ears) = (VoiceCipher::new(&voice_key), Ears::default());
 
     Ok(tokio::task::spawn_local(async move {
         // The server drops a client that stops reading its control messages.
@@ -104,12 +104,12 @@ async fn dusk(addr: String, password: String, n: usize, speaker: bool, count: Rc
             tokio::select! {
                 _ = talk.tick(), if speaker => {
                     seq += 1;
-                    cipher.seal_c2s(user, seq, &PAYLOAD, &mut pkt);
+                    cipher.seal_c2s(user, seq, &PAYLOAD, true, &mut pkt);
                     if udp.send(&pkt).await.is_ok() { count.add(&count.sent); }
                 }
                 _ = keep.tick() => {
                     seq += 1;
-                    cipher.seal_c2s(user, seq, &[], &mut pkt);
+                    cipher.seal_c2s(user, seq, &[], true, &mut pkt);
                     let _ = udp.send(&pkt).await;
                 }
                 _ = ping.tick() => {
@@ -121,7 +121,7 @@ async fn dusk(addr: String, password: String, n: usize, speaker: bool, count: Rc
                 r = udp.recv(&mut buf) => {
                     let Ok(len) = r else { continue };
                     // Keep-alive echoes are empty and not voice.
-                    if cipher.open_s2c(&mut buf[..len]).is_some_and(|(_, _, opus)| !opus.is_empty()) {
+                    if ears.open(&cipher, &mut buf[..len], Instant::now()).is_some_and(|(_, _, opus)| !opus.is_empty()) {
                         count.add(&count.received);
                     }
                 }

@@ -36,12 +36,17 @@ mod ts_files_e2e;
 mod ts_link;
 mod ts_looks;
 #[cfg(test)]
+mod ts_facts_e2e;
+#[cfg(test)]
 mod ts_looks_e2e;
+mod ts_streams;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod ts_streams_e2e;
 mod video;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod video_e2e;
 
-pub use audio::{devices, DeviceName, Side};
+pub use audio::{automatic, devices, AUTOMATIC, SYSTEM, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
 pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
 pub use ts_link::{clean_name, shared_files};
@@ -51,7 +56,7 @@ pub use ts_bans::ServerBan;
 pub use video::{Frame, Watch, WatchStatus};
 #[cfg(target_os = "android")]
 pub use video::phone;
-pub use video::{sound_possible, sources, Share, ShareStatus, Source, SourceKind};
+pub use video::{cameras, sound_possible, sources, CAMERAS, Share, ShareStatus, Source, SourceKind};
 
 use std::{
     net::{SocketAddr, ToSocketAddrs},
@@ -222,8 +227,24 @@ pub struct Transfer {
     pub error: Option<String>,
 }
 
+/// What a server tells about itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facts {
+    pub version: String,
+    /// The system it runs on, if it tells.
+    pub platform: String,
+    /// How long it had been running, and when we heard that.
+    pub up: Option<(Duration, std::time::Instant)>,
+    /// So many people fit in.
+    pub room: Option<u32>,
+    /// For everybody who comes. As TeamSpeak writes it, with its tags.
+    pub welcome: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// After connecting, and to [`Client::ask_facts`]. Older servers of ours never send it.
+    Facts(Facts),
     /// Full channel/user state (TeamSpeak sends these instead of incremental events). `me` is our
     /// own id, which changes when the connection is made again.
     Snapshot { me: UserId, channels: Vec<ChannelNode>, users: Vec<UserInfo> },
@@ -295,8 +316,9 @@ pub struct AudioSettings {
     pub noise: bool,
     /// Take what our own speakers play out of the microphone.
     pub echo: bool,
-    /// Ids from [`devices`]; `None` is whatever the system uses.
+    /// An id from [`devices`], or [`SYSTEM`]. `None` leaves it to us, see [`automatic`].
     pub microphone: Option<String>,
+    /// An id from [`devices`]; `None` is whatever the system uses.
     pub speakers: Option<String>,
 }
 
@@ -367,8 +389,26 @@ enum Net {
     Ts(UnboundedSender<ts::TsCmd>),
 }
 
+/// What people share on TeamSpeak goes straight from one to the other.
+struct Direct {
+    hub: Arc<ts_streams::Hub>,
+    /// Only for those who use it.
+    rt: std::sync::OnceLock<tokio::runtime::Runtime>,
+}
+
+impl Direct {
+    fn rt(&self) -> Option<&tokio::runtime::Runtime> {
+        if self.rt.get().is_none() {
+            let new = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("direct").enable_all().build();
+            let _ = self.rt.set(new.inspect_err(|e| tracing::error!("no threads for sharing: {e}")).ok()?);
+        }
+        self.rt.get()
+    }
+}
+
 pub struct Client {
     net: Net,
+    direct: Option<Direct>,
     shared: Arc<Shared>,
     mixer: Arc<Mutex<Mixer>>,
     pub kind: ServerKind,
@@ -449,6 +489,7 @@ fn start_voice(
                     continue;
                 }
                 let AudioSettings { microphone, speakers: speaker, .. } = shared.audio.lock().clone();
+                let microphone = microphone.or_else(|| audio::automatic(speaker.as_deref()));
                 if mic.as_ref().is_none_or(|d| d.stale(microphone.as_deref())) {
                     drop(mic.take());
                     mic = opened("microphone", audio::start_capture(microphone, frame_tx.clone()), &errs);
@@ -617,6 +658,7 @@ impl Client {
         let tls_trust = trust.lock().clone();
         Ok(Self {
             net: Net::Dusk(DuskNet { rt, ctrl, door, place, level }),
+            direct: None,
             kind: ServerKind::Dusk,
             shared,
             mixer,
@@ -644,7 +686,7 @@ impl Client {
             password: password.to_string(),
             identity_path: ts::identity_path(),
         };
-        let (welcome, cmd_tx) = ts::start(params, mixer.clone(), shared.clone(), ev_tx, wake.clone())?;
+        let (welcome, cmd_tx, hub) = ts::start(params, mixer.clone(), shared.clone(), ev_tx, wake.clone())?;
         let (tx1, tx2) = (cmd_tx.clone(), cmd_tx.clone());
         let sink = VoiceSink {
             send: Box::new(move |_, opus| {
@@ -658,6 +700,7 @@ impl Client {
         let audio_errors = start_voice(&shared, &mixer, sink, wake)?;
         Ok(Self {
             net: Net::Ts(cmd_tx),
+            direct: Some(Direct { hub, rt: Default::default() }),
             kind: ServerKind::TeamSpeak,
             shared,
             mixer,
@@ -860,7 +903,19 @@ impl Client {
 
     /// Whether those who watch can hear the computer too.
     pub fn supports_shared_sound(&self) -> bool {
-        self.supports_changes() && sound_possible()
+        (self.supports_changes() || (self.direct.is_some() && self.supports_video())) && sound_possible()
+    }
+
+    /// Ask a TeamSpeak server about itself again. A DuskHope server said everything at the beginning.
+    pub fn ask_facts(&self) {
+        if let Net::Ts(tx) = &self.net {
+            let _ = tx.send(ts::TsCmd::Facts);
+        }
+    }
+
+    /// What sharing may take here, in kbit/s. 0 if it can't be done.
+    pub fn video_kbps(&self) -> u32 {
+        self.shared.video_kbps.load(Ordering::Relaxed)
     }
 
     /// Whether people can share their screen here.
@@ -868,17 +923,29 @@ impl Client {
         self.shared.video_kbps.load(Ordering::Relaxed) > 0
     }
 
-    /// Share a screen or a window in our channel, with `sound` also what the computer plays. It ends when we
+    /// Share a screen, a window or a camera in our channel, with `sound` also what the computer plays. It ends when we
     /// leave the channel.
     pub fn share(&self, source: Source, sound: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Share> {
-        let Net::Dusk(n) = &self.net else { return None };
-        Some(Share::new(&n.rt, n.door.clone(), n.place.clone(), self.shared.clone(), source, sound && self.supports_changes(), wake))
+        let sound = sound && self.supports_shared_sound();
+        Some(match (&self.net, &self.direct) {
+            (Net::Dusk(n), _) => Share::new(&n.rt, video::Way::Server { door: n.door.clone(), place: n.place.clone() }, self.shared.clone(), source, sound, wake),
+            (_, Some(d)) => Share::new(d.rt()?, video::Way::Direct(d.hub.clone()), self.shared.clone(), source, sound, wake),
+            _ => return None,
+        })
     }
 
     /// See what somebody shares. `wake` is called for every picture.
     pub fn watch(&self, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Option<Watch> {
-        let Net::Dusk(n) = &self.net else { return None };
-        Some(Watch::new(&n.rt, n.door.clone(), n.place.clone(), self.mixer.clone(), id, wake))
+        Some(match (&self.net, &self.direct) {
+            (Net::Dusk(n), _) => Watch::new(&n.rt, video::Way::Server { door: n.door.clone(), place: n.place.clone() }, self.mixer.clone(), id, wake),
+            (_, Some(d)) => Watch::new(d.rt()?, video::Way::Direct(d.hub.clone()), self.mixer.clone(), id, wake),
+            _ => return None,
+        })
+    }
+
+    /// Whether whoever watches connects to whoever shares, so that both can see the other's IP address.
+    pub fn shares_directly(&self) -> bool {
+        self.direct.is_some()
     }
 
     /// Look again which files there are. A TeamSpeak server does not tell when others change them.
@@ -1173,6 +1240,8 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
                 (a.echo, a.noise)
             };
             cleaner.clean(frame, echo, noise);
+        } else if source.mic_gone() {
+            cleaner.skip();
         }
 
         let mic_open = mic.as_ref().is_some_and(|frame| {

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use duskhope_client_core::{Client, Event, Frame as Picture, Share, ShareInfo, ShareStatus, Source, SourceKind, UserId, VideoKind, Watch, WatchStatus};
+use duskhope_client_core::{cameras, Client, Event, Frame as Picture, Share, ShareInfo, ShareStatus, Source, SourceKind, UserId, VideoKind, Watch, WatchStatus};
 use eframe::egui::{self, Align2, Color32, ColorImage, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui};
 use egui_phosphor::regular as icon;
 
@@ -26,7 +26,8 @@ pub struct Video {
     watching: Option<Watching>,
     /// Why something ended, until that is dismissed.
     problem: Option<String>,
-    mine: Option<Mine>,
+    /// The screen and the camera can be shared at the same time.
+    mine: Vec<Mine>,
     picker: Option<Picker>,
 }
 
@@ -47,6 +48,7 @@ struct Mine {
 }
 
 struct Picker {
+    kind: VideoKind,
     sources: crossbeam_channel::Receiver<Result<Vec<Source>, String>>,
     found: Option<Result<Vec<Source>, String>>,
     /// The computer's sound too.
@@ -78,8 +80,8 @@ impl Video {
     }
 
     /// What somebody shares.
-    pub fn of(&self, user: UserId) -> Option<&ShareInfo> {
-        self.shares.iter().find(|s| s.user == user)
+    pub fn of(&self, user: UserId) -> impl Iterator<Item = &ShareInfo> {
+        self.shares.iter().filter(move |s| s.user == user)
     }
 
     pub fn watch(&mut self, ctx: &egui::Context, client: &Client, info: ShareInfo) {
@@ -135,10 +137,11 @@ impl Video {
                 ctx.request_repaint_after(STAYS - at.elapsed());
             }
         }
-        if let Some(ShareStatus::Over(why)) = self.mine.as_ref().map(|m| m.share.status()) {
-            self.problem = why;
-            self.mine = None;
-        }
+        self.mine.retain(|m| {
+            let ShareStatus::Over(why) = m.share.status() else { return true };
+            self.problem = why.or(self.problem.take());
+            false
+        });
     }
 }
 
@@ -172,6 +175,9 @@ fn show_in(ctx: &egui::Context, picture: &mut Option<TextureHandle>, p: &Picture
 }
 
 fn says(s: &Session, info: &ShareInfo) -> String {
+    if info.user == s.me {
+        return tr("What the others see").into();
+    }
     let name = s.name(info.user);
     match info.kind {
         VideoKind::Screen => trf("{} shares their screen", &[&name]),
@@ -330,58 +336,89 @@ pub fn sign(ui: &Ui, right: Pos2, info: &ShareInfo, me: bool) -> (f32, bool) {
 
 /// Whether we share something now.
 pub fn sharing(s: &Session) -> bool {
-    s.video.mine.is_some()
+    !s.video.mine.is_empty()
 }
 
 /// While we share: what, who sees it, and the button to stop.
 pub fn mine(ui: &mut Ui, s: &mut Session) {
-    let Some(m) = &s.video.mine else { return };
-    let mut stop = false;
-    Frame::new().fill(DANGER.gamma_multiply(0.16)).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 7.0;
-        let status = match m.share.status() {
-            ShareStatus::Starting => tr("Connecting…").to_string(),
-            ShareStatus::Lost => problem("connection lost, reconnecting…"),
-            ShareStatus::On { viewers: 0 } => tr("Nobody is watching").to_string(),
-            ShareStatus::On { viewers } => trf("Watching: {}", &[&viewers.to_string()]),
-            ShareStatus::Over(_) => String::new(),
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(icon::MONITOR_ARROW_UP).font(theme::icons(18.0)).color(DANGER));
-            ui.add_space(8.0);
-            let width = ui.available_width();
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let (title, what) = (tr("You are sharing"), &m.what);
-                let lines = [theme::line(ui, title, theme::semibold(13.0), TEXT, width), theme::line(ui, what, theme::regular(12.0), SUBTLE, width)];
-                lines.into_iter().for_each(|l| _ = ui.label(l));
-                ui.label(RichText::new(status).size(12.0).color(MUTED));
+    let (mut stop, mut look) = (None, None);
+    let watched = s.video.watching.as_ref().filter(|w| w.info.user == s.me && w.ended.is_none()).map(|w| w.info.kind);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    for m in &s.video.mine {
+        let kind = m.share.kind;
+        Frame::new().fill(DANGER.gamma_multiply(0.16)).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 7.0;
+            let ours = u32::from(watched == Some(kind));
+            let status = match m.share.status() {
+                ShareStatus::Starting => tr("Connecting…").to_string(),
+                ShareStatus::Lost => problem("connection lost, reconnecting…"),
+                ShareStatus::On { viewers } if viewers <= ours => tr("Nobody is watching").to_string(),
+                ShareStatus::On { viewers } => trf("Watching: {}", &[&(viewers - ours).to_string()]),
+                ShareStatus::Over(_) => String::new(),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(symbol(kind)).font(theme::icons(18.0)).color(DANGER));
+                ui.add_space(8.0);
+                let width = ui.available_width();
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let title = if kind == VideoKind::Camera { tr("Your camera is on") } else { tr("You are sharing") };
+                    let lines = [theme::line(ui, title, theme::semibold(13.0), TEXT, width), theme::line(ui, &m.what, theme::regular(12.0), SUBTLE, width)];
+                    lines.into_iter().for_each(|l| _ = ui.label(l));
+                    ui.label(RichText::new(status).size(12.0).color(MUTED));
+                });
             });
+            if let Some(why) = m.share.silent() {
+                ui.add(egui::Label::new(RichText::new(problem(&why)).size(12.0).color(theme::AMBER)).wrap());
+            }
+            if kind == VideoKind::Camera && ours == 0 {
+                if let Some(info) = s.video.of(s.me).find(|i| i.kind == kind) {
+                    let text = theme::with_icon(icon::EYE, tr("See what the others see"), 13.0, TEXT);
+                    if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text)).clicked() {
+                        look = Some(info.clone());
+                    }
+                }
+            }
+            let text = if kind == VideoKind::Camera { tr("Turn the camera off") } else { tr("Stop sharing") };
+            let text = theme::with_icon(icon::STOP, text, 13.0, TEXT);
+            if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text).fill(DANGER.gamma_multiply(0.55))).clicked() {
+                stop = Some(kind);
+            }
         });
-        if let Some(why) = m.share.silent() {
-            ui.add(egui::Label::new(RichText::new(problem(&why)).size(12.0).color(theme::AMBER)).wrap());
-        }
-        let text = theme::with_icon(icon::STOP, tr("Stop sharing"), 13.0, TEXT);
-        stop = ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text).fill(DANGER.gamma_multiply(0.55))).clicked();
-    });
-    if stop {
-        s.video.mine = None;
+    }
+    if let Some(kind) = stop {
+        s.video.mine.retain(|m| m.share.kind != kind);
+    }
+    if let Some(info) = look {
+        s.talk = None; // it is above the channel's chat
+        s.video.watch(ui.ctx(), &s.client, info);
     }
 }
 
-/// Opens the choice of what to share, or stops sharing.
-pub fn button(ui: &mut Ui, s: &mut Session) {
-    if !s.client.supports_video() && s.video.mine.is_none() {
+/// For the screen and for the camera: each opens the choice of what to share, or stops sharing.
+pub fn buttons(ui: &mut Ui, s: &mut Session) {
+    let kinds = [VideoKind::Screen, VideoKind::Camera];
+    for kind in &kinds[..if duskhope_client_core::CAMERAS { 2 } else { 1 }] {
+        button(ui, s, *kind);
+    }
+}
+
+fn button(ui: &mut Ui, s: &mut Session, kind: VideoKind) {
+    let on = s.video.mine.iter().any(|m| m.share.kind == kind);
+    if !s.client.supports_video() && !on {
         return;
     }
-    let on = s.video.mine.is_some();
-    let (tip, color) = if on { (tr("Stop sharing"), DANGER) } else { (tr("Share your screen"), SUBTLE) };
-    if !theme::icon_button(ui, icon::MONITOR_ARROW_UP, tip, color).clicked() {
+    let (symbol, start, stop) = match kind {
+        VideoKind::Screen => (icon::MONITOR_ARROW_UP, tr("Share your screen"), tr("Stop sharing")),
+        VideoKind::Camera => (icon::VIDEO_CAMERA, tr("Turn your camera on"), tr("Turn the camera off")),
+    };
+    let (tip, color) = if on { (stop, DANGER) } else { (start, SUBTLE) };
+    if !theme::icon_button(ui, symbol, tip, color).clicked() {
         return;
     }
     if on {
-        s.video.mine = None;
+        s.video.mine.retain(|m| m.share.kind != kind);
         return;
     }
     if cfg!(target_os = "android") {
@@ -393,10 +430,10 @@ pub fn button(ui: &mut Ui, s: &mut Session) {
     let ctx = ui.ctx().clone();
     // Some systems take a while.
     std::thread::spawn(move || {
-        let _ = tx.send(duskhope_client_core::sources());
+        let _ = tx.send(if kind == VideoKind::Camera { Ok(cameras()) } else { duskhope_client_core::sources() });
         wake_app(&ctx);
     });
-    s.video.picker = Some(Picker { sources, found: None, sound: false });
+    s.video.picker = Some(Picker { kind, sources, found: None, sound: false });
 }
 
 fn share(ctx: &egui::Context, s: &mut Session, source: Source, sound: bool) {
@@ -407,7 +444,7 @@ fn share(ctx: &egui::Context, s: &mut Session, source: Source, sound: bool) {
     };
     let wake = ctx.clone();
     s.video.problem = None;
-    s.video.mine = s.client.share(source, sound, move || wake_app(&wake)).map(|share| Mine { share, what });
+    s.video.mine.extend(s.client.share(source, sound, move || wake_app(&wake)).map(|share| Mine { share, what }));
 }
 
 fn picker(ctx: &egui::Context, s: &mut Session) {
@@ -420,9 +457,16 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
     let modal = egui::Modal::new(egui::Id::unique("share")).frame(theme::menu_frame()).show(ctx, |ui| {
         ui.set_width(340.0);
         ui.spacing_mut().item_spacing.y = 4.0;
-        let title = theme::line(ui, tr("What do you want to share?"), theme::semibold(15.0), TEXT, 340.0);
+        let camera = p.kind == VideoKind::Camera;
+        let title = if camera { tr("Turn your camera on?") } else { tr("What do you want to share?") };
+        let title = theme::line(ui, title, theme::semibold(15.0), TEXT, 340.0);
         ui.label(title);
-        ui.label(RichText::new(tr("Everyone in this channel can watch.")).size(12.5).color(MUTED));
+        let who = if s.client.shares_directly() {
+            tr("Everyone in this channel who uses DuskHope can watch. They connect straight to you, so they can find out your IP address.")
+        } else {
+            tr("Everyone in this channel can watch.")
+        };
+        ui.label(RichText::new(who).size(12.5).color(MUTED));
         ui.add_space(4.0);
         match &p.found {
             None => {
@@ -430,6 +474,9 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             }
             Some(Err(why)) => {
                 theme::notice(ui, icon::WARNING, &problem(why), DANGER);
+            }
+            Some(Ok(all)) if all.is_empty() && camera => {
+                ui.label(RichText::new(tr("No camera was found.")).size(12.5).color(MUTED));
             }
             Some(Ok(all)) if all.iter().any(|s| s.kind == SourceKind::Asks) => {
                 ui.label(RichText::new(tr("Your desktop asks you for the screen or window.")).size(12.5).color(MUTED));
@@ -439,7 +486,7 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             }
             Some(Ok(all)) => {
                 egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 220.0).clamp(120.0, 420.0)).show(ui, |ui| {
-                    for (kind, title) in [(SourceKind::Screen, tr("Screens")), (SourceKind::Window, tr("Windows"))] {
+                    for (kind, title) in [(SourceKind::Screen, tr("Screens")), (SourceKind::Window, tr("Windows")), (SourceKind::Camera, tr("Cameras"))] {
                         let some: Vec<&Source> = all.iter().filter(|s| s.kind == kind).collect();
                         if some.is_empty() {
                             continue;
@@ -455,7 +502,7 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             }
         }
         ui.add_space(6.0);
-        if s.client.supports_shared_sound() {
+        if !camera && s.client.supports_shared_sound() {
             ui.visuals_mut().widgets.inactive.bg_fill = BG;
             theme::checkbox(ui, &mut p.sound, tr("Share what the computer plays too"));
             ui.add_space(6.0);
@@ -478,10 +525,27 @@ fn row(ui: &mut Ui, source: &Source) -> bool {
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(r, CornerRadius::same(8), theme::CARD_HOVER);
     }
-    let symbol = if source.kind == SourceKind::Screen { icon::MONITOR } else { icon::APP_WINDOW };
+    let symbol = match source.kind {
+        SourceKind::Screen => icon::MONITOR,
+        SourceKind::Camera => icon::VIDEO_CAMERA,
+        _ => icon::APP_WINDOW,
+    };
     ui.painter().text(Pos2::new(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, symbol, theme::icons(17.0), SUBTLE);
     theme::paint_line(ui, Pos2::new(r.left() + 36.0, r.center().y), &source.name, theme::regular(13.5), TEXT, r.width() - 46.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+impl Video {
+    /// The question which camera to turn on. For pictures.
+    pub fn pretend_picker(&mut self) {
+        let camera = |name: &str| Source { kind: SourceKind::Camera, name: name.into(), id: 0 };
+        self.picker = Some(Picker { kind: VideoKind::Camera, sources: crossbeam_channel::never(), found: Some(Ok(vec![camera("MacBook Air Camera"), camera("Logitech C920")])), sound: false });
+    }
+
+    pub fn pretend_no_picker(&mut self) {
+        self.picker = None;
+    }
 }
 
 #[cfg(test)]
@@ -503,10 +567,11 @@ mod tests {
         let mut v = Video::default();
         v.started(share(1, 7));
         v.started(share(2, 8));
-        assert_eq!(v.of(8).map(|s| s.id), Some(2));
+        v.started(ShareInfo { kind: VideoKind::Camera, ..share(3, 8) });
+        assert_eq!(v.of(8).map(|s| s.id).collect::<Vec<_>>(), [2, 3]);
         v.ended(1);
-        assert!(v.of(7).is_none());
+        assert!(v.of(7).next().is_none());
         v.moved();
-        assert!(v.of(8).is_none() && !v.back());
+        assert!(v.of(8).next().is_none() && !v.back());
     }
 }

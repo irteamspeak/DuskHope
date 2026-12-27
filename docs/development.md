@@ -13,8 +13,9 @@
 ## Design notes
 
 * Voice: Opus 48 kHz mono, 20 ms frames, 32 kbps VoIP mode with in-band FEC; VAD / PTT / open mic.
-* Server forwards encrypted Opus frames per channel; per-session ChaCha20-Poly1305 keys, replay
-  protection, nonce = packet counter.
+* Server forwards encrypted Opus frames per channel; per-session keys, replay protection, nonce = packet
+  counter. AES-256-CCM with an 8 byte tag, which keeps packets short; ChaCha20-Poly1305 with clients and servers
+  from before that (`protocol/src/voice.rs`).
 * Receiver: per-speaker jitter buffer that follows how unevenly packets arrive (40 to 240 ms, `Jitter` in
   `client-core/src/mixer.rs`), FEC/PLC on loss, constant-power stereo pan
   per speaker (`Client::set_spatial`) as the hook for 3D audio.
@@ -26,6 +27,11 @@
   on. A viewer who falls behind is skipped until the next whole picture, which the server asks for. The sender
   measures how long pictures take to arrive and sends less before they pile up, as that would hold up voice.
   The computer's sound (Opus, stereo, 128 kbps) goes between the pictures (`client-core/src/video/listen`).
+* On TeamSpeak 6 the same pictures go over WebRTC (`client-core/src/video/direct.rs`, with `str0m`) straight to each
+  viewer. The server only passes on what both sides agree on (`client-core/src/ts_streams.rs`). Nobody documents
+  this, so it was worked out with a real server. `Hub::may_watch` lets in only DuskHope: before that changes, it has
+  to be tried with TeamSpeak's own app, which others saw crash from H.264 Constrained Baseline and from senders
+  that are not made with libwebrtc.
 * Messages of the protocol are only ever added at the end, and sent only to those whose `LEVEL` knows them, so
   older clients and servers go on working with newer ones.
 
@@ -38,7 +44,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Some tests need more than this repository, so they only run by name with `-- --ignored`: the ones in
-`reconnect_e2e.rs` and `people_e2e.rs` need a TeamSpeak server and say how to use one. `sees_this_screen` and
+`reconnect_e2e.rs`, `people_e2e.rs` and `ts_streams_e2e.rs` (TeamSpeak 6) need a TeamSpeak server and say how to use one. `sees_this_screen` and
 `hears_this_computer` need a real screen, and a computer that plays something. `hears_others_only` needs Linux with `pacat`,
 `hears_the_desktop` a Wayland desktop where somebody presses the keys, and `card_or_processor` compares both encoders.
 
@@ -80,7 +86,7 @@ macOS warns at the first start, and may ask for the permissions again after an u
 ## Releasing
 
 CI runs only for versions, so run the [checks](#checks) before merging. To build every platform without
-publishing, start it by hand: Actions → ci → Run workflow. For a version, which the connect screen shows:
+publishing, start it by hand: Actions → ci → Run workflow. For a version, which the settings show under **About**:
 
 1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
 2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.

@@ -1,7 +1,7 @@
 //! DuskHope wire protocol.
 //!
 //! * **Control plane** (TCP): length-prefixed [`postcard`] frames carrying [`ClientMsg`] / [`ServerMsg`].
-//! * **Voice plane** (UDP): ChaCha20-Poly1305 encrypted Opus frames, see [`voice`].
+//! * **Voice plane** (UDP): encrypted Opus frames, see [`voice`].
 //! * **File plane** (TCP, one connection per transfer): see [`FileReq`] / [`FileResp`].
 //! * **Video plane** (TCP, one connection for everyone who shares or watches): see [`video`].
 
@@ -65,7 +65,9 @@ pub struct OldLine {
 /// * 3: sharing the screen or a camera
 /// * 4: messages that can be changed, deleted, reacted to and searched for, channels inside others, files that
 ///   outlive a restart of the server, and the sound of the computer with a shared screen
-pub const LEVEL: u8 = 4;
+/// * 5: short voice packets, see [`voice`]
+/// * 6: what the server says about itself
+pub const LEVEL: u8 = 6;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -333,6 +335,8 @@ pub enum ServerMsg {
     /// After the welcome, whose list does not say who shared them.
     Files(Vec<Shared>),
     FilesGone(Vec<FileId>),
+    /// Level 6, after the welcome.
+    About { version: String, up_secs: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

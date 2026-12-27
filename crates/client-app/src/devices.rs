@@ -2,26 +2,35 @@
 
 use std::sync::{Arc, Mutex};
 
-use duskhope_client_core::{devices, AudioSettings, DeviceName, Side};
+use duskhope_client_core::{automatic, devices, AudioSettings, DeviceName, Side, AUTOMATIC, SYSTEM};
 use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::theme::{self, ACCENT, MUTED, SUBTLE, TEXT};
+
+#[derive(Default, Clone)]
+struct Found {
+    inputs: Vec<DeviceName>,
+    outputs: Vec<DeviceName>,
+    /// The microphone that we would take, if it is not the system's.
+    ours: Option<String>,
+}
 
 #[derive(Default)]
 pub struct Devices {
-    found: Arc<Mutex<[Vec<DeviceName>; 2]>>,
+    found: Arc<Mutex<Found>>,
     /// The list that is open.
     open: Option<Side>,
 }
 
 impl Devices {
-    pub fn look(&mut self, ctx: &egui::Context) {
+    pub fn look(&mut self, ctx: &egui::Context, settings: &AudioSettings) {
         self.open = None;
         let (found, ctx) = (self.found.clone(), ctx.clone());
+        let speakers = settings.speakers.clone();
         std::thread::spawn(move || {
-            let now = [devices(Side::Input), devices(Side::Output)];
+            let now = Found { inputs: devices(Side::Input), outputs: devices(Side::Output), ours: automatic(speakers.as_deref()) };
             *found.lock().unwrap() = now;
             ctx.request_repaint();
         });
@@ -29,17 +38,30 @@ impl Devices {
 
     pub fn ui(&mut self, ui: &mut Ui, settings: &mut AudioSettings) {
         let found = self.found.lock().unwrap().clone();
-        let [inputs, outputs] = &found;
-        self.choice(ui, Side::Input, icon::MICROPHONE, inputs, &mut settings.microphone);
-        self.choice(ui, Side::Output, icon::HEADPHONES, outputs, &mut settings.speakers);
+        let system = || (Some(SYSTEM.to_string()), tr("System default").to_string());
+        let usual = || (None, tr("System default").to_string());
+        let microphones = if AUTOMATIC {
+            let ours = found.ours.as_ref().and_then(|id| found.inputs.iter().find(|d| d.id == *id));
+            let name = ours.map_or_else(|| tr("Automatic").to_string(), |d| trf("Automatic: {}", &[&d.name]));
+            vec![(None, name), system()]
+        } else {
+            vec![usual()]
+        };
+        self.choice(ui, Side::Input, icon::MICROPHONE, &microphones, &found.inputs, &mut settings.microphone);
+        let before = settings.speakers.clone();
+        self.choice(ui, Side::Output, icon::HEADPHONES, &[usual()], &found.outputs, &mut settings.speakers);
+        if settings.speakers != before {
+            self.look(ui.ctx(), settings); // another microphone may go with them
+        }
+        if AUTOMATIC && settings.microphone.is_none() {
+            ui.label(RichText::new(tr("Automatic does not use the microphone of your headphones if there is another one: they would sound like a telephone.")).size(12.0).color(MUTED));
+        }
     }
 
-    fn choice(&mut self, ui: &mut Ui, side: Side, symbol: &str, found: &[DeviceName], chosen: &mut Option<String>) {
-        const SYSTEM: &str = "System default";
-        let name = match chosen {
-            None => tr(SYSTEM),
-            Some(id) => found.iter().find(|d| d.id == *id).map_or(tr("Not connected"), |d| &d.name),
-        };
+    fn choice(&mut self, ui: &mut Ui, side: Side, symbol: &str, first: &[(Option<String>, String)], found: &[DeviceName], chosen: &mut Option<String>) {
+        let devices = found.iter().map(|d| (Some(d.id.clone()), d.name.clone()));
+        let all: Vec<_> = first.iter().cloned().chain(devices).collect();
+        let name = all.iter().find(|(id, _)| id == chosen).map_or(tr("Not connected"), |(_, name)| name);
         let open = self.open == Some(side);
         // A menu can't open another one, so the list unfolds in place.
         let row = |ui: &mut Ui, symbol: &str, text: &str, color| {
@@ -64,11 +86,10 @@ impl Devices {
         }
         ui.indent(symbol, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let all = [(None, tr(SYSTEM))].into_iter().chain(found.iter().map(|d| (Some(&d.id), d.name.as_str())));
-            for (id, name) in all {
-                let on = chosen.as_ref() == id;
+            for (id, name) in &all {
+                let on = chosen == id;
                 if row(ui, if on { icon::CHECK } else { "" }, name, if on { ACCENT } else { SUBTLE }).1.clicked() {
-                    *chosen = id.cloned();
+                    *chosen = id.clone();
                     self.open = None;
                 }
             }

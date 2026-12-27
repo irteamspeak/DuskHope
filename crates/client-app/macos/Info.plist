@@ -18,6 +18,8 @@
 	<string>12.3</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>So that the people in your channel can see you, when you turn your camera on.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>So that the people in your channel can hear you.</string>
 </dict>

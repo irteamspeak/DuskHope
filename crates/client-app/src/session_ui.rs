@@ -25,8 +25,8 @@ use crate::{
     signs,
     sounds::{Ask, Sounds},
     store::Settings,
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
-    video_ui,
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, INK, MUTED, PANEL, SUBTLE, TEXT},
+    server_info, video_ui,
     wake_app,
 };
 
@@ -61,6 +61,8 @@ pub struct Panels {
     pub forget_chats: bool,
     /// The settings are open, at this section.
     pub page: Option<Section>,
+    /// The one that was open the last time.
+    pub last_page: Section,
     pub devices: Devices,
     /// This key is being chosen: waiting for it, and what was wrong with the last one.
     pub choosing: Option<(crate::hotkeys::Voice, Option<&'static str>)>,
@@ -272,12 +274,12 @@ fn drop_files(ctx: &egui::Context, s: &mut Session, panels: &Panels) {
 
 fn server_header(ui: &mut Ui, s: &mut Session) -> bool {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEADER), Sense::hover());
-    let (trust, color, tip) = match &s.client.tls_trust {
-        TlsTrust::CaVerified => (tr("Verified"), GREEN, tr("Certificate verified by a public CA").to_string()),
-        TlsTrust::Pinned(fp) => (tr("Secure"), GREEN, trf("Matches the certificate pinned on first use\nSHA-256 {}", &[fp])),
-        TlsTrust::NewlyPinned(fp) => (tr("Secure, new server"), GREEN, trf("Self-signed certificate pinned on first use. Compare with the fingerprint your server printed.\nSHA-256 {}", &[fp])),
-        TlsTrust::Unknown if s.client.kind == ServerKind::TeamSpeak => ("TeamSpeak", GREEN, tr("Connected with the TeamSpeak 3 protocol, encrypted").to_string()),
-        TlsTrust::Unknown => (tr("Not verified"), MUTED, String::new()),
+    let (trust, color) = match &s.client.tls_trust {
+        TlsTrust::CaVerified => (tr("Verified"), GREEN),
+        TlsTrust::Pinned(_) => (tr("Secure"), GREEN),
+        TlsTrust::NewlyPinned(_) => (tr("New server"), GREEN),
+        TlsTrust::Unknown if s.client.kind == ServerKind::TeamSpeak => ("TeamSpeak", GREEN),
+        TlsTrust::Unknown => (tr("Not verified"), MUTED),
     };
     let mut status = trust.to_string();
     let mut color = color;
@@ -287,13 +289,22 @@ fn server_header(ui: &mut Ui, s: &mut Session) -> bool {
     } else if let Some(ms) = s.rtt_ms {
         status += &format!(" · {ms:.0} ms");
     }
+    let about = ui.interact(rect.with_max_x(rect.right() - 82.0).shrink2(egui::vec2(6.0, 5.0)), ui.scope_id().with("server"), Sense::click());
+    about.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", tr("About this server"), s.title)));
+    if about.hovered() || about.has_focus() {
+        ui.painter().rect_filled(about.rect, CornerRadius::same(9), CARD_HOVER);
+    }
     let x = rect.left() + 16.0;
-    let w = rect.width() - 98.0;
+    let w = rect.width() - 104.0;
     let end = theme::paint_line(ui, Pos2::new(x, rect.center().y - 9.0), &s.title, theme::semibold(15.0), TEXT, w);
     s.faces.behind(ui, s.client.looks().icon, end + 6.0, x + w, rect.center().y - 9.0);
     ui.painter().circle_filled(Pos2::new(x + 3.5, rect.center().y + 10.5), 3.5, color);
-    theme::paint_line(ui, Pos2::new(x + 13.0, rect.center().y + 10.0), &status, theme::regular(12.0), MUTED, w - 13.0);
-    ui.interact(rect.with_max_x(rect.right() - 82.0), ui.scope_id().with("server"), Sense::hover()).on_hover_text(tip);
+    let end = theme::paint_line(ui, Pos2::new(x + 13.0, rect.center().y + 10.0), &status, theme::regular(12.0), MUTED, w - 32.0);
+    ui.painter().text(Pos2::new(end + 5.0, rect.center().y + 10.0), Align2::LEFT_CENTER, icon::INFO, theme::icons(13.0), MUTED);
+    if about.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("About this server")).clicked() {
+        s.client.ask_facts();
+        s.ask(Question::Server);
+    }
     theme::hline(ui, rect.x_range(), rect.bottom() - 0.5);
     let button = Rect::from_center_size(Pos2::new(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(32.0));
     // A child does not move our cursor, which must stay at the bottom of the header.
@@ -362,7 +373,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
             if unread {
                 let badge = Rect::from_center_size(Pos2::new(x.left() - 10.0, y), egui::vec2(22.0, 17.0));
                 ui.painter().rect_filled(badge, CornerRadius::same(8), ACCENT);
-                ui.painter().text(badge.center(), Align2::CENTER_CENTER, t.unread.min(99), theme::semibold(11.0), Color32::WHITE);
+                ui.painter().text(badge.center(), Align2::CENTER_CENTER, t.unread.min(99), theme::semibold(11.0), INK);
             }
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::X, theme::icons(13.0), if close_resp.hovered() { TEXT } else { MUTED });
             if close_resp.on_hover_text(tr("Close")).clicked() {
@@ -399,17 +410,24 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     }
                 }
                 ChannelLook::Normal => {
+                    if here {
+                        // One surface behind our channel and all who are in it.
+                        let height = CHANNEL_ROW + users.as_ref().map_or(0, |u| u.len()) as f32 * USER_ROW;
+                        let all = Rect::from_min_size(ui.cursor().min, egui::vec2(w, height)).shrink2(egui::vec2(8.0, 0.0));
+                        ui.painter().rect_filled(all, CornerRadius::same(10), CARD);
+                        ui.painter().rect_filled(Rect::from_min_size(all.min + egui::vec2(0.0, 8.0), egui::vec2(3.0, CHANNEL_ROW - 16.0)), CornerRadius::same(2), ACCENT);
+                    }
                     if let Some(r) = row(ui, CHANNEL_ROW) {
                         let resp = ui.interact(r.shrink2(egui::vec2(8.0, 1.0)), ui.scope_id().with(("ch", ch.id)), Sense::click());
                         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, here, &ch.name));
-                        if here || resp.hovered() {
+                        if resp.hovered() {
                             ui.painter().rect_filled(resp.rect, CornerRadius::same(8), if here { CARD_HOVER } else { CARD });
                         }
                         let count = users.as_ref().map_or(0, |u| u.len());
                         let strong = here || count > 0;
                         let x = resp.rect.left() + 10.0 + indent;
                         let y = r.center().y;
-                        ui.painter().text(Pos2::new(x, y), Align2::LEFT_CENTER, icon::SPEAKER_SIMPLE_HIGH, theme::icons(16.0), if here { TEXT } else { MUTED });
+                        ui.painter().text(Pos2::new(x, y), Align2::LEFT_CENTER, icon::SPEAKER_SIMPLE_HIGH, theme::icons(16.0), if here { ACCENT } else { MUTED });
                         let mut right = resp.rect.right() - 10.0;
                         if manage::has_channel_menu(s, ch, &rights) {
                             // Under the pointer, or always for our channel: a finger does not hover.
@@ -457,6 +475,10 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 let muted = if u.id == s.me { Muted { microphone: s.client.muted(), speakers: s.client.deafened() } } else { u.muted };
                 let off = signs::words(u, muted);
                 let hit = r.shrink2(egui::vec2(8.0, 1.0));
+                if talking {
+                    // Not only the thin ring: who talks is what one looks for here.
+                    ui.painter().rect_filled(hit.shrink2(egui::vec2(4.0, 0.0)), CornerRadius::same(8), GREEN.gamma_multiply(0.14));
+                }
                 if u.id == s.me {
                     if !off.is_empty() {
                         let resp = ui.interact(hit, ui.scope_id().with(("user", u.id)), Sense::hover());
@@ -467,7 +489,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                     let resp = ui.interact(hit, ui.scope_id().with(("user", u.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if off.is_empty() { u.name.clone() } else { format!("{} · {off}", u.name) }));
                     if resp.hovered() {
-                        ui.painter().rect_filled(hit, CornerRadius::same(8), CARD);
+                        ui.painter().rect_filled(hit, CornerRadius::same(8), CARD_HOVER);
                     }
                     let resp = if off.is_empty() { resp } else { resp.on_hover_text(off) };
                     let menu = egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(230.0);
@@ -489,7 +511,7 @@ fn channel_tree(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 }
                 let x = r.left() + 40.0 + indent;
                 let mut right = r.right() - 18.0;
-                if let Some(info) = s.video.of(u.id) {
+                for info in s.video.of(u.id) {
                     let (end, clicked) = video_ui::sign(ui, Pos2::new(right, r.center().y), info, u.id == s.me);
                     right = end;
                     if clicked {
@@ -584,8 +606,7 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, faces: &Fa
         ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(MUTED));
         let mut percent = volume * 100.0;
         ui.spacing_mut().slider_width = 126.0;
-        let slider = egui::Slider::new(&mut percent, 0.0..=200.0).step_by(5.0).show_value(false);
-        let r = ui.add(slider).on_hover_text(tr("How loud you hear them. Double-click for normal."));
+        let r = theme::slider(ui, &mut percent, 0.0..=200.0, 5.0).on_hover_text(tr("How loud you hear them. Double-click for normal."));
         if r.double_clicked() {
             out = Some(Person::Volume(1.0, true));
         } else if r.changed() || r.drag_stopped() {
@@ -628,6 +649,10 @@ pub fn ask_to_switch(ctx: &egui::Context, from: &str, to: &str) -> Option<bool> 
 
 fn question(ctx: &egui::Context, s: &mut Session) {
     let Some(mut ask) = s.ask.take() else { return };
+    if matches!(ask.what, Question::Server) {
+        s.ask = server_info::dialog(ctx, s).then_some(ask);
+        return;
+    }
     if manage::is_ours(&ask.what) {
         s.ask = manage::dialog(ctx, s, ask);
         return;
@@ -651,6 +676,7 @@ fn question(ctx: &egui::Context, s: &mut Session) {
                 edit.hint_text(RichText::new(hint).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
             })
         });
+        theme::field_edge(ui, r.response.rect, 9, r.inner.has_focus(), false);
         let r = r.inner;
         if ask.focus && !ui.is_sizing_pass() {
             r.request_focus();
@@ -785,6 +811,7 @@ fn away_menu(ui: &mut Ui, away: bool, text: &mut String) -> Option<bool> {
                 edit.hint_text(RichText::new(tr("Why (optional)")).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
             })
         });
+        theme::field_edge(ui, r.response.rect, 9, r.inner.has_focus(), false);
         if let Some((end, _)) = text.char_indices().nth(duskhope_client_core::MAX_AWAY_LEN) {
             text.truncate(end);
         }
@@ -853,7 +880,7 @@ fn channel_header(ui: &mut Ui, s: &mut Session, my_ch: ChannelId, panels: &mut P
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
                 search_ui::button(ui, s);
-                video_ui::button(ui, s);
+                video_ui::buttons(ui, s);
                 toggle(ui, icon::CONFETTI, tr("Soundboard"), Dock::Sounds);
                 if s.client.kind == ServerKind::TeamSpeak {
                     toggle(ui, icon::MUSIC_NOTES, tr("Music bot"), Dock::Music);

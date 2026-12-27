@@ -15,12 +15,14 @@ use tokio::{
 
 use super::{
     picture::{Decoder, Frame},
-    NoWay, PAUSE, SILENCE, TRIES,
+    direct::{Asking, In, Lines, Out, Peer},
+    NoWay, Way, PAUSE, SILENCE, TRIES,
 };
 use crate::{
     dusk::{Door, Place},
     mixer::Mixer,
     transfer::LOST,
+    ts_streams::{Hub, Said, Signal},
 };
 
 /// A picture that nobody took for this long means that nobody looks: the window is minimized, or the phone
@@ -67,13 +69,19 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn new(rt: &tokio::runtime::Runtime, door: Arc<Door>, place: Arc<Mutex<Place>>, mixer: Arc<Mutex<Mixer>>, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    pub(crate) fn new(rt: &tokio::runtime::Runtime, way: Way, mixer: Arc<Mutex<Mixer>>, id: ShareId, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let inner = Arc::new(Inner { frame: Mutex::default(), taken: Notify::new(), status: Mutex::new(WatchStatus::Waiting), stop: Notify::new(), wake: Box::new(wake), id, mixer });
         inner.mixer.lock().streams.entry(id).or_default();
         let on = inner.clone();
         rt.spawn(async move {
+            let watch = async {
+                match way {
+                    Way::Server { door, place } => watch(&on, &door, &place, id).await,
+                    Way::Direct(hub) => watch_direct(&on, &hub, id).await,
+                }
+            };
             tokio::select! {
-                why = watch(&on, &door, &place, id) => on.set(WatchStatus::Over(why)),
+                why = watch => on.set(WatchStatus::Over(why)),
                 () = on.stop.notified() => {}
             }
         });
@@ -141,35 +149,8 @@ async fn see(on: &Arc<Inner>, sock: crate::dusk::Conn) -> bool {
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (picture_tx, picture_rx) = crossbeam_channel::unbounded::<Vec<u8>>();
     let (done_tx, mut done) = mpsc::unbounded_channel::<()>();
-    {
-        let on = on.clone();
-        let run = move || {
-            let Ok(mut decoder) = Decoder::new() else { return };
-            for picture in &picture_rx {
-                // Only the last of several is worth showing.
-                match decoder.decode(&picture, picture_rx.is_empty()) {
-                    Ok(Some(frame)) => {
-                        let mut last = on.frame.lock();
-                        let since = last.as_ref().map_or_else(Instant::now, |(since, _)| *since);
-                        *last = Some((since, frame));
-                        drop(last);
-                        *on.status.lock() = WatchStatus::On;
-                        (on.wake)();
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        tracing::warn!("a broken picture: {e}");
-                        return; // and begin again with a whole one
-                    }
-                }
-                if done_tx.send(()).is_err() {
-                    return;
-                }
-            }
-        };
-        if std::thread::Builder::new().name("video-rx".into()).spawn(run).is_err() {
-            return false;
-        }
+    if !show(on, picture_rx, move |ok| ok && done_tx.send(()).is_ok()) {
+        return false;
     }
     let mut any = false;
     let mut ear = audiopus::coder::Decoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Stereo).ok();
@@ -217,6 +198,171 @@ async fn see(on: &Arc<Inner>, sock: crate::dusk::Conn) -> bool {
         () = unseen => {}
     }
     any
+}
+
+/// Shows pictures as they come, in a thread of its own. `then` hears of each whether it was one, and whether to go on.
+fn show(on: &Arc<Inner>, pictures: crossbeam_channel::Receiver<Vec<u8>>, then: impl Fn(bool) -> bool + Send + 'static) -> bool {
+    let on = on.clone();
+    let run = move || {
+        let Ok(mut decoder) = Decoder::new() else { return };
+        for picture in &pictures {
+            // Only the last of several is worth showing.
+            let ok = match decoder.decode(&picture, pictures.is_empty()) {
+                Ok(Some(frame)) => {
+                    let mut last = on.frame.lock();
+                    let since = last.as_ref().map_or_else(Instant::now, |(since, _)| *since);
+                    *last = Some((since, frame));
+                    drop(last);
+                    *on.status.lock() = WatchStatus::On;
+                    (on.wake)();
+                    true
+                }
+                Ok(None) => true,
+                Err(e) => {
+                    tracing::warn!("a broken picture: {e}");
+                    false // and begin again with a whole one
+                }
+            };
+            if !then(ok) {
+                return;
+            }
+        }
+    };
+    std::thread::Builder::new().name("video-rx".into()).spawn(run).is_ok()
+}
+
+/// How one connection straight to whoever shares went.
+enum End {
+    Over(String),
+    /// Try again; whether anything came.
+    Again(bool),
+}
+
+async fn watch_direct(on: &Arc<Inner>, hub: &Arc<Hub>, id: ShareId) -> String {
+    /// After we had to connect to the server again, it takes a moment until we know what is shared.
+    const TRIES: u32 = 12;
+    let mut tries = 0;
+    while tries < TRIES {
+        while on.unseen() {
+            on.taken.notified().await;
+        }
+        match see_direct(on, hub, id).await {
+            End::Over(why) => return why,
+            End::Again(any) if any => tries = 0,
+            End::Again(_) => {}
+        }
+        on.set(WatchStatus::Waiting);
+        if on.unseen() {
+            continue;
+        }
+        tries += 1;
+        tokio::time::sleep(PAUSE).await;
+    }
+    LOST.into()
+}
+
+async fn see_direct(on: &Arc<Inner>, hub: &Arc<Hub>, id: ShareId) -> End {
+    /// How long whoever shares may take to let us in.
+    const PATIENCE: Duration = Duration::from_secs(15);
+    // Before we ask, so that nobody has to wait for our answer.
+    let server = *hub.server.lock();
+    let lines = Lines::open(server).await;
+    let Some(mut to) = hub.watch(id) else { return End::Again(false) };
+    if let Err(why) = to.ask().await {
+        return if why == LOST { End::Again(false) } else { End::Over(why) };
+    }
+    let (input, inputs) = mpsc::unbounded_channel();
+    let offer = async {
+        loop {
+            match to.said.recv().await? {
+                Said::Decided(decision) => return Some(decision),
+                Said::Stopped => return None,
+                Said::Signal(_, s) => drop(input.send(In::Signal(s))),
+                _ => {}
+            }
+        }
+    };
+    let offer = match tokio::time::timeout(PATIENCE, offer).await {
+        Ok(Some(Ok(offer))) => offer,
+        Ok(Some(Err(why))) => return End::Over(if why.is_empty() { "they did not let you watch".into() } else { why }),
+        Ok(None) => return End::Again(false),
+        Err(_) => return End::Over("they did not answer".into()),
+    };
+    let (peer, answer) = match Peer::receive(lines, &offer) {
+        Ok(p) => p,
+        Err(why) => return End::Over(why),
+    };
+    if to.answer(answer).await.is_err() {
+        return End::Again(false);
+    }
+
+    let (picture_tx, picture_rx) = crossbeam_channel::unbounded::<Vec<u8>>();
+    let asking = Arc::new(Mutex::new(Asking::default()));
+    {
+        let (asking, input) = (asking.clone(), input.clone());
+        let then = move |ok: bool| {
+            let mut a = asking.lock();
+            a.waits |= !ok;
+            if !ok && a.now() {
+                let _ = input.send(In::Key);
+            }
+            true
+        };
+        if !show(on, picture_rx, then) {
+            return End::Over("no thread for the pictures".into());
+        }
+    }
+    let mut ear = audiopus::coder::Decoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Stereo).ok();
+    let (answers, mut to_say) = mpsc::unbounded_channel::<String>();
+    let mut any = false;
+    let ask = input.clone();
+    let run = peer.run(inputs, |out| match out {
+        Out::Picture(picture, key) => {
+            any = true;
+            let mut a = asking.lock();
+            a.waits &= !key;
+            if !a.waits {
+                let _ = picture_tx.send(picture.to_vec());
+            } else if a.now() {
+                let _ = ask.send(In::Key);
+            }
+        }
+        // What builds on the missing one would only be a mess.
+        Out::Gap => asking.lock().waits = true,
+        Out::Sound(piece) => {
+            if let Some(ear) = &mut ear {
+                hear(on, ear, &piece);
+            }
+        }
+        Out::Signal(Signal::Answer(a)) => drop(answers.send(a)),
+        _ => {}
+    });
+    let signals = async {
+        loop {
+            tokio::select! {
+                said = to.said.recv() => match said {
+                    Some(Said::Signal(_, s)) => drop(input.send(In::Signal(s))),
+                    Some(Said::Stopped) | None => return,
+                    _ => {}
+                },
+                Some(answer) = to_say.recv() => drop(to.answer(answer).await),
+            }
+        }
+    };
+    let unseen = async {
+        while !on.unseen() {
+            tokio::time::sleep(PAUSE).await;
+        }
+    };
+    let why = tokio::select! {
+        why = run => Some(why),
+        () = signals => None,
+        () = unseen => None,
+    };
+    match why {
+        Some(why) if why == super::direct::UNREACHABLE => End::Over(why),
+        _ => End::Again(any),
+    }
 }
 
 fn hear(on: &Inner, ear: &mut audiopus::coder::Decoder, piece: &[u8]) {

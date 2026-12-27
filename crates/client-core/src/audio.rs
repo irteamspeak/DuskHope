@@ -31,6 +31,47 @@ pub struct DeviceName {
     pub name: String,
 }
 
+/// Whether the microphone is chosen with care when the user leaves it to us, see [`automatic`]. Elsewhere it is
+/// the system's: Linux does not tell which device that is, and on Windows the microphone and speakers of a
+/// laptop look like one device.
+pub const AUTOMATIC: bool = cfg!(target_os = "macos");
+/// In place of the id of a microphone: whatever the system uses, even if it is the one of the headphones.
+pub const SYSTEM: &str = "system";
+
+/// The microphone and the speakers of wireless headphones have ids that differ only at the end.
+fn same(a: &str, b: &str) -> bool {
+    let root = |id: &str| id.trim_end_matches(":input").trim_end_matches(":output").to_string();
+    root(a) == root(b)
+}
+
+const KINDS: [&str; 3] = ["BuiltIn", "AppleHDAEngineInput", "AppleUSBAudioEngine"];
+
+/// The microphone in the computer, or else one on a cable, which is not that of the `speakers`. Never a phone
+/// nearby or one that is only software: nobody would expect these.
+fn apart(speakers: &str, all: &[String]) -> Option<String> {
+    KINDS.iter().find_map(|kind| all.iter().find(|id| id.contains(kind) && !same(id, speakers))).cloned()
+}
+
+/// The microphone to use for these speakers, if it should not be the system's. Headphones that have to be both
+/// sound like a telephone, so with them it is another one. Without another one they are both.
+pub fn automatic(speakers: Option<&str>) -> Option<String> {
+    if !AUTOMATIC {
+        return None;
+    }
+    let id = |d: cpal::Device| Some(d.id().ok()?.to_string());
+    let speakers = chosen(speakers).or_else(|| default(Side::Output)).and_then(id)?;
+    if !same(&default(Side::Input).and_then(id)?, &speakers) {
+        return None;
+    }
+    // What a device can do takes long to find out, and this is asked again and again: only for the few that count.
+    let all = cpal::default_host().devices().ok()?.filter_map(|d| {
+        let id = d.id().ok()?.to_string();
+        (KINDS.iter().any(|k| id.contains(k)) && d.supports_input()).then_some(id)
+    });
+    let all: Vec<String> = all.collect();
+    apart(&speakers, &all)
+}
+
 /// Where the system's own choice of device is played. On Linux that is ALSA's "default", which leads to
 /// whatever sound server runs.
 fn host() -> cpal::Host {
@@ -88,12 +129,12 @@ impl Device {
             return chosen(wanted).is_some(); // plugged in again
         }
         let current = default(self.side).and_then(|d| d.id().ok());
-        wanted.is_none() && current.is_some() && current != self.id
+        matches!(wanted, None | Some(SYSTEM)) && current.is_some() && current != self.id
     }
 
     /// Used because the one the user chose is not there.
     pub fn stand_in(&self) -> bool {
-        self.wanted.is_some() && self.id.as_ref().map(ToString::to_string) != self.wanted
+        self.wanted.as_deref().is_some_and(|w| w != SYSTEM) && self.id.as_ref().map(ToString::to_string) != self.wanted
     }
 }
 
@@ -103,7 +144,7 @@ fn default(side: Side) -> Option<cpal::Device> {
 }
 
 fn chosen(wanted: Option<&str>) -> Option<cpal::Device> {
-    let id: cpal::DeviceId = wanted?.parse().ok()?;
+    let id: cpal::DeviceId = wanted.filter(|w| *w != SYSTEM)?.parse().ok()?;
     cpal::host_from_id(id.host()).ok()?.device_by_id(&id)
 }
 
@@ -160,7 +201,7 @@ pub fn start_capture(wanted: Option<String>, frames: Sender<Vec<f32>>) -> anyhow
     Ok(Device { _stream: stream, side: Side::Input, id: dev.id().ok(), wanted, lost, opened: Instant::now() })
 }
 
-/// `played` gets everything that comes out of the speakers, in mono.
+/// `played` gets everything that comes out of the speakers: left, right, left, …
 pub fn start_playback(
     wanted: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
@@ -191,7 +232,7 @@ pub fn start_playback(
                         if deaf {
                             frame.fill(0.0);
                         }
-                        let _ = played.try_send(frame.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) * 0.5).collect());
+                        let _ = played.try_send(frame.clone());
                         rs.push(frame.as_chunks::<2>().0.iter().copied());
                     };
                     let (l, r) = if deaf { (0.0, 0.0) } else { (l, r) };
@@ -215,6 +256,27 @@ pub fn start_playback(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn headphones_are_not_the_microphone_too() {
+        let ids = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let airpods = "coreaudio:AA-BB:output";
+        assert!(super::same("coreaudio:AA-BB:input", airpods) && !super::same("coreaudio:AA-CC:input", airpods));
+        let all = ids(&["coreaudio:AA-BB:input", "coreaudio:1234-iphone", "coreaudio:BlackHole2ch_UID", "coreaudio:AppleUSBAudioEngine:Blue:Yeti:1", "coreaudio:BuiltInMicrophoneDevice"]);
+        assert_eq!(super::apart(airpods, &all).as_deref(), Some("coreaudio:BuiltInMicrophoneDevice"));
+        assert_eq!(super::apart(airpods, &all[..4]).as_deref(), Some("coreaudio:AppleUSBAudioEngine:Blue:Yeti:1"));
+        assert_eq!(super::apart(airpods, &all[..3]), None, "then the headphones are both");
+        assert_eq!(super::apart(&all[3], &all[..4]), None);
+    }
+
+    #[test]
+    #[ignore = "asks this computer, and opens nothing"]
+    fn automatic_here() {
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            println!("{:?} after {:?}", super::automatic(None), start.elapsed());
+        }
+    }
+
     #[test]
     #[ignore = "prints this computer's devices"]
     fn list() {

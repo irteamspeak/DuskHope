@@ -50,12 +50,15 @@ async fn run(state: Arc<State>, sock: Arc<UdpSocket>, worker: usize) {
 
         let Some(user) = VoiceCipher::peek_user(pkt) else { continue };
         let Some(sess) = state.session_by_id(user) else { continue };
-        let Some((seq, opus)) = sess.cipher.open_c2s(pkt) else { continue };
+        let Some((seq, short, opus)) = sess.cipher.open_c2s(pkt, sess.last_seq.load(Ordering::Relaxed)) else { continue };
 
         // Replay / reorder protection: sequence numbers must strictly increase.
         let prev = sess.last_seq.fetch_max(seq, Ordering::Relaxed);
         if seq <= prev {
             continue;
+        }
+        if short && !sess.short.load(Ordering::Relaxed) {
+            sess.short.store(true, Ordering::Relaxed);
         }
         // Authenticated packet: (re)learn the client's NAT-mapped address.
         if *sess.udp_addr.read() != Some(from) {
@@ -64,7 +67,7 @@ async fn run(state: Arc<State>, sock: Arc<UdpSocket>, worker: usize) {
         if opus.is_empty() {
             // Keep-alive; also echo so the client can confirm the path works.
             let s = sess.out_seq.fetch_add(1, Ordering::Relaxed);
-            sess.cipher.seal_s2c(s, 0, 0, &[], &mut out);
+            sess.cipher.seal_s2c(s, 0, 0, &[], sess.short.load(Ordering::Relaxed), &mut out);
             let _ = sock.try_send_to(&out, from);
             continue;
         }
@@ -73,7 +76,7 @@ async fn run(state: Arc<State>, sock: Arc<UdpSocket>, worker: usize) {
         state.for_each_peer(channel, sess.id, |peer| {
             let Some(addr) = *peer.udp_addr.read() else { return };
             let s = peer.out_seq.fetch_add(1, Ordering::Relaxed);
-            peer.cipher.seal_s2c(s, sess.id, seq, opus, &mut out);
+            peer.cipher.seal_s2c(s, sess.id, seq, opus, peer.short.load(Ordering::Relaxed), &mut out);
             // Realtime: if the socket buffer is full, drop rather than queue.
             let _ = sock.try_send_to(&out, addr);
         });

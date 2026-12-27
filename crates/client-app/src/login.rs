@@ -1,15 +1,15 @@
 //! The connect screen: saved connections on the left, the form on the right.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Sense, Stroke, Ui};
+use eframe::egui::{self, Align2, CornerRadius, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
-    i18n::{problem, tr, trf, Lang},
+    i18n::{problem, tr, trf},
     invite::Invite,
     session_ui::{Panels, NARROW},
-    settings::{self, speak, ENGLISH, PERSIAN},
+    settings,
     store::Profile,
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, MUTED, PANEL, SUBTLE, TEXT},
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, INK, MUTED, PANEL, PRESSED, SUBTLE, TEXT},
     update, App,
 };
 
@@ -57,7 +57,10 @@ impl App {
             None => {}
         }
         if !narrow {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| connect |= self.form_ui(ui));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+                horizon(ui);
+                connect |= self.form_ui(ui);
+            });
         }
         if connect && self.pending.is_none() {
             self.start_connect();
@@ -76,7 +79,7 @@ impl App {
                 }
             }
             let text = theme::with_icon(icon::PLUS, tr("New connection"), 14.0, TEXT);
-            if self.selected.is_some() && ui.add_sized([ui.available_width(), 40.0], egui::Button::new(text)).clicked() {
+            if self.selected.is_some() && ui.add_sized([ui.available_width(), 44.0], egui::Button::new(text)).clicked() {
                 *pick = Some(Pick::New);
             }
             ui.add_space(18.0);
@@ -133,7 +136,9 @@ impl App {
         let title = self.selected.map_or(tr("New connection"), |i| self.profiles[i].title()).to_string();
         let title = theme::line(ui, &title, theme::semibold(24.0), TEXT, width);
         ui.label(title);
-        ui.label(RichText::new(tr("Join a TeamSpeak or DuskHope server.")).color(MUTED));
+        if self.selected.is_none() {
+            ui.label(RichText::new(tr("Join a TeamSpeak or DuskHope server.")).color(MUTED));
+        }
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
             let mut enter = false;
@@ -144,7 +149,7 @@ impl App {
             if !self.form.account.is_empty() || self.error.as_deref().is_some_and(wants_account) {
                 enter |= field(ui, ACCOUNT, tr("This name has an account there"), &mut self.form.account, true, self.error.as_deref().is_some_and(wants_account));
             }
-            enter |= field(ui, "Connection name", tr("Optional"), &mut self.form.name, false, false);
+            enter |= field(ui, "Connection name", tr("Shown in your list"), &mut self.form.name, false, false);
             // A link can be pasted where the address goes.
             if let Some(invite) = Invite::parse(&self.form.address) {
                 match self.profiles.iter().position(|p| invite.leads_to(&p.address)) {
@@ -193,6 +198,7 @@ impl App {
 const ADDRESS: &str = "Server address";
 const NICKNAME: &str = "Nickname";
 const ACCOUNT: &str = "Account password";
+const OPTIONAL: [&str; 2] = ["Server password", "Connection name"];
 
 /// Whether it was the password of our account that was missing or wrong.
 fn wants_account(error: &str) -> bool {
@@ -207,20 +213,10 @@ fn brand(ui: &mut Ui, panels: &mut Panels) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::hover());
         theme::paint_logo(ui, r);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new("DuskHope").font(theme::semibold(17.0)));
-            ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.5).color(MUTED));
-        });
+        ui.label(RichText::new("DuskHope").font(theme::semibold(17.0)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::icon_button(ui, icon::GEAR_SIX, tr("Settings"), MUTED).clicked() {
+            if theme::icon_button(ui, icon::GEAR_SIX, tr("Settings"), SUBTLE).clicked() {
                 settings::open(ui.ctx(), panels);
-            }
-            let (other, name) = if Lang::now() == Lang::Persian { (Lang::English, ENGLISH) } else { (Lang::Persian, PERSIAN) };
-            let text = theme::with_icon(icon::GLOBE_SIMPLE, name, 13.0, SUBTLE);
-            if ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                speak(ui.ctx(), &mut panels.settings, other);
-                panels.settings.save();
             }
         });
     });
@@ -271,30 +267,75 @@ pub fn may_pass(error: &str) -> bool {
     ["not acked", "timed out", "timeout", "resolve", "lookup", "refused (os", "unreachable", "os error", "toomanyclones"].iter().any(|k| e.contains(k))
 }
 
-/// The delete button shows under the pointer, or always on a `touch` screen, which has none.
+/// The last light above the horizon, where the form is. Four corners and two triangles.
+fn horizon(ui: &Ui) {
+    let r = ui.max_rect();
+    let r = r.with_min_y(r.bottom() - r.height() * 0.45);
+    let low = BG.lerp_to_gamma(ACCENT, 0.12);
+    let mut glow = egui::Mesh::default();
+    for (pos, color) in [(r.left_top(), BG), (r.right_top(), BG), (r.left_bottom(), low), (r.right_bottom(), low)] {
+        glow.colored_vertex(pos, color);
+    }
+    glow.add_triangle(0, 1, 2);
+    glow.add_triangle(1, 2, 3);
+    ui.painter().add(glow);
+}
+
+/// The buttons show under the pointer, or always on a `touch` screen, which has none. Deleting takes a
+/// second click, because the password is gone with it.
 fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool, touch: bool) -> Option<Pick> {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), Sense::click());
-    let del = egui::Rect::from_center_size(egui::pos2(rect.right() - 20.0, rect.center().y), egui::vec2(28.0, 28.0));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, p.title()));
+    // Large enough for a finger.
+    let side = if touch { 44.0 } else { 32.0 };
+    let place = |n: f32| egui::Rect::from_center_size(egui::pos2(rect.right() - 6.0 - side * 0.5 - n * (side + 4.0), rect.center().y), egui::Vec2::splat(side));
+    let (go, del) = (place(0.0), place(1.0));
+    let go_resp = ui.interact(go, ui.scope_id().with(("connect", i)), Sense::click());
     let del_resp = ui.interact(del, ui.scope_id().with(("delete", i)), Sense::click());
-    let hovered = resp.hovered() || del_resp.hovered();
-    let deletable = hovered || touch;
-    if selected || hovered {
-        ui.painter().rect_filled(rect, CornerRadius::same(10), if selected { CARD_HOVER } else { CARD });
+    go_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Connect")));
+    del_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Remove")));
+    let over = resp.hovered() || go_resp.hovered() || del_resp.hovered();
+    let buttons = touch || over || resp.has_focus() || go_resp.has_focus() || del_resp.has_focus();
+    // Which one is to be deleted if it is clicked once more. Doing anything else is a no.
+    let sure_id = egui::Id::unique("delete this connection");
+    let mut sure = ui.data(|d| d.get_temp::<usize>(sure_id)) == Some(i);
+    if sure && (!buttons || resp.clicked() || go_resp.clicked() || (touch && ui.input(|i| i.pointer.any_pressed()) && !del_resp.hovered())) {
+        sure = false;
+        ui.data_mut(|d| d.remove::<usize>(sure_id));
+    }
+
+    if selected || over {
+        let fill = if resp.is_pointer_button_down_on() { PRESSED } else if selected { CARD_HOVER } else { CARD };
+        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
     }
     let avatar = egui::Rect::from_center_size(egui::pos2(rect.left() + 28.0, rect.center().y), egui::vec2(36.0, 36.0));
     theme::paint_avatar(ui, avatar, p.title(), false);
     let x = avatar.right() + 11.0;
-    let w = if deletable { del.left() } else { rect.right() - 10.0 } - x;
+    let w = if buttons { del.left() - 6.0 } else { rect.right() - 10.0 } - x;
     theme::paint_line(ui, egui::pos2(x, rect.center().y - 9.0), p.title(), theme::semibold(14.0), TEXT, w);
-    let detail = if p.name.trim().is_empty() { p.nickname.clone() } else { format!("{} · {}", p.nickname, p.address) };
-    theme::paint_line(ui, egui::pos2(x, rect.center().y + 10.0), &detail, theme::regular(12.0), MUTED, w);
-    if deletable {
-        let color = if del_resp.hovered() { DANGER } else { MUTED };
-        ui.painter().text(del.center(), Align2::CENTER_CENTER, icon::TRASH, theme::icons(17.0), color);
+    if sure {
+        theme::paint_line(ui, egui::pos2(x, rect.center().y + 10.0), tr("Sure? Click again"), theme::regular(12.0), DANGER, w);
+    } else {
+        let detail = if p.name.trim().is_empty() { p.nickname.clone() } else { format!("{} · {}", p.nickname, p.address) };
+        theme::paint_line(ui, egui::pos2(x, rect.center().y + 10.0), &detail, theme::regular(12.0), MUTED, w);
+    }
+    if buttons {
+        if sure || del_resp.hovered() {
+            ui.painter().rect_filled(del, CornerRadius::same(8), DANGER.gamma_multiply(0.2));
+        }
+        ui.painter().text(del.center(), Align2::CENTER_CENTER, icon::TRASH, theme::icons(17.0), if sure || del_resp.hovered() { DANGER } else { MUTED });
+        ui.painter().rect_filled(go, CornerRadius::same(8), if go_resp.hovered() { ACCENT } else { ACCENT.gamma_multiply(0.16) });
+        ui.painter().text(go.center(), Align2::CENTER_CENTER, icon::PHONE_CALL, theme::icons(18.0), if go_resp.hovered() { INK } else { ACCENT });
     }
     if del_resp.on_hover_text(tr("Remove")).clicked() {
-        Some(Pick::Delete(i))
-    } else if resp.double_clicked() {
+        if sure {
+            ui.data_mut(|d| d.remove::<usize>(sure_id));
+            return Some(Pick::Delete(i));
+        }
+        ui.data_mut(|d| d.insert_temp(sure_id, i));
+        ui.ctx().request_repaint();
+        None
+    } else if go_resp.on_hover_text(tr("Connect")).clicked() || resp.double_clicked() {
         Some(Pick::Connect(i))
     } else if resp.clicked() {
         Some(Pick::Select(i))
@@ -303,20 +344,33 @@ fn profile_row(ui: &mut Ui, i: usize, p: &Profile, selected: bool, touch: bool) 
     }
 }
 
-/// Labeled (in English) text box, red while it is empty but `required`. Returns true when Enter was pressed in it.
+/// Labeled (in English) text box, which says so while it is empty but `required`. Returns true when Enter was pressed in it.
 fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, password: bool, required: bool) -> bool {
     let missing = required && value.trim().is_empty();
-    ui.add_space(2.0);
+    // Closer to its box than to the one above.
+    ui.add_space(5.0);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let l = ui.label(RichText::new(tr(label)).size(12.5).color(if missing { DANGER } else { SUBTLE }));
+    let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 0.0);
+    let l = ui
+        .horizontal(|ui| {
+            let l = ui.label(RichText::new(tr(label)).size(12.5).color(if missing { DANGER } else { SUBTLE }));
+            // Never by the color alone, and not only by what is gone once something is typed.
+            if missing {
+                ui.label(RichText::new(tr("Fill this in")).size(12.5).color(DANGER));
+            } else if OPTIONAL.contains(&label) {
+                ui.label(RichText::new(tr("Optional")).size(12.5).color(MUTED));
+            }
+            l
+        })
+        .inner;
+    ui.spacing_mut().interact_size.y = row;
     let r = theme::text_box(ui, Some(field_id(label)), value, password, |edit| {
-        edit.hint_text(RichText::new(hint).color(MUTED.gamma_multiply(0.7)))
+        edit.hint_text(RichText::new(hint).color(MUTED))
             .desired_width(f32::INFINITY)
             .margin(egui::vec2(12.0, 9.0))
             .background_color(PANEL)
     }).labelled_by(l.id);
-    let stroke = if missing { DANGER } else if r.has_focus() { ACCENT } else { Color32::TRANSPARENT };
-    ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
+    theme::field_edge(ui, r.rect, 8, r.has_focus(), missing);
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 

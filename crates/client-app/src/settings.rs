@@ -18,8 +18,8 @@ use crate::{
 };
 
 /// Every language in itself, for those who can't read the other one.
-pub const ENGLISH: &str = "English";
-pub const PERSIAN: &str = "فارسی";
+const ENGLISH: &str = "English";
+const PERSIAN: &str = "فارسی";
 
 /// Where the app is made.
 const SOURCE: &str = "https://github.com/irteamspeak/DuskHope";
@@ -52,7 +52,8 @@ impl Section {
         match self {
             Self::Voice => (icon::MICROPHONE, tr("Voice and sound")),
             Self::Notifications => (icon::BELL, tr("Notifications")),
-            Self::App => (icon::SLIDERS_HORIZONTAL, tr("App")),
+            // The globe is for those who can't read the language they are in.
+            Self::App => (icon::GLOBE_SIMPLE, tr("Language and app")),
             Self::Games => (icon::GAME_CONTROLLER, tr("In games")),
             Self::About => (icon::INFO, tr("About")),
         }
@@ -60,16 +61,17 @@ impl Section {
 }
 
 /// Switch the language. The caller saves the settings.
-pub fn speak(ctx: &egui::Context, settings: &mut Settings, language: Lang) {
+fn speak(ctx: &egui::Context, settings: &mut Settings, language: Lang) {
     settings.language = Some(language);
     language.set();
     mirror::reset(ctx);
 }
 
+/// Where they were left the last time.
 pub fn open(ctx: &egui::Context, panels: &mut Panels) {
-    panels.page = Some(Section::Voice);
+    panels.page = Some(panels.last_page);
     if CHOOSE_DEVICES {
-        panels.devices.look(ctx);
+        panels.devices.look(ctx, &panels.settings.audio);
     }
 }
 
@@ -111,6 +113,7 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, newer: Op
         });
     });
     panels.page = (!close).then_some(section);
+    panels.last_page = section;
     if close {
         panels.choosing = None;
     }
@@ -155,7 +158,8 @@ fn tab(ui: &mut Ui, section: Section, chosen: &mut Section) {
     let on = *chosen == section;
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, name));
     if on || resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(r, CornerRadius::same(9), if on { CARD_HOVER } else { CARD });
+        let fill = if resp.is_pointer_button_down_on() { theme::PRESSED } else if on { CARD_HOVER } else { CARD };
+        ui.painter().rect_filled(r, CornerRadius::same(9), fill);
     }
     let y = r.center().y;
     ui.painter().text(Pos2::new(r.left() + 12.0, y), Align2::LEFT_CENTER, symbol, theme::icons(18.0), if on { ACCENT } else { MUTED });
@@ -208,7 +212,13 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
         }
         Section::App => {
             card(ui, |ui| {
-                heading(ui, tr("Language"));
+                // In both languages, or whoever needs it can't find it.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::GLOBE_SIMPLE).font(theme::icons(18.0)).color(MUTED));
+                    heading(ui, "Language");
+                    ui.label(RichText::new("·").color(MUTED));
+                    heading(ui, "زبان");
+                });
                 let mut language = Lang::now();
                 theme::segmented(ui, &mut language, &[(Lang::English, ENGLISH), (Lang::Persian, PERSIAN)]);
                 if language != Lang::now() {
@@ -235,7 +245,16 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
         }
         Section::About => {
             card(ui, |ui| {
-                heading(ui, concat!("DuskHope ", env!("CARGO_PKG_VERSION")));
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    theme::paint_logo(ui, r);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        heading(ui, "DuskHope");
+                        hint(ui, &trf("Version {}", &[env!("CARGO_PKG_VERSION")]));
+                    });
+                });
                 match newer {
                     Some(v) => {
                         if theme::primary_button(ui, &trf("Version {} is out. Download it", &[v]), egui::vec2(ui.available_width(), 38.0), true).clicked() {
@@ -279,7 +298,7 @@ fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Opt
     }
     for what in Voice::ALL {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 210.0).max(80.0), 32.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - if keys.of(what).is_some() { 208.0 } else { 168.0 }).max(80.0), 32.0), Sense::hover());
             theme::paint_line(ui, r.left_center(), what.name(), theme::regular(13.5), TEXT, r.width());
             let waits = choosing.is_some_and(|(w, _)| w == what);
             let text = match keys.of(what) {
@@ -384,8 +403,11 @@ fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
     let track = Rect::from_center_size(Pos2::new(r.right() - 14.0 - SWITCH.x * 0.5, r.center().y), SWITCH);
     let t = ui.ctx().animate_bool_responsive(id, *on);
     ui.painter().rect_filled(track, CornerRadius::same(11), CARD_HOVER.lerp_to_gamma(ACCENT, t));
+    if !*on {
+        ui.painter().rect_stroke(track, CornerRadius::same(11), egui::Stroke::new(1.0, theme::OUTLINE), egui::StrokeKind::Inside);
+    }
     let x = egui::lerp(track.left() + 11.0..=track.right() - 11.0, t);
-    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, SUBTLE.lerp_to_gamma(Color32::WHITE, t));
+    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, SUBTLE.lerp_to_gamma(theme::INK, t));
 }
 
 /// How loud the microphone is, and on the same scale the marker from which on it is sent.
@@ -397,7 +419,7 @@ fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>) {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), sense);
     let bar = Rect::from_center_size(r.center(), egui::vec2(r.width(), 8.0));
     let round = CornerRadius::same(4);
-    ui.painter().rect_filled(bar, round, BG);
+    ui.painter().rect_filled(bar, round, CARD_HOVER);
     if let Some(level) = level {
         let sent = marker.as_ref().is_none_or(|m| level > **m);
         let mut fill = bar;

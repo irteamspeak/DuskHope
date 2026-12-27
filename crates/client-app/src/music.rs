@@ -3,6 +3,7 @@
 //! Everyone else can still use the bot's chat commands.
 
 use std::{
+    collections::VecDeque,
     sync::mpsc::{channel, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -17,7 +18,7 @@ use serde_json::{json, Value};
 use crate::{
     i18n::{tr, trf},
     session_ui::dock_header,
-    site::{same_server, Answer, Error, Link, Phase, Playback, Poll, Server, Site, Track},
+    site::{same_server, Answer, Error, Link, Phase, Playback, Poll, Queued, Server, Site, Track},
     theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT},
 };
 
@@ -47,6 +48,30 @@ enum Tab {
     Queue,
 }
 
+/// Puts the song with this key in front of another one, or at the end.
+#[derive(Clone, PartialEq, Debug)]
+struct Move {
+    key: String,
+    before: Option<String>,
+}
+
+impl Move {
+    /// The one that brings the song at `from` to the place `to`.
+    fn new(queue: &[Queued], from: usize, to: usize) -> Self {
+        let before = queue.get(if to > from { to + 1 } else { to });
+        Self { key: queue[from].key.clone(), before: before.map(|q| q.key.clone()) }
+    }
+
+    /// Nothing happens when one of the two is gone: it may be playing by now.
+    fn apply(&self, queue: &mut Vec<Queued>) {
+        let at = |queue: &[Queued], key: &str| queue.iter().position(|q| q.key == key);
+        let Some(from) = at(queue, &self.key).filter(|_| self.before.as_ref().is_none_or(|b| at(queue, b).is_some())) else { return };
+        let song = queue.remove(from);
+        let to = self.before.as_ref().and_then(|b| at(queue, b)).unwrap_or(queue.len());
+        queue.insert(to, song);
+    }
+}
+
 pub struct Music {
     site: Site,
     token: Option<String>,
@@ -73,6 +98,11 @@ pub struct Music {
     results: Option<Vec<Track>>,
     searching: bool,
     tab: Tab,
+    /// The song that is being dragged, and which place in the queue it would get.
+    drag: Option<(String, usize)>,
+    /// Moves that still have to be sent, one after the other. On screen they are done already.
+    moves: VecDeque<Move>,
+    sent_move: Option<Move>,
     error: Option<String>,
     options: bool,
     server_password: String,
@@ -159,6 +189,9 @@ impl Music {
             results: None,
             searching: false,
             tab: Tab::Search,
+            drag: None,
+            moves: VecDeque::new(),
+            sent_move: None,
             error: None,
             options: false,
             server_password: String::new(),
@@ -186,6 +219,9 @@ impl Music {
         self.busy = false;
         self.polling = false;
         self.results = None;
+        self.drag = None;
+        self.moves.clear();
+        self.sent_move = None;
         self.error = None;
         self.next_poll = Instant::now();
         self.server_password.clear();
@@ -295,8 +331,19 @@ impl Music {
                     if let Some(s) = a.state.as_ref().filter(|s| s.phase == Phase::Failed && !had_failed) {
                         tracing::warn!("the music bot stopped: {}", s.error.as_deref().unwrap_or("no reason given"));
                     }
+                    let sent = self.sent_move.take();
                     if a.state.is_some() || a.error.is_none() {
                         self.state = a.state;
+                        if let Some(s) = &mut self.state {
+                            // A site from before this command answers as if nothing had been asked.
+                            let mut wanted = s.queue.clone();
+                            sent.iter().for_each(|m| m.apply(&mut wanted));
+                            if a.error.is_none() && wanted.iter().zip(&s.queue).any(|(w, q)| w.key != q.key) {
+                                self.moves.clear();
+                                self.error = Some(tr("voiceteam.ir can't move songs in the queue yet.").into());
+                            }
+                            self.moves.iter().for_each(|m| m.apply(&mut s.queue));
+                        }
                         self.state_at = Instant::now();
                     }
                 }
@@ -307,7 +354,10 @@ impl Music {
                 }
                 Msg::Link(Err(e)) | Msg::Servers(Err(e)) | Msg::State(_, Err(e)) | Msg::Found(Err(e)) => {
                     (self.busy, self.polling, self.searching) = (false, false, false);
-                    self.next_poll = Instant::now() + Duration::from_secs(10);
+                    // The queue on screen may be ahead of the real one.
+                    let moved = self.sent_move.take().is_some();
+                    self.moves.clear();
+                    self.next_poll = Instant::now() + Duration::from_secs(if moved { 2 } else { 10 });
                     self.fail(e);
                 }
             }
@@ -514,7 +564,21 @@ impl Music {
         });
     }
 
+    /// Move a song in the queue that is shown to the place `to`.
+    fn shift(&mut self, key: &str, to: usize) {
+        let Some(s) = self.state.as_mut() else { return };
+        let Some(from) = s.queue.iter().position(|q| q.key == key).filter(|from| *from != to && to < s.queue.len()) else { return };
+        let m = Move::new(&s.queue, from, to);
+        m.apply(&mut s.queue);
+        self.moves.push_back(m);
+        self.ctx.request_repaint();
+    }
+
     fn player(&mut self, ui: &mut Ui, server: &str, here: &Here) {
+        if let Some(m) = self.moves.pop_front_if(|_| !self.busy) {
+            self.control(server, json!({ "command": "move", "key": m.key, "before": m.before }));
+            self.sent_move = Some(m);
+        }
         self.now_playing(ui, server, here);
         ui.add_space(2.0);
         let r = theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.query, tr("Song, artist or link"), false);
@@ -552,13 +616,7 @@ impl Music {
                     }
                 },
                 Tab::Queue if queue.is_empty() => hint(ui, if on { tr("The queue is empty") } else { tr("Start a song first, then add more") }),
-                Tab::Queue => {
-                    for q in &queue {
-                        if track_row(ui, &q.track, icon::X, tr("Remove from the queue"), !self.busy) {
-                            remove = Some(q.key.clone());
-                        }
-                    }
-                }
+                Tab::Queue => remove = self.queue(ui, queue),
             }
             ui.add_space(8.0);
         });
@@ -572,6 +630,111 @@ impl Music {
         if let Some(key) = remove {
             self.control(server, json!({ "command": "remove", "key": key }));
         }
+    }
+
+    /// The songs that wait. Returns the key of one to remove.
+    fn queue(&mut self, ui: &mut Ui, mut queue: Vec<Queued>) -> Option<String> {
+        const ROW: f32 = 48.0;
+        const BUTTON: f32 = 28.0;
+        // A finger does not hover.
+        const TOUCH: bool = cfg!(target_os = "android");
+        // Shown where it would be if it were let go now.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.drag = None;
+        }
+        let real: Vec<String> = queue.iter().map(|q| q.key.clone()).collect();
+        self.drag.take_if(|(key, _)| !real.contains(key)); // it began to play
+        if let Some((key, to)) = &mut self.drag {
+            *to = (*to).min(real.len() - 1);
+            let from = real.iter().position(|k| k == key).unwrap_or_default();
+            let song = queue.remove(from);
+            queue.insert(*to, song);
+        }
+        let top = ui.cursor().top();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (mut remove, mut shift, mut drop) = (None, None, false);
+        for (i, q) in queue.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
+            let r = r.shrink2(egui::vec2(0.0, 1.0));
+            let id = egui::Id::unique(("queued song", &q.key));
+            let title = &q.track.title;
+            let row = ui.interact(r, id, Sense::hover());
+            let handle = ui.interact(r.with_max_x(r.left() + BUTTON), id.with("handle"), Sense::drag());
+            handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{}: {title}", tr("Drag to move"))));
+            let held = self.drag.as_ref().is_some_and(|(key, _)| *key == q.key);
+            let place = |n: f32| Rect::from_center_size(Pos2::new(r.right() - 4.0 - BUTTON * (n + 0.5), r.center().y), egui::Vec2::splat(BUTTON));
+            // Dragging is not for everyone, and not for the keyboard.
+            let last = i + 1 == queue.len();
+            let buttons = [
+                (icon::X, tr("Remove from the queue"), !self.busy),
+                (icon::CARET_DOWN, tr("Move down"), !last),
+                (icon::CARET_UP, tr("Move up"), i > 0),
+            ];
+            let answers: [_; 3] = std::array::from_fn(|n| {
+                let (_, tip, on) = buttons[n];
+                let resp = ui.interact(place(n as f32), id.with(n), if on { Sense::click() } else { Sense::hover() });
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, format!("{tip}: {title}")));
+                resp
+            });
+            let open = TOUCH || (self.drag.is_none() && (row.contains_pointer() || answers.iter().any(|a| a.has_focus())));
+            if held {
+                ui.painter().rect(r, CornerRadius::same(8), CARD_HOVER, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+            } else if open && !TOUCH {
+                ui.painter().rect_filled(r, CornerRadius::same(8), CARD);
+            }
+            let grip = if held { ACCENT } else if handle.hovered() { TEXT } else { MUTED };
+            ui.painter().text(handle.rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::icons(17.0), grip);
+            let mut right = r.right() - 8.0;
+            if open {
+                for ((symbol, _, on), a) in buttons.iter().zip(&answers) {
+                    if *on && (a.hovered() || a.has_focus()) {
+                        ui.painter().rect_filled(a.rect, CornerRadius::same(7), if a.is_pointer_button_down_on() { theme::PRESSED } else { CARD_HOVER });
+                    }
+                    let color = if *on { SUBTLE } else { theme::OUTLINE };
+                    ui.painter().text(a.rect.center(), Align2::CENTER_CENTER, *symbol, theme::icons(15.0), color);
+                }
+                right = place(2.0).left() - 4.0;
+            } else if q.track.seconds > 0.0 {
+                ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(q.track.seconds), theme::regular(12.0), MUTED);
+                right -= 40.0;
+            }
+            let x = r.left() + BUTTON + 4.0;
+            paint_song(ui, Pos2::new(x, r.center().y), right - x, (title, theme::regular(13.5)), (byline(&q.track), theme::regular(12.0), MUTED), 9.0);
+
+            if handle.drag_started() {
+                self.drag = Some((q.key.clone(), i));
+            }
+            if let (true, Some(p), Some((_, to))) = (handle.dragged(), handle.interact_pointer_pos(), &mut self.drag) {
+                let at = (((p.y - top) / ROW).max(0.0) as usize).min(queue.len() - 1);
+                if at != *to {
+                    *to = at;
+                    ui.ctx().request_repaint();
+                }
+                // Further than what is in sight.
+                let clip = ui.clip_rect();
+                let over = (clip.top() + 24.0 - p.y).max(0.0) - (p.y - clip.bottom() + 24.0).max(0.0);
+                if over != 0.0 {
+                    ui.scroll_with_delta(egui::vec2(0.0, over.clamp(-8.0, 8.0)));
+                    ui.ctx().request_repaint();
+                }
+            }
+            drop |= handle.drag_stopped();
+            handle.on_hover_and_drag_cursor(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab }).on_hover_text(tr("Drag to move"));
+            let [x, down, up] = answers;
+            if x.on_hover_text(buttons[0].1).clicked() {
+                remove = Some(q.key.clone());
+            }
+            if down.on_hover_text(buttons[1].1).clicked() {
+                shift = Some((q.key.clone(), i + 1));
+            }
+            if up.on_hover_text(buttons[2].1).clicked() {
+                shift = Some((q.key.clone(), i - 1));
+            }
+        }
+        if let Some((key, to)) = shift.or_else(|| self.drag.take_if(|_| drop)) {
+            self.shift(&key, to);
+        }
+        remove
     }
 
     fn now_playing(&mut self, ui: &mut Ui, server: &str, here: &Here) {
@@ -704,6 +867,21 @@ fn track_row(ui: &mut Ui, t: &Track, action: &str, tip: &str, enabled: bool) -> 
 }
 
 #[cfg(test)]
+impl Music {
+    /// As if the bot played on this server of ours, with songs waiting. For pictures.
+    pub fn pretend(&mut self, address: &str) {
+        let server = Server { id: "1".into(), name: "Night Raiders".into(), addresses: vec![address.into()], premium: true, running: true };
+        let track = |title: &str, artist: &str, seconds| Track { id: title.into(), title: title.into(), artist: artist.into(), seconds };
+        let songs = [("Midnight City", "M83", 243.0), ("Breezeblocks", "alt-J", 227.0), ("یه شب مهتاب", "فرهاد", 251.0), ("A title that is much too long to fit into the queue", "Somebody with a long name", 199.0)];
+        let queue = songs.iter().map(|(t, a, s)| Queued { key: (*t).into(), track: track(t, a, *s) }).collect();
+        let state = Playback { id: "s".into(), channel_id: "0".into(), chat: true, phase: Phase::Playing, track: Some(track("Nightcall", "Kavinsky", 258.0)), elapsed: 61.0, sequence: Some(1), queue, error: None };
+        (self.token, self.servers, self.state) = (Some("t".into()), Some(vec![server]), Some(state));
+        (self.using, self.tab) = (Some(("t".into(), "1".into())), Tab::Queue);
+        self.next_poll = Instant::now() + Duration::from_secs(3600);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -714,6 +892,90 @@ mod tests {
         assert_eq!(by("musicdel:1", ""), "");
         assert_eq!(by("direct", "files.example.com"), "");
         assert_eq!(by("https://files.example.com/a.mp3", "files.example.com"), "");
+    }
+
+    fn songs(keys: &str) -> Vec<Queued> {
+        let track = |k: char| Track { id: format!("x:{k}"), title: format!("Song {k}"), artist: "Somebody".into(), seconds: 200.0 };
+        keys.chars().map(|k| Queued { key: k.into(), track: track(k) }).collect()
+    }
+
+    fn order(queue: &[Queued]) -> String {
+        queue.iter().map(|q| q.key.as_str()).collect()
+    }
+
+    fn playing(ctx: &egui::Context, keys: &str) -> Music {
+        let mut m = Music::new(ctx.clone());
+        m.state = Some(answer(keys));
+        m
+    }
+
+    fn answer(keys: &str) -> Playback {
+        Playback { id: "s".into(), channel_id: "1".into(), chat: true, phase: Phase::Playing, track: None, elapsed: 0.0, sequence: Some(1), queue: songs(keys), error: None }
+    }
+
+    #[test]
+    fn moves_songs() {
+        for (from, to, then) in [(0, 3, "bcda"), (3, 0, "dabc"), (1, 2, "acbd"), (2, 1, "acbd"), (0, 1, "bacd")] {
+            let mut q = songs("abcd");
+            Move::new(&songs("abcd"), from, to).apply(&mut q);
+            assert_eq!(order(&q), then, "{from} to {to}");
+        }
+        // The one it should go in front of plays by now.
+        let mut q = songs("bcd");
+        Move { key: "d".into(), before: Some("a".into()) }.apply(&mut q);
+        assert_eq!(order(&q), "bcd");
+    }
+
+    #[test]
+    fn keeps_what_was_moved_until_the_site_knows() {
+        let ctx = egui::Context::default();
+        let mut m = playing(&ctx, "abcd");
+        m.shift("d", 0);
+        m.shift("a", 3);
+        assert_eq!(order(&m.state.as_ref().unwrap().queue), "dbca");
+        // The first is sent, and its answer does not know of the second.
+        m.sent_move = m.moves.pop_front();
+        m.tx.send(Msg::State(0, Ok(Answer { state: Some(answer("dabc")), error: None }))).unwrap();
+        m.poll();
+        assert_eq!((order(&m.state.as_ref().unwrap().queue), m.error.is_none(), m.moves.len()), ("dbca".into(), true, 1));
+        // A site that can't: back to what it says.
+        m.sent_move = m.moves.pop_front();
+        m.tx.send(Msg::State(0, Ok(Answer { state: Some(answer("dabc")), error: None }))).unwrap();
+        m.poll();
+        assert_eq!((order(&m.state.as_ref().unwrap().queue), m.error.is_some()), ("dabc".into(), true));
+    }
+
+    #[test]
+    fn a_song_can_be_dragged() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut m = playing(&ctx, "abcd");
+        let frame = |m: &mut Music, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(312.0, 400.0))), events, ..Default::default() };
+            let mut removed = None;
+            let mut out = ctx.run_ui(raw, |ui| removed = m.queue(ui, m.state.as_ref().unwrap().queue.clone()));
+            out.textures_delta.clear();
+            removed
+        };
+        let at = |row: f32| Pos2::new(14.0, 24.0 + 48.0 * row);
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut m, vec![egui::Event::PointerMoved(at(0.0))]);
+        frame(&mut m, vec![press(at(0.0), true)]);
+        for row in [0.5, 1.0, 2.0] {
+            frame(&mut m, vec![egui::Event::PointerMoved(at(row))]);
+        }
+        assert!(m.moves.is_empty(), "not before it is let go");
+        frame(&mut m, vec![press(at(2.0), false)]);
+        assert_eq!((order(&m.state.as_ref().unwrap().queue), m.moves.pop_front()), ("bcad".into(), Some(Move { key: "a".into(), before: Some("d".into()) })));
+        // The buttons: down for the first, then remove for the last.
+        let button = |n: f32, row: f32| Pos2::new(312.0 - 4.0 - 28.0 * (n + 0.5), at(row).y);
+        for (n, row) in [(1.0, 0.0), (0.0, 3.0)] {
+            frame(&mut m, vec![egui::Event::PointerMoved(button(n, row))]);
+            frame(&mut m, vec![press(button(n, row), true)]);
+            let removed = frame(&mut m, vec![press(button(n, row), false)]);
+            assert_eq!(removed.as_deref(), (n == 0.0).then_some("d"));
+        }
+        assert_eq!(order(&m.state.as_ref().unwrap().queue), "cbad");
     }
 
     #[test]

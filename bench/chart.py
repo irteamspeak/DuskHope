@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw docs/benchmark.svg from a results folder: python3 bench/chart.py bench/2026-12-23"""
+"""Draw docs/benchmark.svg from a results folder: python3 bench/chart.py bench/2026-12-26"""
 import csv, statistics, sys
 from collections import defaultdict
 from pathlib import Path

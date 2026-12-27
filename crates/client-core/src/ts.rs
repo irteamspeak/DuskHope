@@ -31,7 +31,7 @@ use crate::{
     status::Status,
     ts_bans,
     ts_files::{self, Files},
-    ts_link, ts_looks::Looks, ChannelNode, ChannelWish, Event, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
+    ts_link, ts_looks::Looks, ts_streams::{self, Hub}, ChannelNode, ChannelWish, Event, Facts, Group, Manage, Muted, Rights, Role, Shared, UserInfo, Welcome,
 };
 
 pub struct TsParams {
@@ -49,10 +49,15 @@ pub enum TsCmd {
     Away(Option<String>),
     Voice(Vec<u8>),
     VoiceEnd,
+    Facts,
     /// Redeem a privilege ("admin") key. It is a secret: never log or store it.
     UseKey(String),
     Manage(Manage),
     Files(ts_files::Ask),
+    /// About screens and cameras, see [`crate::ts_streams`].
+    Stream(&'static str, Vec<(&'static str, String)>, Option<tokio::sync::oneshot::Sender<Result<(), TsError>>>),
+    /// We stopped sharing it, which the server doesn't tell us.
+    StreamGone(String),
     /// Anything, for tests.
     #[cfg(test)]
     Raw(&'static str, Vec<(&'static str, String)>),
@@ -108,6 +113,14 @@ pub fn saved_identity() -> Option<PathBuf> {
     Some(path)
 }
 
+fn facts(st: &data::Connection) -> Facts {
+    let s = &st.server;
+    let up = s.optional_data.as_ref().and_then(|o| Some((Duration::from_secs(o.uptime.whole_seconds().try_into().ok()?), Instant::now())));
+    // Without the number of the build.
+    let version = s.version.split(" [").next().unwrap_or_default().to_string();
+    Facts { version, platform: s.platform.clone(), up, room: Some(s.max_clients.into()), welcome: s.welcome_message.clone() }
+}
+
 /// Our own user-visible state that only the server knows.
 fn note_me(st: &data::Connection, powers: &Powers, shared: &Shared) {
     *shared.rights.lock() = powers.rights(st);
@@ -118,6 +131,10 @@ fn note_me(st: &data::Connection, powers: &Powers, shared: &Shared) {
     let Some(me) = st.clients.get(&st.own_client) else { return };
     let mut groups: Vec<String> = me.server_groups.iter().filter_map(|g| st.server_groups.get(g)).map(|g| g.name.clone()).collect();
     groups.sort_unstable();
+    shared.channel.store(me.channel.0 as u32, Ordering::Relaxed);
+    // TeamSpeak 3 has none of it, and 6 is what came next.
+    let six = st.server.version.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 6);
+    shared.video_kbps.store(if six { ts_streams::KBPS } else { 0 }, Ordering::Relaxed);
     shared.dj.store(groups.iter().any(|g| dj_name(g)), Ordering::Relaxed);
     *shared.groups.lock() = groups;
 }
@@ -128,8 +145,10 @@ pub(crate) fn start(
     shared: Arc<Shared>,
     ev: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> anyhow::Result<(Welcome, UnboundedSender<TsCmd>)> {
+) -> anyhow::Result<(Welcome, UnboundedSender<TsCmd>, Arc<Hub>)> {
     let (cmd_tx, cmd_rx) = unbounded_channel();
+    let hub = Arc::new(Hub::new(cmd_tx.clone()));
+    let streams = hub.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Welcome, String>>();
     thread::Builder::new().name("teamspeak".into()).spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -139,10 +158,14 @@ pub(crate) fn start(
                 return;
             }
         };
-        rt.block_on(run(p, mixer, shared, ev, wake, cmd_rx, ready_tx));
+        let emit = move |e: Event| {
+            let _ = ev.send(e);
+            wake();
+        };
+        rt.block_on(run(p, mixer, shared, emit, cmd_rx, streams, ready_tx));
     })?;
     match ready_rx.recv_timeout(Duration::from_secs(90)) {
-        Ok(Ok(w)) => Ok((w, cmd_tx)),
+        Ok(Ok(w)) => Ok((w, cmd_tx, hub)),
         Ok(Err(e)) => anyhow::bail!("{e}"),
         Err(_) => anyhow::bail!("TeamSpeak connection timed out"),
     }
@@ -165,6 +188,7 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// Commands the server has yet to answer.
 enum Pending {
     Key,
+    Facts,
     Join { channel: u32, password: Option<String> },
     Chat { channel: u32, text: String },
     Private { to: u32, name: String, text: String },
@@ -174,6 +198,7 @@ enum Pending {
     Lift(Vec<u32>),
     /// What went wrong, if it does.
     Manage(&'static str),
+    Stream(Option<tokio::sync::oneshot::Sender<Result<(), TsError>>>),
     /// Telling the others about a file.
     Share { channel: u32, text: String },
 }
@@ -182,6 +207,7 @@ impl Pending {
     /// What to tell the user when it did not work out.
     fn failed(self, why: &str) -> Event {
         match self {
+            Self::Facts | Self::Stream(_) => Event::ServerError(format!("the server does not answer: {why}")),
             Self::Key => Event::PrivilegeKey(Err(format!("The server refused the key: {why}"))),
             Self::Join { .. } => Event::ServerError(format!("could not switch channel: {why}")),
             Self::Bans => Event::Bans(Err(why.into())),
@@ -195,7 +221,7 @@ impl Pending {
 }
 
 /// The usual reasons in words. The library has only their names.
-fn reason(e: TsError) -> String {
+pub(crate) fn reason(e: TsError) -> String {
     match e {
         TsError::PermissionsClientInsufficient | TsError::Permissions => "you are not allowed to do that".into(),
         TsError::ChannelNameInuse => "there is already a channel with this name".into(),
@@ -592,9 +618,9 @@ async fn run(
     p: TsParams,
     mixer: Arc<Mutex<Mixer>>,
     shared: Arc<Shared>,
-    ev: Sender<Event>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    emit: impl Fn(Event),
     mut cmds: UnboundedReceiver<TsCmd>,
+    streams: Arc<Hub>,
     ready: std::sync::mpsc::Sender<Result<Welcome, String>>,
 ) {
     let identity = load_identity(&p.identity_path);
@@ -641,6 +667,9 @@ async fn run(
     let bans = ts_bans::Inbox::default();
     introduce(&mut con);
     bans.listen(&mut con);
+    *streams.server.lock() = con.get_tsproto_client().ok().map(|c| c.address);
+    let (heard, mut notices) = unbounded_channel();
+    ts_streams::listen(&mut con, &heard);
     let welcome = match con.get_state() {
         Ok(st) => {
             let (channels, users) = snapshot(st);
@@ -656,10 +685,6 @@ async fn run(
     shared.udp_ok.store(true, Ordering::Relaxed);
     let _ = ready.send(Ok(welcome));
 
-    let emit = |e: Event| {
-        let _ = ev.send(e);
-        wake();
-    };
     let mut voice_id: u16 = 0;
     // Per speaker: last raw 16-bit packet id and its unwrapped 64-bit counterpart.
     let mut unwrap: HashMap<u16, (u16, u64)> = HashMap::new();
@@ -683,6 +708,7 @@ async fn run(
             Cmd(Option<TsCmd>),
             Muted,
             File(Option<ts_files::Note>),
+            Stream(Option<ts_streams::Notice>),
             Tick,
         }
         let next = {
@@ -693,6 +719,7 @@ async fn run(
                 c = cmds.recv() => Next::Cmd(c),
                 _ = shared.tell_muted.notified() => Next::Muted,
                 n = notes.recv() => Next::File(n),
+                n = notices.recv() => Next::Stream(n),
                 _ = tick.tick() => Next::Tick,
             }
         };
@@ -701,6 +728,7 @@ async fn run(
                 let (channels, users) = snapshot(st);
                 note_me(st, &powers, &shared);
                 emit(Event::Snapshot { me, channels, users });
+                streams.people(st).into_iter().for_each(&emit);
             }
             stale = false;
             last_snapshot = Instant::now();
@@ -709,15 +737,25 @@ async fn run(
         match next {
             Next::Tick => {
                 files.tick(&mut con, &emit);
+                streams.look();
                 telling.update(&mut con, shared.muted_now());
                 let late: Vec<MessageHandle> = pending.iter().filter(|(_, (sent, _))| sent.elapsed() >= ANSWER).map(|(h, _)| *h).collect();
                 for (_, p) in late.iter().filter_map(|h| pending.remove(h)) {
                     emit(match p {
+                        Pending::Facts | Pending::Stream(_) => continue,
                         Pending::Key => Event::PrivilegeKey(Err("The server did not answer. Try again.".into())),
                         p => p.failed("the server did not answer"),
                     });
                 }
             }
+            Next::Stream(n) => n.map_or_else(Vec::new, |n| streams.hear(n)).into_iter().for_each(&emit),
+            Next::Cmd(Some(TsCmd::Stream(name, args, answer))) => {
+                // Without an answer, whoever waits for one hears that the connection is lost.
+                if let Ok(handle) = ts_streams::command(name, &args).send_with_result(&mut con) {
+                    pending.insert(handle, (Instant::now(), Pending::Stream(answer)));
+                }
+            }
+            Next::Cmd(Some(TsCmd::StreamGone(id))) => streams.stopped(&id).into_iter().for_each(&emit),
             Next::Muted => telling.update(&mut con, shared.muted_now()),
             Next::File(note) => shared_file = note.and_then(|n| files.noted(&mut con, n)),
             Next::Cmd(None) => break,
@@ -770,6 +808,16 @@ async fn run(
                     }
                     Some(Err(e)) => emit(wait.failed(&e)),
                     None => emit(wait.failed("they are not connected")),
+                }
+            }
+            Next::Cmd(Some(TsCmd::Facts)) => {
+                // What it said at the beginning is there at once.
+                if let Ok(st) = con.get_state() {
+                    emit(Event::Facts(facts(st)));
+                }
+                let cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "servergetvariables");
+                if let Ok(handle) = cmd.send_with_result(&mut con) {
+                    pending.insert(handle, (Instant::now(), Pending::Facts));
                 }
             }
             // The library keeps it for when it has to connect again, and shows it to us like the others'.
@@ -872,6 +920,7 @@ async fn run(
                         powers = Powers::default();
                         introduce(&mut con);
                         bans.listen(&mut con);
+                        ts_streams::listen(&mut con, &heard);
                         if let Ok(st) = con.get_state() {
                             me = st.own_client.0 as u32;
                             emit(Event::Reconnected);
@@ -916,6 +965,7 @@ async fn run(
                             let (channels, users) = snapshot(st);
                             note_me(st, &powers, &shared);
                             emit(Event::Snapshot { me, channels, users });
+                            streams.people(st).into_iter().for_each(&emit);
                         }
                         let my_channel = st.clients.get(&st.own_client).map_or(0, |c| c.channel.0 as u32);
                         for mut msg in msgs {
@@ -929,6 +979,14 @@ async fn run(
                 StreamItem::MessageResult(handle, result) if telling.answer == Some(handle) => telling.answered(result.is_ok()),
                 StreamItem::MessageResult(handle, result) => match (pending.remove(&handle).map(|(_, p)| p), result.map_err(|e| e.error)) {
                     (None, result) => drop(files.answered(&mut con, handle, &result, &emit)),
+                    (Some(Pending::Stream(to)), result) => {
+                        if let Err(e) = &result {
+                            tracing::debug!("a stream: {e}");
+                        }
+                        if let Some(to) = to {
+                            let _ = to.send(result);
+                        }
+                    }
                     (Some(Pending::Poke { .. } | Pending::Manage(_)), Ok(())) => {}
                     (Some(Pending::Join { channel, password }), Ok(())) => files.entered(channel, password),
                     (Some(Pending::Join { channel, password }), Err(TsError::ChannelInvalidPassword)) => {
@@ -961,6 +1019,12 @@ async fn run(
                             Err(e) => emit(wait.failed(&e)),
                         }
                     }
+                    // Not worth a message: only how long it has been running is missing then.
+                    (Some(Pending::Facts), result) => {
+                        if let (Ok(()), Ok(st)) = (result, con.get_state()) {
+                            emit(Event::Facts(facts(st)));
+                        }
+                    }
                     (Some(Pending::Key), Ok(())) => emit(Event::PrivilegeKey(Ok(()))),
                     // The server does not echo our own messages back.
                     (Some(Pending::Chat { channel, text } | Pending::Share { channel, text }), Ok(())) => emit(Event::Chat { from: me, channel, text, ts_ms: now_ms() }),
@@ -973,9 +1037,11 @@ async fn run(
                     lost = true;
                     telling.lost();
                     files.lost();
+                    streams.lost();
                     // The new connection counts its commands from zero again.
                     for (_, (_, p)) in pending.drain() {
                         emit(match p {
+                            Pending::Facts | Pending::Stream(_) => continue,
                             Pending::Key => Event::PrivilegeKey(Err("Connection lost before the server answered. Try again.".into())),
                             p => p.failed("connection lost"),
                         });

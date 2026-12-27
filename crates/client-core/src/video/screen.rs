@@ -28,9 +28,10 @@ pub enum SourceKind {
     Window,
     /// Whatever the user picks when the system asks.
     Asks,
+    Camera,
 }
 
-/// A screen or a window that can be shared.
+/// A screen, a window or a camera that can be shared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub kind: SourceKind,
@@ -46,6 +47,17 @@ pub fn sources() -> Result<Vec<Source>, String> {
     system::sources()
 }
 
+/// Whether we can use cameras on this system.
+pub const CAMERAS: bool = cfg!(target_os = "macos");
+
+/// Does not turn any of them on.
+pub fn cameras() -> Vec<Source> {
+    #[cfg(target_os = "macos")]
+    return super::camera::all();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 /// Something that the user agreed to share. It is captured only while somebody watches.
 pub trait Opener {
     fn open(&mut self) -> Result<Box<dyn Capture>, String>;
@@ -56,6 +68,10 @@ impl Opener for Source {
         #[cfg(test)]
         if self.id >= pretend::CLOSES {
             return Ok(Box::new(pretend::Page::new(self.id)));
+        }
+        #[cfg(target_os = "macos")]
+        if self.kind == SourceKind::Camera {
+            return super::camera::open(self);
         }
         system::open(self)
     }
@@ -71,8 +87,16 @@ pub fn prepare(source: &Source) -> Result<Box<dyn Opener>, String> {
     if source.kind == SourceKind::Asks {
         return phone::ask();
     }
+    #[cfg(target_os = "macos")]
+    if source.kind == SourceKind::Camera && source.id < TESTS {
+        super::camera::ask()?;
+    }
     Ok(Box::new(source.clone()))
 }
+
+/// Sources from here on are only for tests.
+#[cfg(target_os = "macos")]
+const TESTS: u64 = u64::MAX - 15;
 
 pub trait Capture {
     /// Puts how it looks now into `image`. False if nothing changed since the last time.
