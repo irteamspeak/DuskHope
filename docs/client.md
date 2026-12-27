@@ -29,7 +29,12 @@ On Linux with Wayland the desktop has the last word: it may ask you first, and l
 own settings. Some desktops don't let apps have such keys at all; the app then says so.
 
 How long the app waits before it plays somebody's voice depends on how evenly it arrives: 40 ms on a good
-connection, up to 240 ms on a bad one, and less again once it gets better.
+connection, up to 400 ms on a bad one, and less again once it gets better.
+
+On a DuskHope server your voice, and that of the others on its way to you, also fits itself to the connection. Where
+packets get lost, everything is sent twice. Where little gets through, there is a light version that needs about
+12 kbit/s in each direction while one person speaks, all included. It sounds duller. Those with a good connection go
+on hearing everybody else as before.
 
 In the same place:
 

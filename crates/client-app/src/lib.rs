@@ -646,7 +646,14 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
 }
 
 pub fn desktop_options() -> eframe::NativeOptions {
-    eframe::NativeOptions::default()
+    let mut opts = eframe::NativeOptions::default();
+    #[cfg(not(target_os = "android"))]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(new) = &mut opts.wgpu_options.wgpu_setup {
+        // It sets aside memory for a game otherwise.
+        let usual = new.device_descriptor.clone();
+        new.device_descriptor = Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor { memory_hints: eframe::wgpu::MemoryHints::MemoryUsage, ..usual(adapter) });
+    }
+    opts
 }
 
 #[cfg(target_os = "android")]

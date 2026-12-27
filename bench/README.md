@@ -9,6 +9,37 @@ python3 bench/chart.py bench/2026-12-26   # redraw docs/benchmark.svg from recor
 Needs Linux with cgroup v2, Docker, bash and python3. It accepts the TeamSpeak 3 server license. Results
 go to `bench/results/` (`machine.txt`, `runs.csv`, `summary.txt`).
 
+## Bad connections
+
+```bash
+cargo build --release -p duskhope-server
+cargo test --release --no-run -p duskhope-client-core --lib     # prints where the program is
+bench/line.sh target/release/duskhope-server target/release/.../duskhope_client_core-...
+```
+
+Two real client engines talk through a server for 40 seconds. One has a good connection, and the other one that
+`netem` makes slow, uneven or lossy in both directions. Both say a melody that never repeats, so each knows what it
+should hear. They print how late it is from mouth to ear, how much of it was right, what went over the network and
+what CPU they used. Needs Linux and Docker; the connections are only made bad inside containers of its own.
+
+One run of each on 2026-12-27 (`SECS=25`, the second half of it), as the one with the bad connection hears it.
+Before is commit 436f962. Sent and received are kbit/s with all headers:
+
+| Connection | Late before | now | Right before | now | Received / sent before | now |
+|---|---|---|---|---|---|---|
+| good | 50 ms | 50 ms | 100 % | 100 % | 56 / 57 | 57 / 57 |
+| 64 kbit/s | 90 ms | 90 ms | 100 % | 100 % | 56 / 57 | 56 / 57 |
+| 32 kbit/s | 1470 ms | 350 ms | 96 % | 92 % | 32 / 32 | 11 / 12 |
+| 16 kbit/s | 2170 ms | 370 ms | 70 % | 92 % | 16 / 16 | 11 / 12 |
+| 12 kbit/s | 3070 ms | 630 ms | 67 % | 92 % | 12 / 12 | 11 / 12 |
+| 10 % lost | 270 ms | 70 ms | 99 % | 99 % | 48 / 51 | 82 / 65 |
+| 25 % lost | 110 ms | 70 ms | 95 % | 97 % | 43 / 45 | 68 / 54 |
+| uneven, 80 ± 40 ms | 230 ms | 170 ms | 100 % | 100 % | 56 / 56 | 91 / 73 |
+
+It is one run, and with losses the delay differs between runs: before, 10 % lost gave 90 ms in another. The light
+version, below 64 kbit/s, never gets all of the melody right, as it is made for speech. In the first five seconds more
+is missing on the slow ones. This is not a test of how good it sounds.
+
 ## The published runs
 
 [`2026-12-26/`](2026-12-26/) holds the runs behind the main README, the first with short voice packets
@@ -57,8 +88,9 @@ noise.
 
 * One machine, one kind of traffic: 80 byte packets, one channel, at most 30 clients (an unlicensed
   TeamSpeak server has 32 slots). Nothing about more clients, many channels, or a WAN with loss.
-* Not measured: latency (the two client libraries queue differently, so the difference would not be the
-  server's), audio quality, chat, file transfer, reconnecting, and the client apps.
+* The load generator also prints how long packets take through the server (`us_p50` to `us_max`). It is not compared with
+  TeamSpeak: the two client libraries queue differently, so the difference would not be the server's.
+* Not measured: audio quality, chat, file transfer, reconnecting, and the client apps.
 * The official TeamSpeak client does not encrypt voice in a channel that does not ask for it.
   `tsclientlib` always does, so TeamSpeak without voice encryption was not measured.
 * TeamSpeak 6 was not measured.

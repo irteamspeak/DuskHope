@@ -2,12 +2,15 @@
 //! on where we were: others don't see us leave.
 
 use std::{
+    future::Future,
     net::{SocketAddr, UdpSocket},
     path::Path,
+    pin::Pin,
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc,
     },
+    task,
     thread,
     time::{Duration, Instant},
 };
@@ -17,23 +20,24 @@ use crossbeam_channel::Sender;
 use duskhope_protocol::{
     encode_frame, encode_login,
     video::{VideoReq, VideoResp},
-    voice::{Ears, VoiceCipher, MAX_PACKET},
+    voice::{Ears, FromServer, VoiceCipher, MAX_PACKET},
     ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId,
 };
 use parking_lot::Mutex;
 use tokio::{
-    io::{AsyncWriteExt, ReadHalf, WriteHalf},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf},
     net::TcpStream,
     sync::mpsc::UnboundedReceiver,
 };
 use tokio_rustls::client::TlsStream;
 
 use crate::{
+    link::{Link, Packer},
     mixer::Mixer,
     now_us, read_msg,
     transfer::{self, Report},
     video::NoWay,
-    ChannelNode, Event, Shared, UserInfo, VoiceSink, Welcome,
+    ChannelNode, Event, Shared, UserInfo, VoiceSink, VoiceWanted, Welcome,
 };
 
 const PING: Duration = Duration::from_secs(3);
@@ -42,7 +46,97 @@ const SILENCE: Duration = Duration::from_secs(8);
 /// How long to try to get back.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
-pub type Conn = TlsStream<TcpStream>;
+/// If the handshake shows that fewer bits per second get through, voice starts with the light version.
+const SLOW: f64 = 64_000.0;
+/// It tells nothing if it takes only this much longer than its way there and back.
+const SURE: Duration = Duration::from_millis(150);
+/// How long it may take to connect.
+const CONNECT: Duration = Duration::from_secs(8);
+/// Voice packets go before others, where routers and Wi-Fi care: expedited forwarding.
+const VOICE_CLASS: u32 = 0xb8;
+/// Since this level a server answers probes and takes bundles of frames.
+const BUNDLES: u8 = 7;
+
+pub type Conn = TlsStream<Wire>;
+
+/// When something came the last time, be it only a part of a message: over a slow connection a long one takes
+/// longer than a server may be silent. And how many bytes went both ways.
+#[derive(Clone)]
+struct Heard(Arc<Mutex<(Instant, usize)>>);
+
+impl Heard {
+    /// Waits for something, as long as anything comes meanwhile.
+    async fn wait<T>(&self, what: impl Future<Output = T>) -> Option<T> {
+        self.0.lock().0 = Instant::now();
+        tokio::select! {
+            done = what => Some(done),
+            () = self.silence() => None,
+        }
+    }
+
+    /// Ends when nothing has come for too long.
+    async fn silence(&self) {
+        loop {
+            let left = SILENCE.saturating_sub(self.0.lock().0.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            tokio::time::sleep(left).await;
+        }
+    }
+}
+
+/// A connection that notes when something comes.
+pub struct Wire(TcpStream, Heard);
+
+impl Wire {
+    fn new(sock: TcpStream) -> Self {
+        Self(sock, Heard(Arc::new(Mutex::new((Instant::now(), 0)))))
+    }
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, buf: &mut ReadBuf<'_>) -> task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let done = Pin::new(&mut self.0).poll_read(cx, buf);
+        let came = buf.filled().len() - before;
+        if came > 0 {
+            let mut heard = self.1.0.lock();
+            *heard = (Instant::now(), heard.1 + came);
+        }
+        done
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, buf: &[u8]) -> task::Poll<std::io::Result<usize>> {
+        let done = Pin::new(&mut self.0).poll_write(cx, buf);
+        if let task::Poll::Ready(Ok(n)) = done {
+            self.1.0.lock().1 += n;
+        }
+        done
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, bufs: &[std::io::IoSlice<'_>]) -> task::Poll<std::io::Result<usize>> {
+        let done = Pin::new(&mut self.0).poll_write_vectored(cx, bufs);
+        if let task::Poll::Ready(Ok(n)) = done {
+            self.1.0.lock().1 += n;
+        }
+        done
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+}
 
 /// How to get in.
 pub struct Door {
@@ -68,21 +162,94 @@ pub struct Voice {
     user: UserId,
     cipher: VoiceCipher,
     ears: Mutex<Ears>,
+    link: Mutex<Link>,
     udp: UdpSocket,
 }
 
 impl Voice {
-    fn new(user: UserId, key: &[u8; 32], server: SocketAddr) -> std::io::Result<Arc<Self>> {
+    fn new(user: UserId, key: &[u8; 32], server: SocketAddr, slow: bool) -> std::io::Result<Arc<Self>> {
         let udp = UdpSocket::bind(if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
         udp.connect(server)?;
-        udp.set_read_timeout(Some(Duration::from_millis(250)))?;
-        Ok(Arc::new(Self { user, cipher: VoiceCipher::new(key), ears: Mutex::default(), udp }))
+        udp.set_read_timeout(Some(Duration::from_millis(500)))?;
+        let sock = socket2::SockRef::from(&udp);
+        #[cfg(unix)]
+        let _ = if server.is_ipv4() { sock.set_tos_v4(VOICE_CLASS) } else { sock.set_tclass_v6(VOICE_CLASS) };
+        #[cfg(not(unix))]
+        let _ = sock.set_tos_v4(VOICE_CLASS);
+        let link = Mutex::new(Link::new(slow, Instant::now()));
+        Ok(Arc::new(Self { user, cipher: VoiceCipher::new(key), ears: Mutex::default(), link, udp }))
     }
 
     /// An empty `opus` only keeps the way open.
     fn send(&self, seq: u64, opus: &[u8], level: u8, pkt: &mut Vec<u8>) {
         self.cipher.seal_c2s(self.user, seq, opus, level >= 5, pkt);
         let _ = self.udp.send(pkt);
+    }
+}
+
+/// Our voice on its way out, over this connection and those that follow it.
+struct Mouth {
+    now: VoiceNow,
+    level: Arc<AtomicU8>,
+    packer: Packer,
+    pkt: Vec<u8>,
+}
+
+impl Mouth {
+    /// The connection, if the server knows how to tell us how it is.
+    fn new_way(&self) -> Option<Arc<Voice>> {
+        (self.level.load(Ordering::Relaxed) >= BUNDLES).then(|| self.now.lock().clone())
+    }
+
+    fn pack(&mut self, voice: &Voice, seq: u64, normal: Option<&[u8]>, light: Option<&[u8]>) {
+        let twice = voice.link.lock().wanted(Instant::now()).twice;
+        if self.packer.pack((&voice.cipher, voice.user), seq, normal, light, twice, &mut self.pkt) {
+            let _ = voice.udp.send(&self.pkt);
+            voice.link.lock().spoke(Instant::now());
+        }
+    }
+}
+
+impl VoiceSink for Mouth {
+    fn wanted(&self) -> VoiceWanted {
+        self.new_way().map_or(VoiceWanted { normal: true, twice: false, light: false }, |v| v.link.lock().wanted(Instant::now()))
+    }
+
+    fn send(&mut self, seq: u64, normal: Option<&[u8]>, light: Option<&[u8]>) {
+        match self.new_way() {
+            Some(voice) => self.pack(&voice, seq, normal, light),
+            None => {
+                let (voice, level) = (self.now.lock().clone(), self.level.load(Ordering::Relaxed));
+                if let Some(opus) = normal {
+                    voice.send(seq, opus, level, &mut self.pkt);
+                }
+            }
+        }
+    }
+
+    fn end_talk(&mut self, seq: u64) {
+        if let Some(voice) = self.new_way() {
+            self.pack(&voice, seq, None, None);
+        }
+    }
+
+    fn tick(&mut self) {
+        let Some(voice) = self.new_way() else { return };
+        let due = voice.link.lock().due(Instant::now());
+        if let Some((count, probe)) = due {
+            voice.cipher.seal_probe(voice.user, count, probe, &mut self.pkt);
+            let _ = voice.udp.send(&self.pkt);
+        }
+    }
+
+    /// Also the first thing an older server hears from us there.
+    fn keep_alive(&mut self, seq: u64) -> bool {
+        let level = self.level.load(Ordering::Relaxed);
+        if level < BUNDLES {
+            let voice = self.now.lock().clone();
+            voice.send(seq, &[], level, &mut self.pkt);
+        }
+        level < BUNDLES
     }
 }
 
@@ -96,6 +263,7 @@ pub struct Entered {
     voice: Arc<Voice>,
     rd: ReadHalf<Conn>,
     wr: WriteHalf<Conn>,
+    heard: Heard,
 }
 
 /// The server does not want us; trying again is no use.
@@ -127,11 +295,14 @@ fn tree(all: Vec<duskhope_protocol::Branch>) -> Vec<ChannelNode> {
 }
 
 impl Door {
-    pub async fn enter(&self, resume: Option<[u8; 16]>) -> anyhow::Result<Entered> {
+    /// `slow`: little got through the last time.
+    pub async fn enter(&self, resume: Option<[u8; 16]>, slow: bool) -> anyhow::Result<Entered> {
         let at = tokio::net::lookup_host((self.host.as_str(), self.port)).await.context("server address did not resolve")?;
         let mut sock = Err(anyhow::anyhow!("server address did not resolve"));
+        let mut started = Instant::now();
         for to in at.take(4) {
-            sock = match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(to)).await {
+            started = Instant::now();
+            sock = match tokio::time::timeout(CONNECT, TcpStream::connect(to)).await {
                 Ok(Ok(s)) => Ok(s),
                 Ok(Err(e)) => Err(e.into()),
                 Err(_) => Err(anyhow::anyhow!("connect timed out")),
@@ -143,10 +314,19 @@ impl Door {
         let sock = sock?;
         sock.set_nodelay(true)?;
         let server = sock.peer_addr()?;
-        let sock = tokio::time::timeout(Duration::from_secs(10), self.connector.connect(self.server_name.clone(), sock))
+        let there_and_back = started.elapsed();
+        started = Instant::now();
+        let sock = Wire::new(sock);
+        let heard = sock.1.clone();
+        let sock = heard
+            .wait(self.connector.connect(self.server_name.clone(), sock))
             .await
             .context("TLS handshake timed out")?
             .map_err(|e| anyhow::anyhow!("TLS: {e}"))?;
+        let longer = started.elapsed().saturating_sub(there_and_back);
+        let bits = heard.0.lock().1 as f64 * 8.0 / longer.as_secs_f64();
+        let slow = slow || (longer > SURE && bits < SLOW);
+        tracing::debug!("handshake: {there_and_back:?} there and back, {longer:?} longer, {bits:.0} bit/s");
         let (mut rd, mut wr) = tokio::io::split(sock);
         let login = Login { account: self.secret.lock().clone(), resume };
         wr.write_all(&encode_login(&self.name, &self.password, &login)?).await?;
@@ -154,13 +334,13 @@ impl Door {
         let answer = async {
             let mut resumed = false;
             loop {
-                match read_msg::<ServerMsg>(&mut rd).await? {
+                match read_msg::<ServerMsg>(&mut rd).await?.unpack()? {
                     ServerMsg::Resumed => resumed = true,
                     m => return anyhow::Ok((m, resumed)),
                 }
             }
         };
-        let (msg, resumed) = tokio::time::timeout(Duration::from_secs(10), answer).await.context("login timed out")??;
+        let (msg, resumed) = heard.wait(answer).await.context("login timed out")??;
         match msg {
             ServerMsg::Welcome { user, voice_key, file_token, channels, users, files } => {
                 let plain = |c: duskhope_protocol::ChannelInfo| ChannelNode { id: c.id, name: c.name, open: true, ..Default::default() };
@@ -171,8 +351,8 @@ impl Door {
                     files,
                     server_uid: None,
                 };
-                let voice = Voice::new(user, &voice_key, server)?;
-                Ok(Entered { welcome, place: Place { server, file_token }, resumed, voice, rd, wr })
+                let voice = Voice::new(user, &voice_key, server, slow)?;
+                Ok(Entered { welcome, place: Place { server, file_token }, resumed, voice, rd, wr, heard })
             }
             ServerMsg::Error(e) => Err(Refused(e).into()),
             _ => bail!("unexpected reply to login"),
@@ -184,7 +364,7 @@ impl Door {
 impl Door {
     async fn files(&self, to: Place, ask: FileReq) -> Result<(Conn, u64), String> {
         let ready = async {
-            let mut sock = self.connector.connect(self.server_name.clone(), TcpStream::connect(to.server).await?).await?;
+            let mut sock = self.connector.connect(self.server_name.clone(), Wire::new(TcpStream::connect(to.server).await?)).await?;
             sock.write_all(&encode_frame(&Hello::File(ask))?).await?;
             let answer = read_msg::<FileResp>(&mut sock).await?;
             anyhow::Ok((sock, answer))
@@ -226,7 +406,7 @@ impl Door {
         let ready = async {
             let sock = TcpStream::connect(to.server).await?;
             sock.set_nodelay(true)?;
-            let mut sock = self.connector.connect(self.server_name.clone(), sock).await?;
+            let mut sock = self.connector.connect(self.server_name.clone(), Wire::new(sock)).await?;
             sock.write_all(&encode_frame(&Hello::Video(ask))?).await?;
             let answer = read_msg::<VideoResp>(&mut sock).await?;
             anyhow::Ok((sock, answer))
@@ -283,7 +463,7 @@ impl Line {
     }
 
     /// Voice in and out, for this connection and those that follow it.
-    pub fn voice(&self, entered: &Entered, mixer: Arc<Mutex<Mixer>>) -> anyhow::Result<(VoiceSink, VoiceNow)> {
+    pub fn voice(&self, entered: &Entered, mixer: Arc<Mutex<Mixer>>) -> anyhow::Result<(impl VoiceSink + 'static, VoiceNow)> {
         let now: VoiceNow = Arc::new(Mutex::new(entered.voice.clone()));
         {
             let (shared, now) = (self.shared.clone(), now.clone());
@@ -302,34 +482,37 @@ impl Line {
                         }
                     };
                     let mut ears = voice.ears.lock();
-                    let Some((sender, seq, opus)) = ears.open(&voice.cipher, &mut buf[..n], Instant::now()) else { continue };
-                    if opus.is_empty() {
-                        shared.udp_ok.store(true, Ordering::Relaxed);
-                    } else if !shared.deafened.load(Ordering::Relaxed) {
-                        mixer.lock().push(sender, seq, opus);
+                    let came = Instant::now();
+                    match ears.open(&voice.cipher, &mut buf[..n], came) {
+                        Some(FromServer::Alive) => shared.set_udp_ok(true),
+                        Some(FromServer::Answer(answer)) => {
+                            let tally = ears.tally();
+                            voice.link.lock().answered(answer, tally, came);
+                            shared.set_udp_ok(true);
+                        }
+                        Some(FromServer::Voice { from, frames }) => {
+                            voice.link.lock().heard(from, frames.last(), came);
+                            if !shared.deafened.load(Ordering::Relaxed) {
+                                mixer.lock().push_at(from, &frames, came);
+                            }
+                        }
+                        None => {}
                     }
                 }
             })?;
         }
-        let (v1, v2) = (now.clone(), now.clone());
-        let (l1, l2) = (self.level.clone(), self.level.clone());
-        let (mut p1, mut p2) = (Vec::with_capacity(MAX_PACKET), Vec::with_capacity(MAX_PACKET));
-        let sink = VoiceSink {
-            send: Box::new(move |seq, opus| v1.lock().clone().send(seq, opus, l1.load(Ordering::Relaxed), &mut p1)),
-            // Also the first thing the server hears from us there.
-            keepalive: Some(Box::new(move |seq| v2.lock().clone().send(seq, &[], l2.load(Ordering::Relaxed), &mut p2))),
-            end_talk: Box::new(|| {}),
-        };
+        let sink = Mouth { now: now.clone(), level: self.level.clone(), packer: Packer::default(), pkt: Vec::with_capacity(MAX_PACKET) };
         Ok((sink, now))
     }
 
     pub async fn run(self, entered: Entered, voice: VoiceNow, mut out: UnboundedReceiver<ClientMsg>) {
-        let Entered { welcome, mut rd, mut wr, .. } = entered;
+        let Entered { welcome, mut rd, mut wr, mut heard, .. } = entered;
         let mut me = Me { id: welcome.user, channel: 0, away: None, known: None, secret: None };
-        while let End::Lost = self.talk(&mut rd, &mut wr, &mut out, &mut me).await {
-            self.shared.udp_ok.store(false, Ordering::Relaxed);
+        while let End::Lost = self.talk(&mut rd, &mut wr, &heard, &mut out, &mut me).await {
+            self.shared.set_udp_ok(false);
             self.emit(Event::ServerError("connection lost, reconnecting…".into()));
-            let entered = match self.back().await {
+            let slow = voice.lock().link.lock().slow();
+            let entered = match self.back(slow).await {
                 Ok(e) => e,
                 Err(e) => return self.emit(Event::Disconnected(format!("{e:#}"))),
             };
@@ -340,7 +523,7 @@ impl Line {
             // Only the next keep-alive would tell the server where our voice comes from now.
             entered.voice.send(1, &[], 0, &mut Vec::new());
             self.shared.video_kbps.store(0, Ordering::Relaxed);
-            (rd, wr) = (entered.rd, entered.wr);
+            (rd, wr, heard) = (entered.rd, entered.wr, entered.heard);
 
             let Welcome { user, channels, mut users, files, .. } = entered.welcome;
             me.id = user;
@@ -366,26 +549,26 @@ impl Line {
         }
     }
 
-    async fn back(&self) -> anyhow::Result<Entered> {
+    async fn back(&self, slow: bool) -> anyhow::Result<Entered> {
         let started = Instant::now();
         let mut wait = Duration::ZERO;
         loop {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
             let token = self.place.lock().file_token;
-            match self.door.enter(Some(token)).await {
+            match self.door.enter(Some(token), slow).await {
                 Err(e) if worth_another_try(&e) && started.elapsed() < PATIENCE => tracing::info!("not back yet: {e:#}"),
                 result => return result,
             }
         }
     }
 
-    async fn talk(&self, rd: &mut ReadHalf<Conn>, wr: &mut WriteHalf<Conn>, out: &mut UnboundedReceiver<ClientMsg>, me: &mut Me) -> End {
+    async fn talk(&self, rd: &mut ReadHalf<Conn>, wr: &mut WriteHalf<Conn>, heard: &Heard, out: &mut UnboundedReceiver<ClientMsg>, me: &mut Me) -> End {
         let secret = Mutex::new(me.secret.take());
         let read = async {
             loop {
-                match tokio::time::timeout(SILENCE, read_msg::<ServerMsg>(rd)).await {
-                    Ok(Ok(m)) => {
+                match read_msg::<ServerMsg>(rd).await.and_then(|m| Ok(m.unpack()?)) {
+                    Ok(m) => {
                         let over = matches!(m, ServerMsg::Removed { .. });
                         if let Some(e) = self.event(m, me, &secret) {
                             self.emit(e);
@@ -394,12 +577,8 @@ impl Line {
                             return End::Over;
                         }
                     }
-                    Ok(Err(e)) => {
+                    Err(e) => {
                         tracing::info!("connection lost: {e}");
-                        return End::Lost;
-                    }
-                    Err(_) => {
-                        tracing::info!("the server went silent");
                         return End::Lost;
                     }
                 }
@@ -440,6 +619,10 @@ impl Line {
         tokio::select! {
             end = read => end,
             end = write => end,
+            () = heard.silence() => {
+                tracing::info!("the server went silent");
+                End::Lost
+            }
         }
     }
 
@@ -475,7 +658,7 @@ impl Line {
                 self.shared.tell_muted.notify_one();
                 return None;
             }
-            ServerMsg::Welcome { .. } | ServerMsg::Resumed => return None,
+            ServerMsg::Welcome { .. } | ServerMsg::Resumed | ServerMsg::Packed(_) => return None,
             ServerMsg::UserRole { user, role } => {
                 if user == me.id {
                     *self.shared.role.lock() = role;

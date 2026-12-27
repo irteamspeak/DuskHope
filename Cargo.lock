@@ -1871,7 +1871,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duskhope-client-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-client-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1939,6 +1939,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "socket2",
  "sonora",
  "str0m",
  "symphonia",
@@ -1946,6 +1947,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tracing-subscriber",
  "tsclientlib",
  "tsproto",
  "tsproto-packets",
@@ -1960,11 +1962,12 @@ dependencies = [
 
 [[package]]
 name = "duskhope-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes 0.9.4",
  "ccm",
  "chacha20poly1305",
+ "miniz_oxide 0.9.1",
  "postcard",
  "serde",
  "thiserror 2.0.21",
@@ -1972,12 +1975,13 @@ dependencies = [
 
 [[package]]
 name = "duskhope-server"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "argon2",
  "clap",
  "duskhope-protocol",
+ "libc",
  "parking_lot 0.13.0",
  "rand 0.10.5",
  "rcgen",

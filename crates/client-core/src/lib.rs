@@ -5,6 +5,7 @@ mod clean;
 mod dusk;
 #[cfg(test)]
 mod files_e2e;
+mod link;
 mod mixer;
 #[cfg(target_os = "linux")]
 pub mod portal;
@@ -13,6 +14,8 @@ mod sound;
 mod bans_e2e;
 #[cfg(test)]
 mod key_e2e;
+#[cfg(test)]
+mod line_e2e;
 #[cfg(test)]
 mod manage_e2e;
 #[cfg(test)]
@@ -63,6 +66,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
+        OnceLock,
         Arc,
     },
     thread,
@@ -373,6 +377,12 @@ struct Shared {
     audio: Mutex<AudioSettings>,
     /// Look at the devices now, not in a while.
     check_devices: AtomicBool,
+    /// Wait until something happens, instead of looking for it all the time.
+    watcher: OnceLock<thread::Thread>,
+    devices: OnceLock<thread::Thread>,
+    /// What tests speak into.
+    #[cfg(test)]
+    mic: Mutex<Option<Sender<Vec<f32>>>>,
 }
 
 struct DuskNet {
@@ -441,22 +451,58 @@ fn new_shared() -> Arc<Shared> {
         sounds: Mutex::default(),
         audio: Mutex::default(),
         check_devices: AtomicBool::new(false),
+        watcher: OnceLock::new(),
+        devices: OnceLock::new(),
+        #[cfg(test)]
+        mic: Mutex::default(),
     })
 }
 
 impl Shared {
+    /// Something changed that the UI shows.
+    fn look(&self) {
+        self.watcher.get().into_iter().for_each(thread::Thread::unpark);
+    }
+
+    fn look_at_devices(&self) {
+        self.devices.get().into_iter().for_each(thread::Thread::unpark);
+    }
+
+    fn set_udp_ok(&self, ok: bool) {
+        if self.udp_ok.swap(ok, Ordering::Relaxed) != ok {
+            self.look();
+        }
+    }
+
     fn muted_now(&self) -> Muted {
         Muted { microphone: self.muted.load(Ordering::Relaxed), speakers: self.deafened.load(Ordering::Relaxed) }
     }
 }
 
-type SendVoice = Box<dyn FnMut(u64, &[u8]) + Send>;
+/// Which versions of our voice are sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VoiceWanted {
+    normal: bool,
+    /// The normal one twice.
+    twice: bool,
+    /// One that needs little of the connection.
+    light: bool,
+}
 
-/// How encoded voice leaves the machine; the backend decides (encrypted UDP, TeamSpeak, …).
-struct VoiceSink {
-    send: SendVoice,
-    keepalive: Option<Box<dyn FnMut(u64) + Send>>,
-    end_talk: Box<dyn FnMut() + Send>,
+/// How encoded voice leaves the machine; the backend decides (encrypted UDP, TeamSpeak, …). `seq` counts 20 ms
+/// ticks, and is never used twice.
+trait VoiceSink: Send {
+    fn wanted(&self) -> VoiceWanted {
+        VoiceWanted { normal: true, twice: false, light: false }
+    }
+    fn send(&mut self, seq: u64, normal: Option<&[u8]>, light: Option<&[u8]>);
+    fn end_talk(&mut self, seq: u64);
+    /// Called again and again, about every tick.
+    fn tick(&mut self) {}
+    /// Nobody has spoken for a while. Whether it used the number.
+    fn keep_alive(&mut self, _seq: u64) -> bool {
+        false
+    }
 }
 
 /// Start the encoder thread and open the audio devices (on their own thread, which owns
@@ -464,7 +510,7 @@ struct VoiceSink {
 fn start_voice(
     shared: &Arc<Shared>,
     mixer: &Arc<Mutex<Mixer>>,
-    sink: VoiceSink,
+    sink: impl VoiceSink + 'static,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> anyhow::Result<Arc<Mutex<Vec<String>>>> {
     let (frame_tx, frame_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = crossbeam_channel::bounded(16);
@@ -474,6 +520,8 @@ fn start_voice(
         thread::Builder::new().name("voice-tx".into()).spawn(move || encode_loop(frame_rx, played_rx, sink, shared))?;
     }
     let audio_errors = Arc::new(Mutex::new(Vec::new()));
+    #[cfg(test)]
+    shared.mic.lock().replace(frame_tx.clone());
     // Unit tests drive the mixer themselves; real devices would compete with them for frames.
     if !cfg!(test) {
         let (errs, mixer, shared) = (audio_errors.clone(), mixer.clone(), shared.clone());
@@ -482,8 +530,9 @@ fn start_voice(
             // Devices come and go (headphones, permission given later): keep both open.
             let mut wait = Duration::ZERO;
             let mut checked = Instant::now();
+            let _ = shared.devices.set(thread::current());
             while !shared.stop.load(Ordering::Relaxed) {
-                thread::park_timeout(Duration::from_millis(100));
+                thread::park_timeout(Duration::from_millis(500).min(wait));
                 let broke = [&mic, &speakers].into_iter().flatten().any(audio::Device::broke);
                 if !shared.check_devices.swap(false, Ordering::Relaxed) && !broke && checked.elapsed() < wait {
                     continue;
@@ -502,6 +551,7 @@ fn start_voice(
                 let fine = |d: &Option<audio::Device>| d.as_ref().is_some_and(|d| !d.stand_in());
                 let secs = if fine(&mic) && fine(&speakers) { 1 } else { 5 };
                 (wait, checked) = (Duration::from_secs(secs), Instant::now());
+                shared.look();
             }
         })?;
     }
@@ -522,10 +572,14 @@ fn opened(what: &str, res: anyhow::Result<audio::Device>, errors: &Mutex<Vec<Str
 /// Wake the UI when who is speaking (or the state of our audio) changes, so that it can sleep
 /// the rest of the time instead of polling.
 fn watch_voice(shared: Arc<Shared>, mixer: Arc<Mutex<Mixer>>, errors: Arc<Mutex<Vec<String>>>, wake: Arc<dyn Fn() + Send + Sync>) {
+    let _ = shared.watcher.set(thread::current());
+    mixer.lock().watcher = Some(thread::current());
     let mut last = None;
     while !shared.stop.load(Ordering::Relaxed) {
         let mut speaking = mixer.lock().speaking();
         speaking.sort_unstable();
+        // Nobody tells when somebody stops. All else wakes us.
+        let pause = Duration::from_millis(if speaking.is_empty() { 2000 } else { 50 });
         let now = (
             speaking,
             shared.transmitting.load(Ordering::Relaxed),
@@ -536,7 +590,7 @@ fn watch_voice(shared: Arc<Shared>, mixer: Arc<Mutex<Mixer>>, errors: Arc<Mutex<
             last = Some(now);
             wake();
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::park_timeout(pause);
     }
 }
 
@@ -642,7 +696,7 @@ impl Client {
         });
 
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let entered = rt.block_on(door.enter(None))?;
+        let entered = rt.block_on(door.enter(None, false))?;
         let (welcome, place) = (entered.welcome.clone(), Arc::new(Mutex::new(entered.place)));
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<Event>();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -687,17 +741,7 @@ impl Client {
             identity_path: ts::identity_path(),
         };
         let (welcome, cmd_tx, hub) = ts::start(params, mixer.clone(), shared.clone(), ev_tx, wake.clone())?;
-        let (tx1, tx2) = (cmd_tx.clone(), cmd_tx.clone());
-        let sink = VoiceSink {
-            send: Box::new(move |_, opus| {
-                let _ = tx1.send(ts::TsCmd::Voice(opus.to_vec()));
-            }),
-            keepalive: None,
-            end_talk: Box::new(move || {
-                let _ = tx2.send(ts::TsCmd::VoiceEnd);
-            }),
-        };
-        let audio_errors = start_voice(&shared, &mixer, sink, wake)?;
+        let audio_errors = start_voice(&shared, &mixer, ts::Sink(cmd_tx.clone()), wake)?;
         Ok(Self {
             net: Net::Ts(cmd_tx),
             direct: Some(Direct { hub, rt: Default::default() }),
@@ -1017,6 +1061,7 @@ impl Client {
     pub fn set_audio(&self, settings: AudioSettings) {
         *self.shared.audio.lock() = settings;
         self.shared.check_devices.store(true, Ordering::Relaxed);
+        self.shared.look_at_devices();
     }
     /// From which side we hear people: -1 is left, 1 is right. Those who are not in it are in the middle.
     pub fn set_places(&self, places: std::collections::HashMap<UserId, f32>) {
@@ -1080,6 +1125,8 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.look();
+        self.shared.look_at_devices();
     }
 }
 
@@ -1160,6 +1207,17 @@ async fn read_msg<T: serde::de::DeserializeOwned>(rd: &mut (impl AsyncReadExt + 
 const FRAME: Duration = Duration::from_millis(20);
 const VOICE_BITRATE: i32 = 32_000;
 const SOUND_BITRATE: i32 = 96_000;
+/// When every frame is sent twice.
+const TWICE_BITRATE: i32 = 24_000;
+const TWICE_SOUND_BITRATE: i32 = 64_000;
+/// Of the light version. The headers of its packets take 3 kbit/s more, those of all others 17.
+const LIGHT_BITRATE: i32 = 6_000;
+/// The most bytes in one of its frames. What is hard to encode would take twice of what it should otherwise.
+const LIGHT_MOST: usize = 17;
+/// Nobody hears what is quieter than this, about -70 dB.
+const SILENCE: f32 = 0.0003;
+/// Muted for so long, the microphone needs no more cleaning.
+const LONG_MUTED: u32 = 500;
 
 /// Waits for microphone frames, which normally pace the encoder. When there is no microphone
 /// (none present, permission denied, stalled) it paces playing sounds with the system clock.
@@ -1201,33 +1259,91 @@ impl FrameSource {
     }
 }
 
-fn encoder(sound: bool) -> audiopus::coder::Encoder {
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Voice,
+    Sound,
+    Light,
+}
+
+fn encoder(kind: Kind) -> audiopus::coder::Encoder {
     use audiopus::{coder::Encoder, Application, Bitrate, Channels, SampleRate, Signal};
-    let app = if sound { Application::Audio } else { Application::Voip };
+    let app = if kind == Kind::Sound { Application::Audio } else { Application::Voip };
     let mut enc = Encoder::new(SampleRate::Hz48000, Channels::Mono, app).expect("opus encoder");
-    let _ = enc.set_bitrate(Bitrate::BitsPerSecond(if sound { SOUND_BITRATE } else { VOICE_BITRATE }));
-    if sound {
-        let _ = enc.set_signal(Signal::Music);
-        let _ = enc.set_complexity(10);
-    } else {
-        let _ = enc.set_inband_fec(true);
-        let _ = enc.set_packet_loss_perc(8);
-        let _ = enc.set_complexity(7);
+    let bitrate = match kind {
+        Kind::Voice => VOICE_BITRATE,
+        Kind::Sound => SOUND_BITRATE,
+        Kind::Light => LIGHT_BITRATE,
+    };
+    let _ = enc.set_bitrate(Bitrate::BitsPerSecond(bitrate));
+    match kind {
+        Kind::Voice => {
+            let _ = enc.set_inband_fec(true);
+            let _ = enc.set_packet_loss_perc(8);
+            // From 7 on it also finds out whether it is music, which takes half as much again and voice is not.
+            let _ = enc.set_complexity(5);
+        }
+        Kind::Sound => {
+            let _ = enc.set_signal(Signal::Music);
+            let _ = enc.set_complexity(10);
+        }
+        Kind::Light => {
+            let _ = enc.set_signal(Signal::Voice);
+            let _ = enc.set_complexity(5);
+        }
     }
     enc
 }
 
-fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink: VoiceSink, sh: Arc<Shared>) {
-    let mut voice_enc = encoder(false);
+/// An encoder, from when it is needed on.
+struct Coder {
+    kind: Kind,
+    enc: Option<audiopus::coder::Encoder>,
+    /// The tick of the last frame.
+    last: u64,
+    twice: bool,
+    buf: [u8; 480], // TeamSpeak packets hold 487
+}
+
+impl Coder {
+    fn new(kind: Kind) -> Self {
+        Self { kind, enc: None, last: 0, twice: false, buf: [0; 480] }
+    }
+
+    fn encode(&mut self, seq: u64, frame: &[f32], twice: bool) -> Option<&[u8]> {
+        use audiopus::{coder::GenericCtl, Bitrate};
+        let enc = self.enc.get_or_insert_with(|| encoder(self.kind));
+        if self.last != 0 && seq - self.last > 100 {
+            let _ = enc.reset_state(); // what it last heard is long gone
+        }
+        self.last = seq;
+        if self.kind != Kind::Light && std::mem::replace(&mut self.twice, twice) != twice {
+            let bitrate = match (self.kind == Kind::Sound, twice) {
+                (false, false) => VOICE_BITRATE,
+                (false, true) => TWICE_BITRATE,
+                (true, false) => SOUND_BITRATE,
+                (true, true) => TWICE_SOUND_BITRATE,
+            };
+            let _ = enc.set_bitrate(Bitrate::BitsPerSecond(bitrate));
+        }
+        let most = if self.kind == Kind::Light { LIGHT_MOST } else { self.buf.len() };
+        let n = enc.encode_float(frame, &mut self.buf[..most]).ok()?;
+        // Single-byte packets are Opus DTX/silence markers; empty ones mean keep-alive.
+        (n > 1).then(|| &self.buf[..n])
+    }
+}
+
+fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink: impl VoiceSink, sh: Arc<Shared>) {
+    let mut voice = Coder::new(Kind::Voice);
     // The speech encoder filters and distorts music and effects, so sounds get their own.
-    let mut sound_enc = encoder(true);
+    let mut sounds = Coder::new(Kind::Sound);
+    let mut light = Coder::new(Kind::Light);
     let mut cleaner = clean::Cleaner::new(played);
 
     let mut seq: u64 = 0;
-    let mut opus_buf = [0u8; 480] /* TeamSpeak packets hold 487 */;
     let mut hangover = 0u32;
     let mut was_transmitting = false;
-    let mut was_playing = false;
+    let (mut muted_for, mut silent_for) = (0u32, 0u32);
     let mut last_keepalive = Instant::now() - Duration::from_secs(10);
     let mut source = FrameSource { frames, last_mic: None, next_tick: Instant::now() };
 
@@ -1239,7 +1355,13 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
                 let a = sh.audio.lock();
                 (a.echo, a.noise)
             };
-            cleaner.clean(frame, echo, noise);
+            // What the speakers play then is left out too, so both still fit together when it goes on.
+            muted_for = if sh.muted.load(Ordering::Relaxed) { muted_for.saturating_add(1) } else { 0 };
+            if muted_for > LONG_MUTED {
+                cleaner.skip();
+            } else {
+                cleaner.clean(frame, echo, noise);
+            }
         } else if source.mic_gone() {
             cleaner.skip();
         }
@@ -1248,7 +1370,10 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
             let level = rms(frame);
             sh.level.store(level.to_bits(), Ordering::Relaxed);
             let open = match sh.mode.load(Ordering::Relaxed) {
-                0 => true,
+                0 => {
+                    silent_for = if level < SILENCE { silent_for.saturating_add(1) } else { 0 };
+                    silent_for <= 15
+                }
                 1 => {
                     if level > f32::from_bits(sh.vad_threshold.load(Ordering::Relaxed)) {
                         hangover = 15; // 300 ms tail so word endings are not clipped
@@ -1277,34 +1402,30 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
             frame.iter_mut().for_each(|s| *s = sound::limit(*s));
         }
         let transmit = mic_open || playing;
-        sh.transmitting.store(transmit, Ordering::Relaxed);
+        // First, or our own voice would take the last place in a line that is full, every time.
+        sink.tick();
+        if sh.transmitting.swap(transmit, Ordering::Relaxed) != transmit {
+            sh.look();
+        }
 
         if transmit {
-            let enc = if playing { &mut sound_enc } else { &mut voice_enc };
-            if playing != was_playing {
-                was_playing = playing;
-                let _ = audiopus::coder::GenericCtl::reset_state(enc); // what it last heard is long gone
-            }
             seq += 1;
-            if let Ok(n) = enc.encode_float(&frame, &mut opus_buf) {
-                // Single-byte packets are Opus DTX/silence markers; empty ones mean keep-alive.
-                if n > 1 {
-                    (sink.send)(seq, &opus_buf[..n]);
-                }
-            }
+            let wanted = sink.wanted();
+            let coder = if playing { &mut sounds } else { &mut voice };
+            let normal = if wanted.normal { coder.encode(seq, &frame, wanted.twice) } else { None };
+            let light = if wanted.light { light.encode(seq, &frame, false) } else { None };
+            sink.send(seq, normal, light);
         } else if have_mic {
             seq += 1; // silent tick keeps receivers able to tell loss from silence
         }
         if was_transmitting && !transmit {
-            (sink.end_talk)();
+            seq += u64::from(!have_mic); // it was not counted above
+            sink.end_talk(seq);
         }
         was_transmitting = transmit;
 
         if !transmit && last_keepalive.elapsed() >= Duration::from_secs(2) {
-            if let Some(k) = sink.keepalive.as_mut() {
-                seq += 1;
-                k(seq);
-            }
+            seq += u64::from(sink.keep_alive(seq + 1));
             last_keepalive = Instant::now();
         }
     }
@@ -1358,12 +1479,28 @@ mod tests {
     /// Run the encoder for `run`, returning (voice packets sent, talk spurts ended, keep-alives).
     fn encode(shared: &Arc<Shared>, frames: Receiver<Vec<f32>>, run: Duration) -> (usize, usize, usize) {
         let n: [Arc<AtomicU32>; 3] = Default::default();
-        let [sent, ended, alive] = n.clone();
-        let sink = VoiceSink {
-            send: Box::new(move |_, _| { sent.fetch_add(1, Ordering::Relaxed); }),
-            end_talk: Box::new(move || { ended.fetch_add(1, Ordering::Relaxed); }),
-            keepalive: Some(Box::new(move |_| { alive.fetch_add(1, Ordering::Relaxed); })),
-        };
+        struct Count(u64, [Arc<AtomicU32>; 3]);
+        impl Count {
+            fn one(&mut self, what: usize, seq: u64) {
+                assert!(seq > self.0, "a number was used twice");
+                self.0 = seq;
+                self.1[what].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        impl VoiceSink for Count {
+            fn send(&mut self, seq: u64, normal: Option<&[u8]>, light: Option<&[u8]>) {
+                assert!(normal.is_some() && light.is_none());
+                self.one(0, seq);
+            }
+            fn end_talk(&mut self, seq: u64) {
+                self.one(1, seq);
+            }
+            fn keep_alive(&mut self, seq: u64) -> bool {
+                self.one(2, seq);
+                true
+            }
+        }
+        let sink = Count(0, n.clone());
         let sh = shared.clone();
         let t = thread::spawn(move || encode_loop(frames, crossbeam_channel::never(), sink, sh));
         thread::sleep(run);
@@ -1401,6 +1538,71 @@ mod tests {
             assert_eq!(find_server(&at), want, "TeamSpeak {ts}, DuskHope {dusk}");
         }
         assert_eq!(find_server("not an address"), None);
+    }
+
+    #[test]
+    #[ignore = "prints what a second of a call costs this computer; only with --release"]
+    fn costs() {
+        const SECS: usize = 20;
+        let mut noise = 1u32;
+        let mut random = move || {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            noise as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        let speech: Vec<Vec<f32>> = (0..SECS * 50)
+            .map(|f| (0..FRAME_SAMPLES).map(|i| {
+                let t = (f * FRAME_SAMPLES + i) as f32 / 48_000.0;
+                let buzz: f32 = (1..12).map(|h| (t * 140.0 * h as f32 * std::f32::consts::TAU).sin() / h as f32).sum();
+                (0.12 * buzz + 0.02 * random()) * (t * 9.0).sin().max(0.0) + 0.002 * random()
+            }).collect())
+            .collect();
+        let per_sec = |what: &str, t: Instant| println!("{what:32} {:7.2} ms per second of voice", t.elapsed().as_secs_f64() * 1000.0 / SECS as f64);
+        for (echo, noise, others) in [(true, true, true), (true, true, false), (false, true, true)] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut c = clean::Cleaner::new(rx);
+            let t = Instant::now();
+            for f in &speech {
+                tx.send(f.iter().flat_map(|s| [if others { *s } else { 0.0 }; 2]).collect()).unwrap();
+                c.clean(&mut f.clone(), echo, noise);
+            }
+            per_sec(&format!("clean{}{}{}", if echo { " echo" } else { "" }, if noise { " noise" } else { "" }, if others { ", others speak" } else { "" }), t);
+        }
+        let encode = |what: &str, kind: Kind, complexity: Option<u8>| {
+            let mut enc = encoder(kind);
+            if let Some(c) = complexity {
+                enc.set_complexity(c).unwrap();
+            }
+            let mut buf = [0u8; 480];
+            let t = Instant::now();
+            let packets: Vec<Vec<u8>> = speech.iter().map(|f| { let n = enc.encode_float(f, &mut buf).unwrap(); buf[..n].to_vec() }).collect();
+            per_sec(what, t);
+            println!("{:32} {:7.0} bit/s", "", packets.iter().map(Vec::len).sum::<usize>() as f64 * 8.0 / SECS as f64);
+            packets
+        };
+        for c in [0, 3, 7, 9] {
+            encode(&format!("encode, complexity {c}"), Kind::Voice, Some(c));
+        }
+        encode("encode the light version", Kind::Light, None);
+        encode("the same, complexity 10", Kind::Light, Some(10));
+        let packets = encode("encode", Kind::Voice, None);
+        for people in [1, 5] {
+            let (mut m, mut out) = (Mixer::default(), [0f32; FRAME_SAMPLES * 2]);
+            let t = Instant::now();
+            for (seq, p) in packets.iter().enumerate() {
+                (0..people).for_each(|u| m.push(u, seq as u64, p));
+                m.mix_frame(&mut out);
+            }
+            per_sec(&format!("decode and mix {people}"), t);
+        }
+        let (mut r, mut n) = (sound::Resampler::<1>::new(44_100, 48_000), 0);
+        let t = Instant::now();
+        for f in &speech {
+            r.push(f.iter().map(|s| [*s]));
+            while r.next().is_some() {
+                n += 1;
+            }
+        }
+        per_sec(&format!("resample ({n})"), t);
     }
 
     #[test]
