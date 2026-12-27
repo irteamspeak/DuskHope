@@ -15,6 +15,10 @@ pub trait Listening {}
 
 /// Whether this system can do it.
 pub fn possible() -> bool {
+    // Tests listen to a pretend computer, whatever this one can do.
+    if cfg!(test) {
+        return true;
+    }
     #[cfg(target_os = "linux")]
     return linux::possible();
     #[cfg(target_os = "macos")]
