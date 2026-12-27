@@ -441,7 +441,8 @@ mod tests {
     /// Replaces a program while it runs, which every system sees differently.
     #[test]
     fn replaces_the_running_app() {
-        // The old one is this test, waiting in `waits_to_be_replaced`. The new one is any other program.
+        // The old one is this test, waiting in `waits_to_be_replaced`. The new one is any other program that
+        // doesn't care what it is called, as `ls` does on newer Ubuntus.
         let folder = Folder::new("replace");
         let home = folder.0.join("a folder");
         let program = if cfg!(target_os = "macos") { home.join("My DuskHope.app/Contents/MacOS/duskhope-client-app") } else { home.join("DuskHope (1).exe") };
@@ -451,7 +452,7 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert!(running.try_wait().unwrap().is_none());
 
-        let other = if cfg!(windows) { PathBuf::from(std::env::var_os("ComSpec").unwrap()) } else { PathBuf::from("/bin/ls") };
+        let other = if cfg!(windows) { PathBuf::from(std::env::var_os("ComSpec").unwrap()) } else { PathBuf::from("/bin/sh") };
         let package = pack(&folder.0, &other);
         let place = Place::of(program.clone()).unwrap();
         assert!(place.prepare());
@@ -465,7 +466,7 @@ mod tests {
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1, "something was left behind");
         // A Mac runs its own programs only where they belong.
         #[cfg(target_os = "linux")]
-        assert!(Command::new(&program).stdout(Stdio::null()).status().unwrap().success());
+        assert!(Command::new(&program).args(["-c", "exit 0"]).status().unwrap().success());
     }
 
     #[test]
