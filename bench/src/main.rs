@@ -1,10 +1,11 @@
 //! Headless load for a DuskHope or TeamSpeak 3 server: N clients in the default channel, S of
 //! them sending one voice packet of the same size every 20 ms. The server never decodes voice,
-//! so the payload is filler. Prints `START` and `END` around the measured window so that the
+//! so the payload is filler, except that it says when it was sent: everybody is in this process, so
+//! that tells how long the server took. Prints `START` and `END` around the measured window so that the
 //! caller can sample the server, then what was sent and received inside it.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -13,7 +14,7 @@ use std::{
 use anyhow::{bail, Context};
 use duskhope_protocol::{
     decode_body, encode_frame,
-    voice::{Ears, VoiceCipher, MAX_PACKET},
+    voice::{Ears, FromServer, VoiceCipher, MAX_PACKET},
     ClientMsg, Hello, ServerMsg,
 };
 use futures::StreamExt;
@@ -29,8 +30,16 @@ use tsproto_packets::packets::{AudioData, CodecType, Flags, OutAudio};
 const PAYLOAD: [u8; 80] = [0x5a; 80];
 const FRAME: Duration = Duration::from_millis(20);
 
-#[derive(Default)]
+fn payload(started: Instant) -> [u8; 80] {
+    let mut p = PAYLOAD;
+    p[..8].copy_from_slice(&(started.elapsed().as_nanos() as u64).to_le_bytes());
+    p
+}
+
 struct Count {
+    started: Instant,
+    /// How long every packet took from one client to another, in microseconds.
+    took: RefCell<Vec<u32>>,
     counting: Cell<bool>,
     stop: Cell<bool>,
     sent: Cell<u64>,
@@ -41,6 +50,25 @@ struct Count {
 }
 
 impl Count {
+    fn new() -> Self {
+        let zero = Cell::default;
+        Self { started: Instant::now(), took: RefCell::default(), counting: Cell::new(false), stop: Cell::new(false), sent: zero(), received: zero(), encrypted: zero(), lost_clients: zero() }
+    }
+
+    fn arrived(&self, voice: &[u8]) {
+        self.add(&self.received);
+        if let Some(sent) = voice.first_chunk().filter(|_| self.counting.get()) {
+            self.took.borrow_mut().push(((self.started.elapsed().as_nanos() as u64).saturating_sub(u64::from_le_bytes(*sent)) / 1000) as u32);
+        }
+    }
+
+    /// The middle one, and those that only one in 100 and one in 1000 packets exceed, and the longest.
+    fn latency(&self) -> [u32; 4] {
+        let mut took = self.took.borrow_mut();
+        took.sort_unstable();
+        [500, 990, 999, 1000].map(|p| took.get((took.len() * p / 1000).min(took.len().saturating_sub(1))).copied().unwrap_or(0))
+    }
+
     fn add(&self, c: &Cell<u64>) {
         if self.counting.get() {
             c.set(c.get() + 1);
@@ -104,7 +132,7 @@ async fn dusk(addr: String, password: String, n: usize, speaker: bool, count: Rc
             tokio::select! {
                 _ = talk.tick(), if speaker => {
                     seq += 1;
-                    cipher.seal_c2s(user, seq, &PAYLOAD, true, &mut pkt);
+                    cipher.seal_c2s(user, seq, &payload(count.started), true, &mut pkt);
                     if udp.send(&pkt).await.is_ok() { count.add(&count.sent); }
                 }
                 _ = keep.tick() => {
@@ -121,8 +149,8 @@ async fn dusk(addr: String, password: String, n: usize, speaker: bool, count: Rc
                 r = udp.recv(&mut buf) => {
                     let Ok(len) = r else { continue };
                     // Keep-alive echoes are empty and not voice.
-                    if ears.open(&cipher, &mut buf[..len], Instant::now()).is_some_and(|(_, _, opus)| !opus.is_empty()) {
-                        count.add(&count.received);
+                    if let Some(FromServer::Voice { frames, .. }) = ears.open(&cipher, &mut buf[..len], Instant::now()) {
+                        frames.iter().for_each(|(_, opus)| count.arrived(opus));
                     }
                 }
             }
@@ -171,15 +199,15 @@ async fn teamspeak(addr: String, password: String, n: usize, speaker: bool, coun
             match next {
                 Next::Talk => {
                     id = id.wrapping_add(1);
-                    let pkt = OutAudio::new(&AudioData::C2S { id, codec: CodecType::OpusVoice, data: &PAYLOAD });
+                    let pkt = OutAudio::new(&AudioData::C2S { id, codec: CodecType::OpusVoice, data: &payload(count.started) });
                     if con.send_audio(pkt).is_ok() {
                         count.add(&count.sent);
                     }
                 }
                 Next::Stop => {}
                 Next::Item(Some(Ok(StreamItem::Audio(a)))) => {
-                    if matches!(a.data().data(), AudioData::S2C { data, .. } if !data.is_empty()) {
-                        count.add(&count.received);
+                    if let AudioData::S2C { data: voice @ [_, ..], .. } = a.data().data() {
+                        count.arrived(voice);
                         if !a.data().packet().header().flags().contains(Flags::UNENCRYPTED) {
                             count.add(&count.encrypted);
                         }
@@ -206,7 +234,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let (clients, speakers): (usize, usize) = (clients.parse()?, speakers.parse()?);
     let (warmup, secs) = (Duration::from_secs(warmup.parse()?), Duration::from_secs(secs.parse()?));
-    let count = Rc::new(Count::default());
+    let count = Rc::new(Count::new());
 
     tokio::task::LocalSet::new()
         .run_until(async move {
@@ -228,8 +256,9 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(secs).await;
             count.counting.set(false);
             println!("END");
+            let [half, p99, p999, most] = count.latency();
             println!(
-                "secs={:.2} sent={} received={} encrypted={} lost_clients={}",
+                "secs={:.2} sent={} received={} encrypted={} lost_clients={} us_p50={half} us_p99={p99} us_p999={p999} us_max={most}",
                 started.elapsed().as_secs_f64(),
                 count.sent.get(),
                 count.received.get(),

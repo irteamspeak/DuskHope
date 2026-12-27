@@ -41,6 +41,21 @@ pub struct TsParams {
     pub identity_path: PathBuf,
 }
 
+/// Voice on its way to a TeamSpeak server.
+pub struct Sink(pub tokio::sync::mpsc::UnboundedSender<TsCmd>);
+
+impl crate::VoiceSink for Sink {
+    fn send(&mut self, _seq: u64, normal: Option<&[u8]>, _light: Option<&[u8]>) {
+        if let Some(opus) = normal {
+            let _ = self.0.send(TsCmd::Voice(opus.to_vec()));
+        }
+    }
+
+    fn end_talk(&mut self, _seq: u64) {
+        let _ = self.0.send(TsCmd::VoiceEnd);
+    }
+}
+
 pub enum TsCmd {
     Join { channel: u32, password: Option<String> },
     Chat(String),
@@ -682,7 +697,7 @@ async fn run(
         }
     };
     let mut me = welcome.user;
-    shared.udp_ok.store(true, Ordering::Relaxed);
+    shared.set_udp_ok(true);
     let _ = ready.send(Ok(welcome));
 
     let mut voice_id: u16 = 0;

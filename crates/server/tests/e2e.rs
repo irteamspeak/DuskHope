@@ -11,7 +11,7 @@ use std::{
 use duskhope_protocol::{
     decode_body, encode_frame,
     video::{picture_head, ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp},
-    voice::{Ears, VoiceCipher}, Access, Change, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Reaction, Role, ServerMsg,
+    voice::{Answer, Ears, Frames, FromServer, Probe, VoiceCipher, Wish}, Access, Change, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Reaction, Role, ServerMsg,
     UserInfo,
 };
 
@@ -76,6 +76,14 @@ fn read_msg(s: &mut Tls) -> ServerMsg {
     decode_body(&buf).unwrap()
 }
 
+/// Who said it, and the number and content of the frame.
+fn hear(ears: &mut Ears, cipher: &VoiceCipher, pkt: &mut [u8]) -> Option<(u32, u64, Vec<u8>)> {
+    match ears.open(cipher, pkt, std::time::Instant::now())? {
+        FromServer::Voice { from, frames } => frames.iter().last().map(|(seq, opus)| (from, seq, opus.to_vec())),
+        _ => None,
+    }
+}
+
 struct Cl {
     tcp: Tls,
     udp: UdpSocket,
@@ -132,14 +140,14 @@ fn chat_and_voice() {
     let mut buf = [0u8; 1500];
     let n = b.udp.recv(&mut buf).unwrap();
     assert_eq!(n, 7 + 14, "bob gets short packets");
-    let (sender, fseq, opus) = b.ears.open(&b.cipher, &mut buf[..n], std::time::Instant::now()).unwrap();
-    assert_eq!((sender, fseq % (1 << 16), opus), (a.id, 10, &b"frame-1"[..]));
+    let (sender, fseq, opus) = hear(&mut b.ears, &b.cipher, &mut buf[..n]).unwrap();
+    assert_eq!((sender, fseq % (1 << 16), &opus[..]), (a.id, 10, &b"frame-1"[..]));
     // And the other way, where they are long.
     b.cipher.seal_c2s(b.id, 10, b"frame-1", b.short, &mut pkt);
     b.udp.send(&pkt).unwrap();
     let n = a.udp.recv(&mut buf).unwrap();
     assert_eq!(n, 7 + 36, "alice only knows long ones");
-    assert_eq!(a.ears.open(&a.cipher, &mut buf[..n], std::time::Instant::now()).unwrap(), (b.id, 10, &b"frame-1"[..]));
+    assert_eq!(hear(&mut a.ears, &a.cipher, &mut buf[..n]).unwrap(), (b.id, 10, b"frame-1".to_vec()));
     b.udp.send(&pkt).unwrap();
     a.cipher.seal_c2s(a.id, 10, b"frame-1", a.short, &mut pkt);
     a.udp.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
@@ -176,6 +184,102 @@ fn chat_and_voice() {
             _ => continue,
         }
     }
+}
+
+/// Says `probe`, and waits for the answer.
+fn ask(c: &mut Cl, count: u64, wish: Wish) -> Answer {
+    let mut pkt = Vec::new();
+    c.cipher.seal_probe(c.id, count, Probe { stamp: 77, wish, ballast: 100 }, &mut pkt);
+    let len = pkt.len();
+    c.udp.send(&pkt).unwrap();
+    let mut buf = [0u8; 1500];
+    let n = c.udp.recv(&mut buf).unwrap();
+    assert!(n <= len + 1, "nobody gets more than they sent");
+    let Some(FromServer::Answer(a)) = c.ears.open(&c.cipher, &mut buf[..n], std::time::Instant::now()) else { panic!("no answer") };
+    assert_eq!(a.stamp, 77);
+    a
+}
+
+/// All voice that comes in the next moment: the numbers of the frames in each packet, and whether it is the light version.
+fn all_heard(c: &mut Cl) -> Vec<(bool, Vec<u64>)> {
+    c.udp.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let (mut buf, mut all) = ([0u8; 1500], Vec::new());
+    while let Ok(n) = c.udp.recv(&mut buf) {
+        if let Some(FromServer::Voice { frames, .. }) = c.ears.open(&c.cipher, &mut buf[..n], std::time::Instant::now()) {
+            frames.iter().for_each(|(seq, opus)| assert_eq!(opus, [seq as u8; 9]));
+            all.push((frames.light, frames.iter().map(|f| f.0 % (1 << 16)).collect()));
+        }
+    }
+    c.udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    all
+}
+
+#[test]
+fn everybody_hears_the_version_that_fits_their_connection() {
+    let port = 47_899;
+    let dir = std::env::temp_dir().join("duskhope-e2e-versions");
+    let _g = Guard(
+        Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
+            .args(["--open", "--bind", &format!("127.0.0.1:{port}"), "--files-dir", dir.to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()])
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(port);
+    let mut speaker = login(port, "speaker", true);
+    let (mut oldest, mut old) = (login(port, "oldest", false), login(port, "old", true));
+    let (mut normal, mut twice, mut light) = (login(port, "normal", true), login(port, "twice", true), login(port, "light", true));
+    ask(&mut normal, 1, Wish::Normal);
+    ask(&mut twice, 1, Wish::Twice);
+    assert!(!ask(&mut speaker, 1, Wish::Normal).light, "nobody wants it yet");
+    assert!(!ask(&mut light, 1, Wish::Light).light, "nobody else does");
+    let before = ask(&mut speaker, 2, Wish::Normal);
+    assert!(before.light);
+
+    // Says these frames, in one packet with number `seq`.
+    let say = |speaker: &Cl, seq: u64, frames: std::ops::RangeInclusive<u64>, light: Option<std::ops::RangeInclusive<u64>>, only_light: bool| {
+        let bodies = |r: &std::ops::RangeInclusive<u64>| r.clone().map(|n| [n as u8; 9]).collect::<Vec<_>>();
+        let (first, more) = (bodies(&frames), light.as_ref().map_or(Vec::new(), bodies));
+        let first: Vec<&[u8]> = first.iter().map(|b| &b[..]).collect();
+        let more: Vec<&[u8]> = more.iter().map(|b| &b[..]).collect();
+        let first = Frames::new(only_light, *frames.end(), &first);
+        let more = light.map(|l| Frames::new(true, *l.end(), &more));
+        let mut pkt = Vec::new();
+        speaker.cipher.seal_bundles(speaker.id, seq, &first, more.as_ref(), &mut pkt);
+        speaker.udp.send(&pkt).unwrap();
+    };
+    let one = |n: std::ops::RangeInclusive<u64>| n.map(|n| (false, vec![n])).collect::<Vec<_>>();
+
+    // Before any light version comes, those who want it hear the normal one.
+    say(&speaker, 10, 10..=10, None, false);
+    assert_eq!(all_heard(&mut light), one(10..=10));
+    say(&speaker, 11, 10..=11, None, false);
+    // 12 gets lost, but comes with 13.
+    say(&speaker, 13, 12..=13, Some(8..=13), false);
+    say(&speaker, 14, 14..=14, None, false);
+    for c in [&mut oldest, &mut old] {
+        assert_eq!(all_heard(c), one(10..=14), "one at a time, and each once");
+    }
+    assert_eq!(all_heard(&mut normal), [(false, vec![10]), (false, vec![11]), (false, vec![12, 13]), (false, vec![14])]);
+    assert_eq!(all_heard(&mut twice), [(false, vec![10]), (false, vec![10, 11]), (false, vec![12, 13]), (false, vec![13, 14])]);
+    // From then on the normal one is left out.
+    assert_eq!(all_heard(&mut light), [(false, vec![11]), (false, vec![12, 13]), (true, vec![8, 9, 10, 11, 12, 13])]);
+
+    // Now the speaker is the one whose connection is slow: everybody gets what there is.
+    say(&speaker, 20, 14..=19, None, true);
+    for c in [&mut oldest, &mut old] {
+        assert_eq!(all_heard(c), one(15..=19));
+    }
+    assert_eq!(all_heard(&mut normal), [(true, vec![15, 16, 17, 18, 19])]);
+    assert_eq!(all_heard(&mut light), [(true, vec![14, 15, 16, 17, 18, 19])]);
+    let after = ask(&mut speaker, 3, Wish::Normal);
+    assert_eq!(after.received.wrapping_sub(before.received), 5, "so many packets came");
+
+    // Whoever turned the speakers off gets nothing.
+    normal.tcp.write_all(&encode_frame(&ClientMsg::Muted(Muted { microphone: false, speakers: true })).unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    say(&speaker, 30, 30..=30, None, false);
+    assert_eq!(all_heard(&mut normal), []);
+    assert_eq!(all_heard(&mut old), one(30..=30));
 }
 
 #[test]
@@ -911,7 +1015,7 @@ fn delays(from: &Cl, to: &mut Cl, first: u64, count: u64) -> Vec<Duration> {
         from.cipher.seal_c2s(from.id, n, &[5; 80], from.short, &mut pkt);
         from.udp.send(&pkt).unwrap();
         let len = to.udp.recv(&mut buf).expect("a voice packet was lost");
-        assert_eq!(to.ears.open(&to.cipher, &mut buf[..len], std::time::Instant::now()).unwrap().1 % (1 << 16), n);
+        assert_eq!(hear(&mut to.ears, &to.cipher, &mut buf[..len]).unwrap().1 % (1 << 16), n);
         late.push(sent.elapsed());
         std::thread::sleep(Duration::from_millis(20).saturating_sub(sent.elapsed()));
     }

@@ -10,6 +10,7 @@ mod limits;
 mod roster;
 mod state;
 mod tls;
+mod udp;
 mod video;
 mod voice;
 
@@ -17,7 +18,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use duskhope_protocol::{
-    decode_body, decode_hello, encode_frame, ClientMsg, Hello, Role, ServerMsg, MAX_CHAT_LEN, MAX_FRAME, MAX_NAME_LEN, MAX_SECRET_LEN,
+    decode_body, decode_hello, encode_for, encode_frame, ClientMsg, Hello, Role, ServerMsg, MAX_CHAT_LEN, MAX_FRAME, MAX_NAME_LEN, MAX_SECRET_LEN,
     MIN_SECRET_LEN,
 };
 use tokio::{
@@ -114,11 +115,11 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, args.older, roster, args.video_kbps));
     state.write_status(0);
 
-    voice::spawn(state.clone(), args.bind, if args.voice_workers == 0 {
+    voice::spawn(state.hall.clone(), args.bind, if args.voice_workers == 0 {
             std::thread::available_parallelism().map_or(1, |n| n.get())
         } else {
             args.voice_workers
-        }).await?;
+        })?;
 
     let listener = TcpListener::bind(args.bind).await?;
     info!("listening on {} (tcp+udp)", args.bind);
@@ -196,11 +197,16 @@ async fn read_frame(sock: &mut (impl AsyncRead + Unpin), buf: &mut Vec<u8>) -> a
     Ok(())
 }
 
+/// How long the handshake may take, and then the login. Over a very slow connection that is several seconds each.
+const ENTER: Duration = Duration::from_secs(20);
+/// What goes to a client at once, in bytes, if more waits for it.
+const TOGETHER: usize = 16 << 10;
+
 /// First frame decides what this connection is: a control session or a file transfer.
 async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, peer: SocketAddr, admitted: Admitted, idle: Duration) -> anyhow::Result<()> {
-    let mut sock = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await??;
+    let mut sock = tokio::time::timeout(ENTER, acceptor.accept(tcp)).await??;
     let mut buf = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), read_frame(&mut sock, &mut buf)).await??;
+    tokio::time::timeout(ENTER, read_frame(&mut sock, &mut buf)).await??;
 
     let (hello, level, login) = decode_hello(&buf)?;
     match hello {
@@ -282,7 +288,7 @@ async fn set_secret(state: &State, session: &Session, secret: String) -> Result<
 }
 
 async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: Newcomer, idle: Duration) -> anyhow::Result<()> {
-    let name = new.name.clone();
+    let (name, level) = (new.name.clone(), new.level);
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (outbox, mut rx) = Outbox::new();
     let overflow = outbox.overflow.clone();
@@ -290,23 +296,46 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
     info!("{peer}: {name} logged in as #{}", session.id);
 
     let mut writer = tokio::spawn(async move {
-        while let Some(out) = rx.recv().await {
-            let (msg, last) = match out {
-                Out::Send(msg) => (msg, false),
-                Out::End(Some(msg)) => (msg, true),
-                Out::End(None) => break,
-            };
-            let frame = match encode_frame(&msg) {
-                Ok(frame) => frame,
-                Err(e) => {
-                    warn!("{peer}: message not sent: {e}");
-                    continue;
+        // Together what waits, such as all that somebody who comes in is told: that is fewer packets and less work.
+        let mut together = Vec::new();
+        let mut last = false;
+        while !last {
+            let mut next = rx.recv().await;
+            loop {
+                let msg = match next {
+                    Some(Out::Send(msg)) => Some(msg),
+                    Some(Out::Same(frame)) => {
+                        together.extend_from_slice(&frame);
+                        None
+                    }
+                    Some(Out::End(msg)) => {
+                        last = true;
+                        msg
+                    }
+                    None => {
+                        last = true;
+                        None
+                    }
+                };
+                match msg.map(|m| encode_for(level, &m)) {
+                    Some(Ok(frame)) => together.extend_from_slice(&frame),
+                    Some(Err(e)) => warn!("{peer}: message not sent: {e}"),
+                    None => {}
                 }
-            };
+                if last || together.len() >= TOGETHER {
+                    break;
+                }
+                match rx.try_recv() {
+                    Ok(more) => next = Some(more),
+                    Err(_) => break,
+                }
+            }
             // Without the flush, TLS keeps the end back when the connection is full, until the next message.
-            if wr.write_all(&frame).await.is_err() || wr.flush().await.is_err() || last {
+            if wr.write_all(&together).await.is_err() || wr.flush().await.is_err() {
                 break;
             }
+            together.clear();
+            together.shrink_to(TOGETHER);
         }
         let _ = tokio::time::timeout(Duration::from_secs(2), wr.shutdown()).await;
     });

@@ -8,19 +8,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_protocol::{ShareId, UserId, FRAME_SAMPLES};
+use duskhope_protocol::{voice::{Frames, Window, MAX_FRAMES}, ShareId, UserId, FRAME_SAMPLES};
 
 use crate::sound::{limit, Player};
 
 /// Frames to collect before a talk spurt is played, on a connection that is even, and at most.
 const PREBUFFER: usize = 2;
-const MAX_PREBUFFER: usize = 12;
+const MAX_PREBUFFER: usize = 20;
 /// This many frames more than that, and old audio is dropped to cap latency.
 const MAX_EXTRA: usize = 6;
 /// Hard limit on queued packets (1 s), for when nothing is playing them.
 const MAX_WAITING: usize = 50;
-/// A sequence jump larger than this is treated as silence, not loss.
-const MAX_GAP: u64 = 5;
+/// A sequence jump larger than this is treated as silence, not loss. One packet can hold that many frames.
+const MAX_GAP: u64 = 6;
+/// While nothing comes, so many frames are made up at least and at most, before it counts as silence.
+const MADE_UP: (usize, usize) = (3, 6);
 const SPEAKING_HOLD: Duration = Duration::from_millis(200);
 
 /// How unevenly somebody's packets arrive, and so how many frames have to wait before they are played.
@@ -40,6 +42,8 @@ impl Jitter {
     /// Nothing for so long is silence, or the connection stood still. If it did, what comes next comes all
     /// at once, and that shows below.
     const PAUSE: Duration = Duration::from_millis(150);
+    /// And so much longer for each frame more that comes with one packet.
+    const PER_FRAME: Duration = Duration::from_millis(40);
     /// How long it has to go better before less waits.
     const CALM: Duration = Duration::from_secs(8);
 
@@ -47,9 +51,11 @@ impl Jitter {
         Self { spurt: None, last: None, started: now, frames: PREBUFFER, needed: PREBUFFER, since: now }
     }
 
-    fn arrived(&mut self, seq: u64, now: Instant) {
+    /// `together`: how many came with it.
+    fn arrived(&mut self, seq: u64, together: usize, now: Instant) {
         let delay = (now - self.started).as_secs_f64() * 1000.0 - seq as f64 * Self::FRAME_MS;
-        if self.last.replace(now).is_none_or(|l| now - l >= Self::PAUSE) {
+        let pause = Self::PAUSE + Self::PER_FRAME * (together - 1) as u32;
+        if self.last.replace(now).is_none_or(|l| now - l >= pause) {
             self.spurt = None;
         }
         let (least, most) = self.spurt.map_or((delay, delay), |(a, b)| (a.min(delay), b.max(delay)));
@@ -59,10 +65,8 @@ impl Jitter {
         self.needed = self.needed.max(frames.clamp(PREBUFFER, MAX_PREBUFFER));
         self.frames = self.frames.max(self.needed);
         if now - self.since >= Self::CALM {
-            // One at a time: it may have been bad for a reason that comes back.
-            if self.needed < self.frames {
-                self.frames -= 1;
-            }
+            // Not all at once: it may have been bad for a reason that comes back.
+            self.frames -= (self.frames - self.needed).div_ceil(2);
             (self.needed, self.since, self.spurt) = (PREBUFFER, now, None);
         }
     }
@@ -111,6 +115,7 @@ struct Peer {
     dec: audiopus::coder::Decoder,
     q: BTreeMap<u64, Vec<u8>>,
     next: Option<u64>,
+    came: Window,
     starve: u32,
     last_rx: Instant,
     side: Side,
@@ -159,6 +164,7 @@ impl Peer {
             dec: audiopus::coder::Decoder::new(audiopus::SampleRate::Hz48000, audiopus::Channels::Mono).ok()?,
             q: BTreeMap::new(),
             next: None,
+            came: Window::default(),
             starve: 0,
             last_rx: now,
             side: Side::default(),
@@ -189,11 +195,11 @@ impl Peer {
         }
     }
 
-    /// If for a second more waited than has to, leave a frame out, so that we hear people earlier again.
+    /// If for a while more waited than has to, leave a frame out, so that we hear people earlier again.
     fn hurry(&mut self, out: &mut [f32]) {
-        const LOOK: u32 = 50;
         self.spare = (self.spare.0.min(self.q.len()), self.spare.1 + 1);
-        if self.spare.1 < LOOK {
+        // Faster if it is a lot.
+        if self.spare.1 < if self.depth > self.jitter.frames + 4 { 15 } else { 50 } {
             return;
         }
         let (least, _) = std::mem::replace(&mut self.spare, (usize::MAX, 0));
@@ -204,6 +210,16 @@ impl Peer {
             self.next = Some(next + 1);
             self.depth = self.depth.saturating_sub(1);
         }
+    }
+
+    /// Whether it is the first time that a frame comes.
+    fn first(&mut self, seq: u64) -> bool {
+        self.came.first(seq).unwrap_or_else(|| {
+            // Older than all of them: somebody counts from the start again.
+            self.came = Window::default();
+            self.came.first(seq);
+            true
+        })
     }
 
     fn pull(&mut self, out: &mut [f32]) -> bool {
@@ -238,6 +254,11 @@ impl Peer {
             return self.decode(Some(&pkt), out, false);
         }
         if let Some((&k, _)) = self.q.first_key_value() {
+            if self.starve > 0 {
+                // It did not come late but got lost, and its time was filled already.
+                self.next = Some(k.min(next + u64::from(std::mem::take(&mut self.starve))));
+                return self.pull(out);
+            }
             if k - next > MAX_GAP {
                 self.next = Some(k);
                 return self.pull(out);
@@ -263,11 +284,13 @@ impl Peer {
         // Underrun: wait briefly, then re-prime the jitter buffer.
         self.starve += 1;
         self.depth += 1;
-        if self.starve > 3 {
+        if self.starve as usize > self.jitter.frames.clamp(MADE_UP.0, MADE_UP.1) {
             self.next = None;
             self.starve = 0;
+            return false;
         }
-        false
+        // It fades away by itself.
+        self.decode(None, out, false)
     }
 }
 
@@ -284,14 +307,17 @@ pub struct Mixer {
     pub(crate) sounds: Player,
     /// Apart from the soundboard, whose volume and "stop all" are not meant for these.
     pub(crate) cues: Player,
+    /// Wants to know when somebody begins to speak.
+    pub(crate) watcher: Option<std::thread::Thread>,
 }
 
 impl Mixer {
     pub fn push(&mut self, user: UserId, seq: u64, opus: &[u8]) {
-        self.push_at(user, seq, opus, Instant::now());
+        self.push_at(user, &Frames::new(false, seq, &[opus]), Instant::now());
     }
 
-    fn push_at(&mut self, user: UserId, seq: u64, opus: &[u8], now: Instant) {
+    /// What came with one packet.
+    pub fn push_at(&mut self, user: UserId, frames: &Frames, now: Instant) {
         let peer = match self.peers.entry(user) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => match Peer::new(now) {
@@ -299,9 +325,20 @@ impl Mixer {
                 None => return,
             },
         };
+        if peer.q.is_empty() && peer.next.is_none() {
+            // It may be a while until the next look at who speaks.
+            self.watcher.iter().for_each(std::thread::Thread::unpark);
+        }
         peer.last_rx = now;
-        peer.jitter.arrived(seq, now);
-        peer.q.insert(seq, opus.to_vec());
+        let mut new = [None; MAX_FRAMES];
+        for (new, (seq, opus)) in new.iter_mut().zip(frames.iter()) {
+            *new = peer.first(seq).then_some((seq, opus));
+        }
+        let together = new.iter().flatten().count();
+        for (seq, opus) in new.into_iter().flatten() {
+            peer.jitter.arrived(seq, together, now);
+            peer.q.insert(seq, opus.to_vec());
+        }
         // Playback normally empties this; without a working speaker nothing does.
         while peer.q.len() > MAX_WAITING {
             peer.q.pop_first();
@@ -386,7 +423,7 @@ mod tests {
         for ms in (0..end).step_by(20) {
             while let Some((at, seq)) = arrivals.next_if(|(at, _)| *at <= ms) {
                 missing += usize::from(m.peers.get(&7).and_then(|p| p.next).is_some_and(|next| seq < next));
-                m.push_at(7, seq, packet, start + Duration::from_millis(at));
+                m.push_at(7, &Frames::new(false, seq, &[packet]), start + Duration::from_millis(at));
             }
             m.mix_frame(&mut out);
             missing += usize::from(crate::rms(&out) < 0.001);
@@ -416,18 +453,50 @@ mod tests {
         assert!(missing(25..120) <= 2, "{all:?}");
     }
 
+    /// Plays 20 seconds that come in packets with so many frames, of which some get lost, and returns how many
+    /// frames were silent after the first second, and how many waited at the end.
+    fn bundled(together: u64, again: u64, lost: impl Fn(u64) -> bool) -> (usize, usize) {
+        let (start, packet) = (Instant::now(), &tone()[5]);
+        let (mut m, mut out, mut silent) = (Mixer::default(), [0f32; FRAME_SAMPLES * 2], 0);
+        for tick in 0..1000u64 {
+            if tick % together == together - 1 && !lost(tick / together) {
+                let frames = vec![&packet[..]; (together + again) as usize];
+                m.push_at(7, &Frames::new(true, tick + 10, &frames), start + Duration::from_millis(tick * 20));
+            }
+            m.mix_frame(&mut out);
+            silent += usize::from(tick > 50 && crate::rms(&out) < 0.001);
+        }
+        (silent, m.peers[&7].q.len())
+    }
+
+    #[test]
+    fn many_frames_in_one_packet_are_played_without_a_gap() {
+        let (silent, waiting) = bundled(6, 0, |_| false);
+        assert!(silent == 0 && waiting <= 7, "{silent} {waiting}");
+        // One of ten is lost, and what is missing is made up for.
+        let (silent, waiting) = bundled(6, 0, |n| n % 10 == 9);
+        assert!(silent < 60 && waiting <= 14, "{silent} {waiting}");
+    }
+
+    #[test]
+    fn frames_that_come_twice_are_heard_once_and_fill_the_gaps() {
+        assert_eq!(bundled(1, 1, |_| false), (0, 1));
+        let (silent, waiting) = bundled(1, 1, |n| n % 7 == 3);
+        assert!(silent == 0 && waiting <= 4, "{silent} {waiting}");
+    }
+
     #[test]
     fn silence_is_not_a_bad_connection() {
         let mut j = Jitter::new(Instant::now());
         let start = j.started;
         // TeamSpeak does not count while nobody speaks.
         for seq in 0..200u64 {
-            j.arrived(seq, start + Duration::from_millis(seq * 20 + seq / 20 * 400));
+            j.arrived(seq, 1, start + Duration::from_millis(seq * 20 + seq / 20 * 400));
         }
         assert_eq!(j.frames, PREBUFFER);
         // It stood still, and then all of it came at once.
         for seq in 200..220 {
-            j.arrived(seq, start + Duration::from_millis(210 * 20 + 9 * 400 + 200));
+            j.arrived(seq, 1, start + Duration::from_millis(210 * 20 + 9 * 400 + 200));
         }
         assert!(j.frames >= 10, "{}", j.frames);
     }

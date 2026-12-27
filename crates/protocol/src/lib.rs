@@ -67,7 +67,8 @@ pub struct OldLine {
 ///   outlive a restart of the server, and the sound of the computer with a shared screen
 /// * 5: short voice packets, see [`voice`]
 /// * 6: what the server says about itself
-pub const LEVEL: u8 = 6;
+/// * 7: voice for slow connections, see [`voice`], and [`ServerMsg::Packed`]
+pub const LEVEL: u8 = 7;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -337,6 +338,34 @@ pub enum ServerMsg {
     FilesGone(Vec<FileId>),
     /// Level 6, after the welcome.
     About { version: String, up_secs: u64 },
+    /// Level 7. Another message, made smaller with [`pack`].
+    Packed(Vec<u8>),
+}
+
+/// Smaller ones don't get better by packing.
+const PACK_FROM: usize = 400;
+
+/// A message as it goes to a client of this level: packed if that makes it much smaller. What a slow connection takes a
+/// minute for keeps everything behind it waiting.
+pub fn encode_for(level: u8, msg: &ServerMsg) -> Result<Vec<u8>, ProtoError> {
+    let plain = encode_frame(msg)?;
+    if level < 7 || plain.len() < PACK_FROM {
+        return Ok(plain);
+    }
+    let packed = encode_frame(&ServerMsg::Packed(miniz_oxide::deflate::compress_to_vec(&plain[4..], 4)))?;
+    Ok(if packed.len() < plain.len() * 9 / 10 { packed } else { plain })
+}
+
+impl ServerMsg {
+    /// What is in it, if it is a packed one.
+    pub fn unpack(self) -> Result<Self, ProtoError> {
+        let Self::Packed(small) = self else { return Ok(self) };
+        let body = miniz_oxide::inflate::decompress_to_vec_with_limit(&small, MAX_FRAME).map_err(|_| ProtoError::Packed)?;
+        match decode_body(&body)? {
+            Self::Packed(_) => Err(ProtoError::Packed),
+            msg => Ok(msg),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,6 +385,8 @@ pub enum FileResp {
 pub enum ProtoError {
     #[error("frame too large")]
     TooLarge,
+    #[error("a packed message is broken")]
+    Packed,
     #[error("decode: {0}")]
     Decode(#[from] postcard::Error),
 }
@@ -432,6 +463,25 @@ mod tests {
         assert!(Role::Admin.over(Role::Moderator) && Role::Moderator.over(Role::Guest));
         assert!(!Role::Admin.over(Role::Admin) && !Role::Moderator.over(Role::Moderator));
         assert!(!Role::Member.over(Role::Guest));
+    }
+
+    #[test]
+    fn long_messages_are_packed_for_those_who_can_unpack() {
+        let lines = |text: &dyn Fn(u64) -> String| ServerMsg::Lines {
+            channel: 1,
+            lines: (0..200).map(|i| Line { id: i, from: "ali".into(), text: text(i), ts_ms: 1_700_000_000_000 + i * 9_999, file: None, ours: false, edited: false, reactions: Vec::new() }).collect(),
+        };
+        let msg = lines(&|i| format!("shall we play at {i}? سلام"));
+        let (old, new) = (encode_for(6, &msg).unwrap(), encode_for(7, &msg).unwrap());
+        assert!(new.len() * 3 < old.len(), "{} {}", old.len(), new.len());
+        let ServerMsg::Lines { lines, .. } = decode_body::<ServerMsg>(&new[4..]).unwrap().unpack().unwrap() else { panic!() };
+        assert_eq!(lines[199].text, "shall we play at 199? سلام");
+        assert!(matches!(decode_body(&encode_for(7, &ServerMsg::Pong(1)).unwrap()[4..]).unwrap(), ServerMsg::Pong(1)));
+        // Not one that fills the memory, nor one in another.
+        let bomb = ServerMsg::Packed(miniz_oxide::deflate::compress_to_vec(&vec![0; MAX_FRAME + 1], 9));
+        assert!(bomb.unpack().is_err());
+        let inner = encode_frame(&ServerMsg::Packed(Vec::new())).unwrap();
+        assert!(ServerMsg::Packed(miniz_oxide::deflate::compress_to_vec(&inner[4..], 1)).unpack().is_err());
     }
 
     #[test]

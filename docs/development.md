@@ -16,7 +16,19 @@
 * Server forwards encrypted Opus frames per channel; per-session keys, replay protection, nonce = packet
   counter. AES-256-CCM with an 8 byte tag, which keeps packets short; ChaCha20-Poly1305 with clients and servers
   from before that (`protocol/src/voice.rs`).
-* Receiver: per-speaker jitter buffer that follows how unevenly packets arrive (40 to 240 ms, `Jitter` in
+* Voice fits itself to the connection, each direction on its own (`client-core/src/link.rs`). The client asks the
+  server how things are once a second while somebody speaks, and every 5 seconds otherwise. From the answers it knows
+  how many packets get lost and whether they queue up. If more than 3 % get lost, every frame is sent twice, in two
+  packets. If they queue, or sending twice makes it worse, there is a light version: Opus at 6 kbit/s, six frames in a
+  packet, about 10 kbit/s with all headers. If that gets lost just as much, it is not because of how much we send, and
+  everything is sent twice again. If the light version queues too, nothing is sent for a moment until the line is
+  empty. Those with a good connection go on hearing the normal one. Before the client goes back to that, a few larger
+  probes show whether there is room, so nobody hears a failed attempt. A login that takes long starts with the light one.
+* What a slow connection has to carry to get in is packed (deflate) from 400 bytes on, and the client waits as long as
+  anything arrives, however long a message takes.
+* The server passes on voice on threads of its own, many packets with one system call, and without the lock that chat,
+  channels and files use (`server/src/voice.rs`, `udp.rs`).
+* Receiver: per-speaker jitter buffer that follows how unevenly packets arrive (40 to 400 ms, `Jitter` in
   `client-core/src/mixer.rs`), FEC/PLC on loss, constant-power stereo pan
   per speaker (`Client::set_spatial`) as the hook for 3D audio.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
@@ -47,6 +59,7 @@ Some tests need more than this repository, so they only run by name with `-- --i
 `reconnect_e2e.rs`, `people_e2e.rs` and `ts_streams_e2e.rs` (TeamSpeak 6) need a TeamSpeak server and say how to use one. `sees_this_screen` and
 `hears_this_computer` need a real screen, and a computer that plays something. `hears_others_only` needs Linux with `pacat`,
 `hears_the_desktop` a Wayland desktop where somebody presses the keys, and `card_or_processor` compares both encoders.
+`costs` prints what a second of voice costs the CPU, and `bench/line.sh` lets two clients talk over bad connections.
 
 ## Texts and languages
 

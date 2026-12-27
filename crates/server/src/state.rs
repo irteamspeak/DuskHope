@@ -3,7 +3,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering},
         Arc,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -11,7 +11,7 @@ use std::{
 
 use duskhope_protocol::{
     video::{ShareInfo, VideoKind},
-    voice::VoiceCipher, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
+    voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
     Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
 };
 use parking_lot::{Mutex, RwLock};
@@ -23,11 +23,14 @@ use crate::{
     limits::{Login, LoginGuard, Storage},
     roster::{fold, may_enter, rooms_of, Room, Roster},
     video::{Share, Shares, MAX_SHARES},
+    voice::Speech,
 };
 
 /// What the writer of a connection gets to do.
 pub enum Out {
     Send(ServerMsg),
+    /// One that goes to many, encoded once for all of them.
+    Same(Arc<[u8]>),
     /// Nothing comes after this; end the connection.
     End(Option<ServerMsg>),
 }
@@ -51,6 +54,10 @@ impl Outbox {
         self.put(Out::Send(msg));
     }
 
+    fn same(&self, frame: &Arc<[u8]>) {
+        self.put(Out::Same(frame.clone()));
+    }
+
     fn end(&self, last: Option<ServerMsg>) {
         self.put(Out::End(last));
     }
@@ -59,6 +66,21 @@ impl Outbox {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(out) {
             self.overflow.notify_one();
         }
+    }
+}
+
+/// Tell all of them the same.
+fn tell<'a>(to: impl Iterator<Item = &'a Arc<Session>>, msg: &ServerMsg) {
+    let mut to = to.peekable();
+    if to.peek().is_none() {
+        return;
+    }
+    match duskhope_protocol::encode_frame(msg) {
+        Ok(frame) => {
+            let frame = frame.into();
+            to.for_each(|u| u.tx.same(&frame));
+        }
+        Err(e) => tracing::warn!("message not sent: {e}"),
     }
 }
 
@@ -86,8 +108,13 @@ pub struct Session {
     pub name: String,
     pub channel: AtomicU32,
     pub cipher: VoiceCipher,
-    /// It sent us a short voice packet, so it understands them.
-    pub short: AtomicBool,
+    /// The voice packets it understands, by what it sent: a [`Dialect`].
+    pub dialect: AtomicU8,
+    /// How it wants to hear the others: a [`Wish`].
+    pub wish: AtomicU8,
+    pub speech: Mutex<Speech>,
+    /// Packets with voice that came from it.
+    pub voices: AtomicU32,
     pub file_token: [u8; 16],
     pub tx: Outbox,
     /// What the client understands, see [`LEVEL`].
@@ -95,16 +122,29 @@ pub struct Session {
     pub ip: IpAddr,
     standing: RwLock<Standing>,
     away: RwLock<Option<String>>,
-    muted: RwLock<Muted>,
+    pub muted: RwLock<Muted>,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
-    /// Highest client packet seq seen (replay protection).
-    pub last_seq: AtomicU64,
+    /// Which packets came (replay protection), and which probes, which are counted apart.
+    pub came: Mutex<(Window, Window)>,
     /// Outgoing packet counter (AEAD nonce).
     pub out_seq: AtomicU64,
 }
 
 impl Session {
+    pub fn dialect(&self) -> Dialect {
+        self.dialect.load(Ordering::Relaxed).into()
+    }
+
+    pub fn wish(&self) -> Wish {
+        self.wish.load(Ordering::Relaxed).into()
+    }
+
+    /// The number of the next voice packet to it.
+    pub fn next_out(&self) -> u64 {
+        self.out_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn role(&self) -> Role {
         self.standing.read().role
     }
@@ -148,12 +188,42 @@ impl Session {
     }
 }
 
+/// Who can hear whom. Apart from the [`Tables`], and locked only for a moment: files are written while those are
+/// locked, and voice does not wait for that.
+#[derive(Default)]
+pub struct Hall {
+    sessions: RwLock<HashMap<UserId, Arc<Session>>>,
+    members: RwLock<HashMap<ChannelId, Arc<[Arc<Session>]>>>,
+}
+
+impl Hall {
+    pub fn session(&self, id: UserId) -> Option<Arc<Session>> {
+        self.sessions.read().get(&id).cloned()
+    }
+
+    pub fn members(&self, of: ChannelId) -> Option<Arc<[Arc<Session>]>> {
+        self.members.read().get(&of).cloned()
+    }
+
+    /// Somebody came into these channels, or left them.
+    fn follow(&self, t: &Tables, channels: &[ChannelId]) {
+        for id in channels {
+            let now = t.members.get(id).filter(|m| !m.is_empty()).map(|m| Arc::from(&m[..]));
+            let mut members = self.members.write();
+            match now {
+                Some(now) => members.insert(*id, now),
+                None => members.remove(id),
+            };
+        }
+    }
+}
+
 #[derive(Default)]
 struct Tables {
     /// Everyone starts in the first one, so that one is open to everyone. Those inside others follow them.
     rooms: Vec<Room>,
     sessions: HashMap<UserId, Arc<Session>>,
-    /// Members per channel, kept separately so the voice hot path only touches one channel.
+    /// Members per channel. Voice has its own list of them, see [`Hall`].
     members: HashMap<ChannelId, Vec<Arc<Session>>>,
 }
 
@@ -195,6 +265,7 @@ pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
 pub struct State {
     started: std::time::Instant,
     tables: RwLock<Tables>,
+    pub hall: Arc<Hall>,
     pub roster: Roster,
     files: RwLock<Shelf>,
     next_user: AtomicU32,
@@ -225,6 +296,7 @@ impl State {
             history: History::load(&files_dir, history, older, &infos(&rooms), |id| files.files.contains_key(&id)),
             talk: Mutex::default(),
             tables: RwLock::new(Tables { rooms, ..Default::default() }),
+            hall: Arc::default(),
             roster,
             files: RwLock::new(files),
             next_user: AtomicU32::new(1),
@@ -264,7 +336,10 @@ impl State {
             name: new.name,
             channel: AtomicU32::new(channel),
             cipher: VoiceCipher::new(&voice_key),
-            short: AtomicBool::new(false),
+            dialect: AtomicU8::new(Dialect::Long as u8),
+            wish: AtomicU8::new(Wish::Normal as u8),
+            speech: Mutex::default(),
+            voices: AtomicU32::new(0),
             file_token,
             tx,
             level,
@@ -273,7 +348,7 @@ impl State {
             away: RwLock::new(before.as_ref().and_then(|b| b.away.read().clone())),
             muted: RwLock::new(before.as_ref().map(|b| *b.muted.read()).unwrap_or_default()),
             udp_addr: RwLock::new(None),
-            last_seq: AtomicU64::new(0),
+            came: Mutex::default(),
             out_seq: AtomicU64::new(0),
         });
 
@@ -285,14 +360,13 @@ impl State {
                 t.members.entry(channel).or_default().retain(|u| u.id != id);
             }
             None => {
-                let info = user_info(&s);
-                for u in t.sessions.values() {
-                    u.tx.send(ServerMsg::UserJoined(info.clone()));
-                }
+                tell(t.sessions.values(), &ServerMsg::UserJoined(user_info(&s)));
             }
         }
         t.sessions.insert(id, s.clone());
         t.members.entry(channel).or_default().push(s.clone());
+        self.hall.sessions.write().insert(id, s.clone());
+        self.hall.follow(&t, &[channel]);
         self.write_status(t.sessions.len());
         let mut files: Vec<Entry> = self.files.read().files.values().filter(|f| t.room(f.info.channel).is_some_and(|r| s.may_enter(r))).cloned().collect();
         files.sort_unstable_by_key(|f| f.info.id);
@@ -349,9 +423,7 @@ impl State {
 
     /// Everybody but themselves.
     fn tell_role(&self, t: &Tables, s: &Session) {
-        for u in t.sessions.values().filter(|u| u.level >= 2 && u.id != s.id) {
-            u.tx.send(ServerMsg::UserRole { user: s.id, role: s.role() });
-        }
+        tell(t.sessions.values().filter(|u| u.level >= 2 && u.id != s.id), &ServerMsg::UserRole { user: s.id, role: s.role() });
     }
 
     /// Called under the tables lock, so nothing said meanwhile is missing or comes twice.
@@ -370,9 +442,7 @@ impl State {
         // The tables lock: somebody logging in now is told once, by one of us.
         let t = self.tables.write();
         s.away.write().clone_from(&away);
-        for u in t.sessions.values().filter(|u| u.level >= 1) {
-            u.tx.send(ServerMsg::UserAway { user: s.id, away: away.clone() });
-        }
+        tell(t.sessions.values().filter(|u| u.level >= 1), &ServerMsg::UserAway { user: s.id, away });
     }
 
     pub fn set_muted(&self, s: &Session, muted: Muted) {
@@ -381,9 +451,7 @@ impl State {
         if std::mem::replace(&mut *s.muted.write(), muted) == muted {
             return;
         }
-        for u in t.sessions.values().filter(|u| u.level >= 2) {
-            u.tx.send(ServerMsg::UserMuted { user: s.id, muted });
-        }
+        tell(t.sessions.values().filter(|u| u.level >= 2), &ServerMsg::UserMuted { user: s.id, muted });
     }
 
     pub fn remove_session(&self, s: &Arc<Session>) {
@@ -392,15 +460,15 @@ impl State {
             return;
         }
         t.sessions.remove(&s.id);
-        self.write_status(t.sessions.len());
         let ch = s.channel.load(Ordering::Relaxed);
         if let Some(m) = t.members.get_mut(&ch) {
             m.retain(|u| u.id != s.id);
         }
+        self.hall.sessions.write().remove(&s.id);
+        self.hall.follow(&t, &[ch]);
+        self.write_status(t.sessions.len());
         self.end_video(&t, s.id, ch);
-        for u in t.sessions.values() {
-            u.tx.send(ServerMsg::UserLeft(s.id));
-        }
+        tell(t.sessions.values(), &ServerMsg::UserLeft(s.id));
     }
 
     pub fn move_user(&self, s: &Arc<Session>, to: ChannelId) {
@@ -422,10 +490,9 @@ impl State {
         }
         self.end_video(t, s.id, from);
         t.members.entry(to).or_default().push(s.clone());
+        self.hall.follow(t, &[from, to]);
         self.send_history(s, to);
-        for u in t.sessions.values() {
-            u.tx.send(ServerMsg::UserMoved { user: s.id, channel: to });
-        }
+        tell(t.sessions.values(), &ServerMsg::UserMoved { user: s.id, channel: to });
         self.send_shares(s, to);
     }
 
@@ -452,9 +519,7 @@ impl State {
 
     fn tell_ended(&self, t: &Tables, share: &Share) {
         share.end();
-        for u in t.members.get(&share.info.channel).into_iter().flatten().filter(|u| u.level >= 3) {
-            u.tx.send(ServerMsg::ShareEnded(share.info.id));
-        }
+        tell(t.members.get(&share.info.channel).into_iter().flatten().filter(|u| u.level >= 3), &ServerMsg::ShareEnded(share.info.id));
     }
 
     pub fn start_share(&self, by: &Arc<Session>, kind: VideoKind) -> Result<Arc<Share>, &'static str> {
@@ -482,9 +547,7 @@ impl State {
         let info = ShareInfo { id: self.shares.next_id(), user: by.id, channel, kind };
         let share = Share::new(info.clone());
         shares.insert(info.id, share.clone());
-        for u in t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 3) {
-            u.tx.send(ServerMsg::ShareStarted(info.clone()));
-        }
+        tell(t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 3), &ServerMsg::ShareStarted(info));
         Ok(share)
     }
 
@@ -640,9 +703,7 @@ impl State {
                 }
             }
         });
-        for u in t.sessions.values().filter(|u| u.level >= 4) {
-            u.tx.send(ServerMsg::FilesGone(gone.iter().map(|f| f.info.id).collect()));
-        }
+        tell(t.sessions.values().filter(|u| u.level >= 4), &ServerMsg::FilesGone(gone.iter().map(|f| f.info.id).collect()));
     }
 
     /// Somebody that `by` may move, kick or ban.
@@ -769,9 +830,7 @@ impl State {
     fn changed(&self, mut t: parking_lot::RwLockWriteGuard<'_, Tables>, name: &str) {
         for u in t.sessions.values().filter(|u| fold(&u.name) == fold(name)) {
             let role = u.role();
-            for to in t.sessions.values().filter(|to| to.level >= 2) {
-                to.tx.send(ServerMsg::UserRole { user: u.id, role });
-            }
+            tell(t.sessions.values().filter(|to| to.level >= 2), &ServerMsg::UserRole { user: u.id, role });
         }
         self.settle(&mut t);
     }
@@ -797,13 +856,17 @@ impl State {
         let t = self.tables.read();
         let _talk = self.talk.lock();
         let line = self.history.add(channel, &s.name, s.owner(), text, now_ms(), None);
-        for u in t.members.get(&channel).into_iter().flatten() {
-            u.tx.send(if u.level >= 4 {
-                ServerMsg::Said { from: s.id, channel, line: Line { ours: u.id == s.id, ..line.clone() } }
-            } else {
-                ServerMsg::Chat { from: s.id, channel, text: line.text.clone(), ts_ms: line.ts_ms }
-            });
-        }
+        let old = ServerMsg::Chat { from: s.id, channel, text: line.text.clone(), ts_ms: line.ts_ms };
+        self.say(t.members.get(&channel).into_iter().flatten(), s, channel, line, &old);
+    }
+
+    /// Tell them of a new message, and older clients in the `old` way.
+    fn say<'a>(&self, to: impl Iterator<Item = &'a Arc<Session>> + Clone, by: &Session, channel: ChannelId, line: Line, old: &ServerMsg) {
+        let said = |ours: bool| ServerMsg::Said { from: by.id, channel, line: Line { ours, ..line.clone() } };
+        let new = |u: &&Arc<Session>| u.level >= 4;
+        tell(to.clone().filter(|u| new(u) && u.id == by.id), &said(true));
+        tell(to.clone().filter(|u| new(u) && u.id != by.id), &said(false));
+        tell(to.filter(|u| !new(u)), old);
     }
 
     /// Change a message in their channel.
@@ -815,9 +878,7 @@ impl State {
             Ok(done) => done,
             Err(e) => return s.tx.send(ServerMsg::Error(e.into())),
         };
-        for u in t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 4) {
-            u.tx.send(ServerMsg::Changed { channel, id, change: change.clone() });
-        }
+        tell(t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 4), &ServerMsg::Changed { channel, id, change: change.clone() });
         drop(talk);
         if let (Change::Gone, Some(file)) = (change, before.file) {
             self.drop_files(&t, &[file.id]);
@@ -858,9 +919,7 @@ impl State {
             let _talk = self.talk.lock();
             let line = self.history.of_file(channel, id);
             if let Some((line, Ok(_))) = line.map(|l| (l, self.history.change(channel, l, |_, _| Ok(Change::Gone)))) {
-                for u in t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 4) {
-                    u.tx.send(ServerMsg::Changed { channel, id: line, change: Change::Gone });
-                }
+                tell(t.members.get(&channel).into_iter().flatten().filter(|u| u.level >= 4), &ServerMsg::Changed { channel, id: line, change: Change::Gone });
             }
         }
         self.drop_files(&t, &[id]);
@@ -878,16 +937,6 @@ impl State {
 
     pub fn session_by_id(&self, id: UserId) -> Option<Arc<Session>> {
         self.tables.read().sessions.get(&id).cloned()
-    }
-
-    /// Hot path: run `f` for every member of `channel` except `skip`.
-    pub fn for_each_peer(&self, channel: ChannelId, skip: UserId, mut f: impl FnMut(&Arc<Session>)) {
-        let t = self.tables.read();
-        for u in t.members.get(&channel).into_iter().flatten() {
-            if u.id != skip {
-                f(u);
-            }
-        }
     }
 
     pub fn auth_token(&self, token: &[u8; 16]) -> Option<Arc<Session>> {
@@ -912,13 +961,7 @@ impl State {
         }
         let _talk = self.talk.lock();
         let line = self.history.add(info.channel, &by.name, by.owner(), String::new(), now_ms(), Some(info.clone()));
-        for u in t.sessions.values().filter(|u| u.may_enter(room)) {
-            u.tx.send(if u.level >= 4 {
-                ServerMsg::Said { from: by.id, channel: info.channel, line: Line { ours: u.id == by.id, ..line.clone() } }
-            } else {
-                ServerMsg::FileShared(info.clone())
-            });
-        }
+        self.say(t.sessions.values().filter(|u| u.may_enter(room)), by, info.channel, line, &ServerMsg::FileShared(info));
     }
 
     /// A file, if it is in a channel that they may enter.

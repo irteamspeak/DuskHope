@@ -10,25 +10,43 @@ use sonora::{
 /// The algorithms work on 10 ms at a time.
 const BLOCK: usize = 480;
 
+/// How long the speakers have to be silent before nobody looks for their echo, in frames. That it does is most of what
+/// a call costs, and it can come more than a second late.
+const NO_ECHO: u32 = 100;
+
 pub(crate) struct Cleaner {
-    apm: AudioProcessing,
+    /// Each on its own, as only one of them can be left out for a while.
+    echo: AudioProcessing,
+    noise: AudioProcessing,
     /// What the speakers play: left, right, left, …
     played: Receiver<Vec<f32>>,
-    echo: bool,
-    noise: bool,
+    /// Frames since they last played anything.
+    silent: u32,
+    /// Frames that went through `echo` since.
+    looked: u32,
+}
+
+fn processing(config: Config) -> AudioProcessing {
+    // Both sides of the speakers: somebody who is heard from one side reaches the microphone another way.
+    // As long as both are the same it works with one.
+    AudioProcessing::builder()
+        .config(config)
+        .capture_config(StreamConfig::new(48_000, 1))
+        .render_config(StreamConfig::new(48_000, 2))
+        .echo_canceller3_config(tuning())
+        .build()
 }
 
 impl Cleaner {
     pub fn new(played: Receiver<Vec<f32>>) -> Self {
-        // Both sides of the speakers: somebody who is heard from one side reaches the microphone another way.
-        // As long as both are the same it works with one.
-        let apm = AudioProcessing::builder()
-            .config(Config::default())
-            .capture_config(StreamConfig::new(48_000, 1))
-            .render_config(StreamConfig::new(48_000, 2))
-            .echo_canceller3_config(tuning())
-            .build();
-        Self { apm, played, echo: false, noise: false }
+        let noise = NoiseSuppression { level: NoiseSuppressionLevel::High, ..Default::default() };
+        Self {
+            echo: processing(Config { echo_canceller: Some(EchoCanceller::default()), ..Default::default() }),
+            noise: processing(Config { noise_suppression: Some(noise), ..Default::default() }),
+            played,
+            silent: NO_ECHO,
+            looked: 0,
+        }
     }
 
     /// There is no microphone right now. What is played meanwhile must not pile up, or it would be taken for
@@ -39,27 +57,46 @@ impl Cleaner {
 
     /// Clean one microphone frame in place.
     pub fn clean(&mut self, frame: &mut [f32], echo: bool, noise: bool) {
-        if (echo, noise) != (self.echo, self.noise) {
-            (self.echo, self.noise) = (echo, noise);
-            self.apm.apply_config(Config {
-                echo_canceller: echo.then(EchoCanceller::default),
-                noise_suppression: noise.then(|| NoiseSuppression { level: NoiseSuppressionLevel::High, ..Default::default() }),
-                ..Default::default()
-            });
-        }
-        let (mut out, mut unused) = ([0f32; BLOCK], [0f32; BLOCK]);
+        let mut unused = [[0f32; BLOCK]; 2];
+        let before = self.looked > 0;
         // Also taken while nothing needs it, or it would be old by the time something does.
         for played in self.played.try_iter() {
-            if echo {
+            self.silent = if played.iter().any(|s| *s != 0.0) { 0 } else { self.silent.saturating_add(1) };
+            if echo && (before || self.silent < NO_ECHO) {
                 for block in played.as_chunks::<{ BLOCK * 2 }>().0 {
                     let sides = [0, 1].map(|side| std::array::from_fn::<f32, BLOCK, _>(|i| block[i * 2 + side]));
-                    let _ = self.apm.process_render_f32(&[&sides[0], &sides[1]], &mut [&mut out, &mut unused]);
+                    let [left, right] = &mut unused;
+                    let _ = self.echo.process_render_f32(&[&sides[0], &sides[1]], &mut [left, right]);
                 }
             }
         }
-        if echo || noise {
+        let now = self.silent < NO_ECHO;
+        let mut out = [0f32; BLOCK];
+        if !echo {
+            self.looked = 0;
+        } else if before || now {
+            // The first one only pushes out what is left from the last time.
+            self.looked = if now { self.looked.saturating_add(1) } else { 0 };
+            for (n, block) in frame.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
+                if self.echo.process_capture_f32(&[&*block], &mut [&mut out]).is_err() {
+                    continue;
+                }
+                // It is a little later than what was not looked at. Without a transition that would click.
+                for (i, (was, cleaned)) in block.iter_mut().zip(out).enumerate() {
+                    let part = if n > 0 { 1.0 } else { i as f32 / BLOCK as f32 };
+                    let part = match self.looked {
+                        0 => 1.0 - part,
+                        1 => 0.0,
+                        2 => part,
+                        _ => 1.0,
+                    };
+                    *was = cleaned * part + *was * (1.0 - part);
+                }
+            }
+        }
+        if noise {
             for block in frame.as_chunks_mut::<BLOCK>().0 {
-                if self.apm.process_capture_f32(&[&*block], &mut [&mut out]).is_ok() {
+                if self.noise.process_capture_f32(&[&*block], &mut [&mut out]).is_ok() {
                     *block = out;
                 }
             }
@@ -163,6 +200,35 @@ mod tests {
         let echo = |i: usize| if i < LATE { 0.0 } else { 0.4 * theirs[i - LATE] };
         let (before, after) = run(9, true, false, echo, |i| [theirs[i]; 2]);
         assert!(after < before * 0.02, "echo {before} -> {after}");
+    }
+
+    #[test]
+    fn takes_out_the_echo_at_once_after_a_silence() {
+        // Nobody spoke for four seconds, and it did not look. The last second is the one after that.
+        let theirs = talk(7, 48_000 * 13);
+        let play = |i: usize| if (8..12).contains(&(i / 48_000)) { 0.0 } else { theirs[i] };
+        let echo = |i: usize| if i < DELAY { 0.0 } else { 0.4 * play(i - DELAY) };
+        let (before, after) = run(13, true, false, echo, |i| [play(i); 2]);
+        assert!(after < before * 0.05, "echo {before} -> {after}");
+    }
+
+    #[test]
+    fn our_voice_goes_on_while_the_others_stop_and_begin() {
+        let theirs = talk(7, 48_000 * 12);
+        let play = |i: usize| if (i / 48_000 / 3).is_multiple_of(2) { 0.0 } else { theirs[i] };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (mut c, mut last, mut jump) = (Cleaner::new(rx), 0f32, 0f32);
+        for f in 0..12 * 50 {
+            tx.send((0..FRAME_SAMPLES).flat_map(|i| [play(f * FRAME_SAMPLES + i); 2]).collect()).unwrap();
+            // A low tone, whose steps are small.
+            let mut frame: Vec<f32> = (0..FRAME_SAMPLES).map(|i| 0.3 * ((f * FRAME_SAMPLES + i) as f32 * 0.02).sin()).collect();
+            c.clean(&mut frame, true, false);
+            for s in frame {
+                jump = jump.max((s - last).abs());
+                last = s;
+            }
+        }
+        assert!(jump < 0.02, "a click of {jump}");
     }
 
     #[test]

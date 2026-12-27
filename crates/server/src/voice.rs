@@ -1,84 +1,172 @@
-use std::{net::SocketAddr, sync::atomic::Ordering, sync::Arc};
+//! Passes on voice. On threads of its own, so that nothing else the server does holds it up.
 
-use duskhope_protocol::voice::{VoiceCipher, MAX_PACKET};
-use socket2::{Domain, Protocol, Socket, Type};
-use tokio::net::UdpSocket;
+use std::{
+    net::SocketAddr,
+    sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
+};
+
+use duskhope_protocol::voice::{Answer, Dialect, Frames, FromClient, Probe, VoiceCipher, Window, Wish};
 use tracing::{debug, info};
 
-use crate::state::State;
+use crate::{
+    state::{Hall, Session},
+    udp::{bind, Outgoing, Port},
+};
 
-fn bind(addr: SocketAddr, reuse_port: bool) -> std::io::Result<UdpSocket> {
-    let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-    s.set_reuse_address(true)?;
-    #[cfg(unix)]
-    if reuse_port {
-        s.set_reuse_port(true)?;
-    }
-    let _ = reuse_port;
-    // Big kernel buffers absorb bursts without drops.
-    let _ = s.set_recv_buffer_size(4 << 20);
-    let _ = s.set_send_buffer_size(4 << 20);
-    s.set_nonblocking(true)?;
-    s.bind(&addr.into())?;
-    UdpSocket::from_std(s.into())
+/// Somebody who sent no light version for this long sends none.
+const LIGHT_GONE: Duration = Duration::from_secs(1);
+
+/// What somebody said last.
+#[derive(Default)]
+pub struct Speech {
+    /// The frames that were passed on.
+    passed: Window,
+    /// The last of them, for those who want everything twice.
+    before: (u64, Vec<u8>),
+    /// The same for the light version, and when that came.
+    light: Window,
+    light_at: Option<Instant>,
 }
 
-pub async fn spawn(state: Arc<State>, addr: SocketAddr, workers: usize) -> anyhow::Result<()> {
+pub fn spawn(hall: Arc<Hall>, addr: SocketAddr, workers: usize) -> anyhow::Result<()> {
     // SO_REUSEPORT load-balancing across sockets is a Unix feature; Windows uses one socket.
     let workers = if cfg!(unix) { workers } else { 1 };
-    for i in 0..workers {
-        let sock = Arc::new(bind(addr, workers > 1)?);
-        let state = state.clone();
-        tokio::spawn(async move { run(state, sock, i).await });
+    // All before the first starts, so that everybody's packets go to the same one from the beginning.
+    let ports = (0..workers).map(|_| bind(addr, workers > 1).map(Port::new)).collect::<Result<Vec<_>, _>>()?;
+    for (i, port) in ports.into_iter().enumerate() {
+        // Here, not there: every thread that asks for memory gets a store of its own.
+        let (hall, out) = (hall.clone(), Outgoing::with_room());
+        std::thread::Builder::new().name(format!("voice-{i}")).stack_size(256 << 10).spawn(move || run(&hall, port, out))?;
     }
     info!("voice relay up on udp {addr} with {workers} worker(s)");
     Ok(())
 }
 
-async fn run(state: Arc<State>, sock: Arc<UdpSocket>, worker: usize) {
-    let mut buf = [0u8; MAX_PACKET];
-    let mut out = Vec::with_capacity(MAX_PACKET);
+fn run(hall: &Hall, mut port: Port, mut out: Outgoing) {
+    let started = Instant::now();
     loop {
-        let (n, from) = match sock.recv_from(&mut buf).await {
-            Ok(v) => v,
-            Err(e) => {
-                debug!("worker {worker}: recv error: {e}");
-                continue;
+        out.clear();
+        let now = Instant::now();
+        if let Err(e) = port.receive(|pkt, from| take(hall, pkt, from, started, &mut out)) {
+            debug!("voice: {e}");
+            // Should it fail at once every time, that must not take all of the processor.
+            if now.elapsed() < Duration::from_millis(1) {
+                std::thread::sleep(Duration::from_millis(1));
             }
+            continue;
+        }
+        port.send(&out);
+    }
+}
+
+fn take(hall: &Hall, pkt: &mut [u8], from: SocketAddr, started: Instant, out: &mut Outgoing) {
+    let Some(sess) = VoiceCipher::peek_user(pkt).and_then(|id| hall.session(id)) else { return };
+    let (packets, probes) = *sess.came.lock();
+    let Some(what) = sess.cipher.open_c2s(pkt, packets.highest(), probes.highest()) else { return };
+    // Replay protection: each only once, and none that is too old to know that. Those that overtake others are fine.
+    let newest = {
+        let mut came = sess.came.lock();
+        let (window, seq) = match what {
+            FromClient::Frame { seq, .. } | FromClient::Bundles { seq, .. } => (&mut came.0, seq),
+            FromClient::Probe { count, .. } => (&mut came.1, count),
         };
-        let pkt = &mut buf[..n];
+        if window.first(seq) != Some(true) {
+            return;
+        }
+        window.highest() == seq
+    };
+    // Authenticated packet: (re)learn the client's NAT-mapped address.
+    if newest && *sess.udp_addr.read() != Some(from) {
+        *sess.udp_addr.write() = Some(from);
+    }
+    match what {
+        FromClient::Frame { seq, dialect, opus } => {
+            // Whoever sent a newer kind before goes on with that.
+            if dialect > sess.dialect() {
+                sess.dialect.store(dialect as u8, Ordering::Relaxed);
+            }
+            if opus.is_empty() {
+                // Keep-alive; also echo so the client can confirm the path works.
+                sess.cipher.seal_s2c(sess.next_out(), 0, 0, &[], sess.dialect(), &mut out.data);
+                return out.end(from);
+            }
+            sess.voices.fetch_add(1, Ordering::Relaxed);
+            speak(hall, &sess, &Frames::new(false, seq, &[opus]), out);
+        }
+        FromClient::Bundles { seq, body } => {
+            sess.voices.fetch_add(1, Ordering::Relaxed);
+            let Some((first, rest)) = Frames::read(seq, body) else { return };
+            speak(hall, &sess, &first, out);
+            if let Some((second, _)) = Frames::read(seq, rest).filter(|_| !rest.is_empty()) {
+                speak(hall, &sess, &second, out);
+            }
+        }
+        FromClient::Probe { probe: Probe { stamp, wish, ballast }, .. } => {
+            sess.dialect.store(Dialect::Bundles as u8, Ordering::Relaxed);
+            sess.wish.store(wish as u8, Ordering::Relaxed);
+            let light = hall.members(sess.channel.load(Ordering::Relaxed)).is_some_and(|all| all.iter().any(|u| u.id != sess.id && matches!(u.wish(), Wish::Light | Wish::Nothing)));
+            let answer = Answer { stamp, at: started.elapsed().as_millis() as u16, received: sess.voices.load(Ordering::Relaxed) as u16, light };
+            sess.cipher.seal_answer(sess.next_out(), answer, ballast, &mut out.data);
+            out.end(from);
+        }
+    }
+}
 
-        let Some(user) = VoiceCipher::peek_user(pkt) else { continue };
-        let Some(sess) = state.session_by_id(user) else { continue };
-        let Some((seq, short, opus)) = sess.cipher.open_c2s(pkt, sess.last_seq.load(Ordering::Relaxed)) else { continue };
+/// Pass on what somebody said to everybody else in the channel, as they want it.
+fn speak(hall: &Hall, sess: &Session, said: &Frames, out: &mut Outgoing) {
+    let Some(peers) = hall.members(sess.channel.load(Ordering::Relaxed)) else { return };
+    // Those who turned their speakers off would only throw it away.
+    let peers = || peers.iter().filter(|p| p.id != sess.id && p.wish() != Wish::Nothing && !p.muted.read().speakers);
+    let mut speech = sess.speech.lock();
+    let speech = &mut *speech;
+    if said.light {
+        speech.light_at = Some(Instant::now());
+        for light in said.fresh(&mut speech.light) {
+            peers().filter(|p| p.wish() == Wish::Light).for_each(|p| send(p, sess, &light, out));
+        }
+        // Who sends nothing else has a slow connection, and then this is for all.
+        // What is missing before the last one is not made up for: it would be late, and everything after it with it.
+        let last = speech.passed.highest();
+        for news in said.fresh(&mut speech.passed).filter(|f| f.last() > last) {
+            peers().filter(|p| p.wish() != Wish::Light).for_each(|p| send(p, sess, &news, out));
+        }
+        return;
+    }
+    let has_light = speech.light_at.is_some_and(|at| at.elapsed() < LIGHT_GONE);
+    // What came twice is passed on once, unless it got lost the first time.
+    for news in said.fresh(&mut speech.passed) {
+        let (last, before) = &speech.before;
+        let mut frames = news.iter();
+        let twice = match (frames.next(), frames.next()) {
+            (Some((seq, opus)), None) if last.wrapping_add(1) == seq && !before.is_empty() => Frames::new(false, seq, &[before, opus]),
+            _ => news,
+        };
+        for p in peers() {
+            match p.wish() {
+                Wish::Light if has_light => {}
+                Wish::Twice => send(p, sess, &twice, out),
+                _ => send(p, sess, &news, out),
+            }
+        }
+        if let Some((seq, opus)) = news.iter().last().filter(|(seq, _)| *seq > *last) {
+            speech.before.0 = seq;
+            speech.before.1.clear();
+            speech.before.1.extend_from_slice(opus);
+        }
+    }
+}
 
-        // Replay / reorder protection: sequence numbers must strictly increase.
-        let prev = sess.last_seq.fetch_max(seq, Ordering::Relaxed);
-        if seq <= prev {
-            continue;
-        }
-        if short && !sess.short.load(Ordering::Relaxed) {
-            sess.short.store(true, Ordering::Relaxed);
-        }
-        // Authenticated packet: (re)learn the client's NAT-mapped address.
-        if *sess.udp_addr.read() != Some(from) {
-            *sess.udp_addr.write() = Some(from);
-        }
-        if opus.is_empty() {
-            // Keep-alive; also echo so the client can confirm the path works.
-            let s = sess.out_seq.fetch_add(1, Ordering::Relaxed);
-            sess.cipher.seal_s2c(s, 0, 0, &[], sess.short.load(Ordering::Relaxed), &mut out);
-            let _ = sock.try_send_to(&out, from);
-            continue;
-        }
-
-        let channel = sess.channel.load(Ordering::Relaxed);
-        state.for_each_peer(channel, sess.id, |peer| {
-            let Some(addr) = *peer.udp_addr.read() else { return };
-            let s = peer.out_seq.fetch_add(1, Ordering::Relaxed);
-            peer.cipher.seal_s2c(s, sess.id, seq, opus, peer.short.load(Ordering::Relaxed), &mut out);
-            // Realtime: if the socket buffer is full, drop rather than queue.
-            let _ = sock.try_send_to(&out, addr);
-        });
+fn send(to: &Session, from: &Session, frames: &Frames, out: &mut Outgoing) {
+    let Some(addr) = *to.udp_addr.read() else { return };
+    let dialect = to.dialect();
+    if dialect == Dialect::Bundles && frames.iter().count() > 1 {
+        to.cipher.seal_frames(to.next_out(), from.id, frames, &mut out.data);
+        return out.end(addr);
+    }
+    // Older clients know nothing but one at a time.
+    for (seq, opus) in frames.iter() {
+        to.cipher.seal_s2c(to.next_out(), from.id, seq, opus, dialect, &mut out.data);
+        out.end(addr);
     }
 }
