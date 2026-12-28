@@ -63,7 +63,7 @@ pub use ts_bans::ServerBan;
 pub use video::{Frame, Watch, WatchStatus};
 #[cfg(target_os = "android")]
 pub use video::phone;
-pub use video::{cameras, sound_possible, sources, CAMERAS, Share, ShareStatus, Source, SourceKind};
+pub use video::{cameras, previews, sound_possible, sources, CAMERAS, Share, ShareStatus, Source, SourceKind};
 
 use std::{
     net::{SocketAddr, ToSocketAddrs},

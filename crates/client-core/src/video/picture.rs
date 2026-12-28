@@ -98,6 +98,23 @@ mod sending {
             .collect()
     }
 
+    /// To be shown here, and no larger than `most`.
+    pub fn small(from: &Image, most: (usize, usize)) -> super::Frame {
+        let (w, h) = (from.width.max(1) as f64, from.height.max(1) as f64);
+        let scale = (most.0 as f64 / w).min(most.1 as f64 / h).min(1.0);
+        let mut to = Image::default();
+        to.resize(((w * scale) as usize).max(1), ((h * scale) as usize).max(1));
+        if !from.bgra.is_empty() {
+            shrink(from, &mut to);
+        }
+        let mut rgba = to.bgra;
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        super::Frame { width: to.width, height: to.height, rgba }
+    }
+
     /// Every pixel becomes the average of those it covers, so that small text stays readable.
     pub fn shrink(from: &Image, to: &mut Image) {
         let (across, down) = (weights(from.width, to.width), weights(from.height, to.height));
@@ -290,6 +307,18 @@ pub mod tests {
         assert_eq!(fit(3, 900), (16, 900));
         let (w, h) = fit(5120, 1440);
         assert!(w <= 2560 && w * h <= 1920 * 1080 && w % 2 == 0 && h % 2 == 0, "{w}x{h}");
+    }
+
+    #[test]
+    fn previews_keep_their_shape() {
+        let mut i = Image::default();
+        for (from, to) in [((2560, 1440), (480, 270)), ((1080, 1920), (151, 270)), ((100, 50), (100, 50)), ((5000, 3), (480, 1)), ((1, 1), (1, 1))] {
+            i.resize(from.0, from.1);
+            i.bgra.as_chunks_mut::<4>().0.fill([10, 20, 30, 0]);
+            let f = small(&i, (480, 270));
+            assert_eq!((f.width, f.height), to);
+            assert_eq!((f.rgba.len(), &f.rgba[..4]), (to.0 * to.1 * 4, &[30, 20, 10, 255][..]));
+        }
     }
 
     #[test]

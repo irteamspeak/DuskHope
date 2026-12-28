@@ -104,6 +104,9 @@ On DuskHope and TeamSpeak 6 servers, the button with the screen next to *Mute* s
 On a Mac, the one with the camera next to it turns your camera on; both can be on at the same time. macOS asks
 you the first time. The camera only runs while somebody watches, and **See what the others see** shows you
 yourself.
+The dialog shows how each screen and window looks right now. Click one, then **Share**, or double-click it. These
+previews stay on your computer. A minimized window has none, and on Wayland and Android the system's own dialog
+asks instead.
 While you share, a notice above the chat says so and how many are watching, and has the button to stop.
 Changing the channel or leaving also stops it. Nothing is sent while nobody watches.
 

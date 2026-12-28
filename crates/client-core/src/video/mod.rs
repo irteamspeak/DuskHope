@@ -19,7 +19,7 @@ pub use listen::possible as sound_possible;
 pub use picture::Frame;
 #[cfg(target_os = "android")]
 pub use screen::phone;
-pub use screen::{cameras, sources, CAMERAS, Source, SourceKind};
+pub use screen::{cameras, previews, sources, CAMERAS, Source, SourceKind};
 pub use share::{Share, ShareStatus};
 pub use watch::{Watch, WatchStatus};
 

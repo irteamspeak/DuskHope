@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use duskhope_client_core::{cameras, Client, Event, Frame as Picture, Share, ShareInfo, ShareStatus, Source, SourceKind, UserId, VideoKind, Watch, WatchStatus};
+use duskhope_client_core::{cameras, previews, Client, Event, Frame as Picture, Share, ShareInfo, ShareStatus, Source, SourceKind, UserId, VideoKind, Watch, WatchStatus};
 use eframe::egui::{self, Align2, Color32, ColorImage, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui};
 use egui_phosphor::regular as icon;
 
@@ -18,6 +18,8 @@ use crate::{
 const STAYS: Duration = Duration::from_secs(5);
 /// How long the buttons over a picture in the whole window stay after the pointer moved.
 const BUTTONS: Duration = Duration::from_secs(3);
+/// Between two rounds of previews.
+const AGAIN: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Video {
@@ -47,12 +49,70 @@ struct Mine {
     what: String,
 }
 
+/// What the picker is told while it is open.
+enum Found {
+    Sources(Result<Vec<Source>, String>),
+    /// How one of them looks now, or that there is nothing to see.
+    Looks(usize, Option<Picture>),
+}
+
 struct Picker {
     kind: VideoKind,
-    sources: crossbeam_channel::Receiver<Result<Vec<Source>, String>>,
+    news: crossbeam_channel::Receiver<Found>,
     found: Option<Result<Vec<Source>, String>>,
+    /// For each of them, once we know.
+    looks: Vec<Option<Look>>,
+    chosen: Option<usize>,
     /// The computer's sound too.
     sound: bool,
+}
+
+enum Look {
+    Nothing,
+    Like(TextureHandle),
+}
+
+impl Picker {
+    fn new(kind: VideoKind, news: crossbeam_channel::Receiver<Found>) -> Self {
+        Self { kind, news, found: None, looks: Vec::new(), chosen: None, sound: false }
+    }
+
+    fn told(&mut self, ctx: &egui::Context, news: Found) {
+        match news {
+            Found::Sources(found) => {
+                self.looks = found.iter().flatten().map(|_| None).collect();
+                self.found = Some(found);
+            }
+            Found::Looks(i, picture) => {
+                let Some(look) = self.looks.get_mut(i) else { return };
+                let mut texture = if let Some(Look::Like(t)) = look.take() { Some(t) } else { None };
+                if let Some(p) = picture {
+                    show_in(ctx, &mut texture, &p);
+                }
+                // What is minimized now goes on to be shown as it was.
+                *look = Some(texture.map_or(Look::Nothing, Look::Like));
+            }
+        }
+    }
+}
+
+/// Looks for what can be shared, and at it, until nobody listens any more.
+fn look_around(kind: VideoKind, tell: &dyn Fn(Found) -> bool) {
+    if kind == VideoKind::Camera {
+        // They would have to be turned on for a preview.
+        tell(Found::Sources(Ok(cameras())));
+        return;
+    }
+    let found = duskhope_client_core::sources();
+    let sources = found.clone().unwrap_or_default();
+    let mut on = tell(Found::Sources(found)) && sources.iter().any(|s| s.kind != SourceKind::Asks);
+    while on {
+        previews(&sources, |i, picture| {
+            on = tell(Found::Looks(i, picture));
+            on
+        });
+        std::thread::sleep(AGAIN);
+    }
 }
 
 impl Video {
@@ -387,7 +447,7 @@ pub fn mine(ui: &mut Ui, s: &mut Session) {
                 }
             }
             let text = if kind == VideoKind::Camera { tr("Turn the camera off") } else { tr("Stop sharing") };
-            let text = theme::with_icon(icon::STOP, text, 13.0, TEXT);
+            let text = theme::with_icon(icon::X, text, 13.0, TEXT);
             if theme::danger_button(ui, text, egui::vec2(ui.available_width(), 32.0)).clicked() {
                 stop = Some(kind);
             }
@@ -424,14 +484,17 @@ pub fn switch(ctx: &egui::Context, s: &mut Session, kind: VideoKind) {
         // The system asks the user, and nothing else is to be chosen.
         return share(ctx, s, Source { kind: SourceKind::Asks, name: String::new(), id: 0 }, false);
     }
-    let (tx, sources) = crossbeam_channel::bounded(1);
+    // It waits while the window is not drawn, so that nothing piles up.
+    let (tx, news) = crossbeam_channel::bounded(2);
     let ctx = ctx.clone();
-    // Some systems take a while.
     std::thread::spawn(move || {
-        let _ = tx.send(if kind == VideoKind::Camera { Ok(cameras()) } else { duskhope_client_core::sources() });
-        wake_app(&ctx);
+        look_around(kind, &|found| {
+            let heard = tx.send(found).is_ok();
+            wake_app(&ctx);
+            heard
+        });
     });
-    s.video.picker = Some(Picker { kind, sources, found: None, sound: false });
+    s.video.picker = Some(Picker::new(kind, news));
 }
 
 fn share(ctx: &egui::Context, s: &mut Session, source: Source, sound: bool) {
@@ -447,17 +510,20 @@ fn share(ctx: &egui::Context, s: &mut Session, source: Source, sound: bool) {
 
 fn picker(ctx: &egui::Context, s: &mut Session) {
     let Some(p) = &mut s.video.picker else { return };
-    if let Ok(found) = p.sources.try_recv() {
-        p.found = Some(found);
+    while let Ok(news) = p.news.try_recv() {
+        p.told(ctx, news);
     }
     let mut picked = None;
     let mut close = false;
+    let camera = p.kind == VideoKind::Camera;
+    let screen = ctx.content_rect().size();
+    // Room for previews, if there are to be any.
+    let width = if camera || p.found.as_ref().is_some_and(|f| f.as_ref().map_or(true, |all| all.iter().any(|s| s.kind == SourceKind::Asks))) { 340.0 } else { (screen.x - 80.0).clamp(280.0, 720.0) };
     let modal = egui::Modal::new(egui::Id::unique("share")).frame(theme::menu_frame()).show(ctx, |ui| {
-        ui.set_width(340.0);
+        ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
-        let camera = p.kind == VideoKind::Camera;
         let title = if camera { tr("Turn your camera on?") } else { tr("What do you want to share?") };
-        let title = theme::line(ui, title, theme::semibold(18.0), TEXT, 340.0);
+        let title = theme::line(ui, title, theme::semibold(18.0), TEXT, width);
         ui.label(title);
         let who = if s.client.shares_directly() {
             tr("Everyone in this channel who uses DuskHope can watch. They connect straight to you, so they can find out your IP address.")
@@ -466,6 +532,8 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
         };
         ui.label(RichText::new(who).size(12.5).color(MUTED));
         ui.add_space(4.0);
+        let height = (screen.y - 260.0).clamp(120.0, 520.0);
+        let mut choice = false;
         match &p.found {
             None => {
                 ui.label(tr("Loading…"));
@@ -478,23 +546,36 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             }
             Some(Ok(all)) if all.iter().any(|s| s.kind == SourceKind::Asks) => {
                 ui.label(RichText::new(tr("Your desktop asks you for the screen or window.")).size(12.5).color(MUTED));
-                if theme::primary_button(ui, tr("Choose…"), egui::vec2(340.0, 34.0), true).clicked() {
+                if theme::primary_button(ui, tr("Choose…"), egui::vec2(width, 40.0), true).clicked() {
                     picked = all.first().cloned();
                 }
             }
+            Some(Ok(all)) if camera => {
+                egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                    theme::section(ui, tr("Cameras"));
+                    for source in all {
+                        if row(ui, source) {
+                            picked = Some(source.clone());
+                        }
+                    }
+                });
+            }
             Some(Ok(all)) => {
-                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 220.0).clamp(120.0, 420.0)).show(ui, |ui| {
-                    for (kind, title) in [(SourceKind::Screen, tr("Screens")), (SourceKind::Window, tr("Windows")), (SourceKind::Camera, tr("Cameras"))] {
-                        let some: Vec<&Source> = all.iter().filter(|s| s.kind == kind).collect();
+                choice = true;
+                egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                    ui.set_width(width);
+                    for (kind, title) in [(SourceKind::Screen, tr("Screens")), (SourceKind::Window, tr("Windows"))] {
+                        let some: Vec<usize> = (0..all.len()).filter(|i| all[*i].kind == kind).collect();
                         if some.is_empty() {
                             continue;
                         }
                         theme::section(ui, title);
-                        for source in some {
-                            if row(ui, source) {
-                                picked = Some(source.clone());
-                            }
+                        match cards(ui, all, &some, &p.looks, p.chosen) {
+                            Some((i, true)) => picked = Some(all[i].clone()),
+                            Some((i, false)) => p.chosen = Some(i),
+                            None => {}
                         }
+                        ui.add_space(6.0);
                     }
                 });
             }
@@ -504,7 +585,19 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
             theme::checkbox(ui, &mut p.sound, tr("Share what the computer plays too"));
             ui.add_space(6.0);
         }
-        close = ui.add_sized([340.0, 40.0], egui::Button::new(tr("Cancel"))).clicked();
+        if !choice {
+            close = ui.add_sized([width, 40.0], egui::Button::new(tr("Cancel"))).clicked();
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let half = egui::vec2((width - 8.0) * 0.5, 40.0);
+            let chosen = p.chosen.and_then(|i| p.found.as_ref()?.as_ref().ok()?.get(i));
+            if theme::primary_button(ui, tr("Share"), half, chosen.is_some()).clicked() {
+                picked = chosen.cloned();
+            }
+            close = ui.add_sized(half, egui::Button::new(tr("Cancel"))).clicked();
+        });
     });
     if let Some(source) = picked {
         let sound = p.sound;
@@ -516,6 +609,73 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
     }
 }
 
+/// Screens or windows next to each other, as they look now. Returns the one that was clicked, and whether twice.
+fn cards(ui: &mut Ui, all: &[Source], some: &[usize], looks: &[Option<Look>], chosen: Option<usize>) -> Option<(usize, bool)> {
+    const GAP: f32 = 10.0;
+    const NAME: f32 = 30.0;
+    const EDGE: f32 = 6.0;
+    let skin = theme::skin(ui);
+    // The bar to scroll with is to the right.
+    let room = ui.available_width() - 12.0;
+    let columns = ((room + GAP) / (190.0 + GAP)).floor().max(1.0) as usize;
+    let wide = (room - GAP * (columns - 1) as f32) / columns as f32;
+    let tall = (wide - 2.0 * EDGE) * 9.0 / 16.0;
+    let mut clicked = None;
+    for line in some.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for &i in line {
+                let (source, on) = (&all[i], chosen == Some(i));
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(wide, EDGE + tall + NAME), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &source.name));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let round = CornerRadius::same(theme::ROUND);
+                let fill = if on || resp.hovered() { skin.hover } else { skin.card };
+                ui.painter().rect_filled(r, round, fill);
+                let picture = Rect::from_min_size(r.min + egui::Vec2::splat(EDGE), egui::vec2(wide - 2.0 * EDGE, tall));
+                ui.painter().rect_filled(picture, CornerRadius::same(theme::ROUND - 4), skin.bg);
+                let symbol = if source.kind == SourceKind::Screen { icon::MONITOR } else { icon::APP_WINDOW };
+                match looks.get(i).and_then(Option::as_ref) {
+                    Some(Look::Like(t)) => {
+                        let size = t.resolution_vec2();
+                        let size = size * (picture.width() / size.x).min(picture.height() / size.y);
+                        egui::Image::new((t.id(), size)).corner_radius(CornerRadius::same(theme::ROUND - 4)).paint_at(ui, Rect::from_center_size(picture.center(), size));
+                    }
+                    look => {
+                        let up = if look.is_some() { 10.0 } else { 0.0 };
+                        ui.painter().text(picture.center() - egui::vec2(0.0, up), Align2::CENTER_CENTER, symbol, theme::icons(28.0), skin.muted);
+                        if look.is_some() {
+                            let g = theme::line(ui, tr("No preview"), theme::regular(12.0), skin.muted, picture.width() - 8.0);
+                            ui.painter().galley(picture.center() + egui::vec2(-g.size().x * 0.5, 12.0), g, skin.muted);
+                        }
+                    }
+                }
+                let y = r.bottom() - NAME * 0.5;
+                theme::paint_icon(ui, Pos2::new(r.left() + 17.0, y), symbol, 15.0, if on { skin.text } else { skin.subtle });
+                theme::paint_line(ui, Pos2::new(r.left() + 30.0, y), &source.name, theme::regular(13.0), skin.text, r.width() - 38.0);
+                if on {
+                    ui.painter().rect_stroke(r, round, egui::Stroke::new(2.0, skin.text), egui::StrokeKind::Inside);
+                    let at = picture.right_top() + egui::vec2(-13.0, 13.0);
+                    ui.painter().circle_filled(at, 10.0, skin.text);
+                    theme::paint_icon(ui, at, icon::CHECK, 13.0, skin.bg);
+                }
+                let resp = resp.on_hover_text(&source.name).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    clicked = Some((i, false));
+                }
+                if resp.double_clicked() {
+                    clicked = Some((i, true));
+                }
+            }
+        });
+        ui.add_space(GAP - 4.0);
+    }
+    clicked
+}
+
+/// A camera.
 fn row(ui: &mut Ui, source: &Source) -> bool {
     let skin = theme::skin(ui);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
@@ -523,12 +683,7 @@ fn row(ui: &mut Ui, source: &Source) -> bool {
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), skin.hover);
     }
-    let symbol = match source.kind {
-        SourceKind::Screen => icon::MONITOR,
-        SourceKind::Camera => icon::VIDEO_CAMERA,
-        _ => icon::APP_WINDOW,
-    };
-    ui.painter().text(Pos2::new(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, symbol, theme::icons(17.0), skin.subtle);
+    ui.painter().text(Pos2::new(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, icon::VIDEO_CAMERA, theme::icons(17.0), skin.subtle);
     theme::paint_line(ui, Pos2::new(r.left() + 36.0, r.center().y), &source.name, theme::regular(13.5), skin.text, r.width() - 46.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -538,7 +693,26 @@ impl Video {
     /// The question which camera to turn on. For pictures.
     pub fn pretend_picker(&mut self) {
         let camera = |name: &str| Source { kind: SourceKind::Camera, name: name.into(), id: 0 };
-        self.picker = Some(Picker { kind: VideoKind::Camera, sources: crossbeam_channel::never(), found: Some(Ok(vec![camera("MacBook Air Camera"), camera("Logitech C920")])), sound: false });
+        let mut p = Picker::new(VideoKind::Camera, crossbeam_channel::never());
+        p.found = Some(Ok(vec![camera("MacBook Air Camera"), camera("Logitech C920")]));
+        self.picker = Some(p);
+    }
+
+    /// The question which screen or window to share. For pictures.
+    pub fn pretend_screens(&mut self, ctx: &egui::Context) {
+        let some = [(SourceKind::Screen, "DP-4 2560×1440"), (SourceKind::Screen, "HDMI-0 1080×1920"), (SourceKind::Window, "Night Raiders - the plan for tonight.pdf"), (SourceKind::Window, "Browser"), (SourceKind::Window, "Terminal"), (SourceKind::Window, "آهنگ‌ها")];
+        let mut p = Picker::new(VideoKind::Screen, crossbeam_channel::never());
+        p.told(ctx, Found::Sources(Ok(some.iter().enumerate().map(|(i, (kind, name))| Source { kind: *kind, name: (*name).into(), id: i as u64 }).collect())));
+        for (i, size) in [(0, Some((480, 270))), (1, Some((151, 270))), (2, Some((300, 270))), (3, Some((480, 200))), (4, None)] {
+            let picture = size.map(|(width, height)| Picture { width, height, rgba: (0..width * height).flat_map(|n| [(n % width / 3) as u8, 90, (n / width / 2) as u8 + 60, 255]).collect() });
+            p.told(ctx, Found::Looks(i, picture));
+        }
+        p.chosen = Some(0);
+        self.picker = Some(p);
+    }
+
+    pub fn stop_all(&mut self) {
+        self.mine.clear();
     }
 
     pub fn pretend_no_picker(&mut self) {
@@ -547,8 +721,36 @@ impl Video {
 }
 
 #[cfg(test)]
+impl Session {
+    /// We share a screen of this computer, if there is one. Nobody watches, so nothing of it is sent.
+    pub fn pretend_share(&mut self) {
+        let Some(source) = duskhope_client_core::sources().ok().and_then(|all| all.into_iter().find(|s| s.kind == SourceKind::Screen)) else { return };
+        self.video.mine.extend(self.client.share(source, false, || {}).map(|share| Mine { share, what: "DP-4 2560×1440".into() }));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_belongs_to_what_it_shows() {
+        let ctx = egui::Context::default();
+        let mut p = Picker::new(VideoKind::Screen, crossbeam_channel::never());
+        let picture = || Some(Picture { width: 2, height: 1, rgba: vec![9; 8] });
+        p.told(&ctx, Found::Looks(0, picture()));
+        assert!(p.looks.is_empty(), "of nothing that we know");
+        let source = |id: u64| Source { kind: SourceKind::Window, name: id.to_string(), id };
+        p.told(&ctx, Found::Sources(Ok(vec![source(1), source(2)])));
+        assert!(p.looks.iter().all(Option::is_none) && p.chosen.is_none());
+        p.told(&ctx, Found::Looks(1, picture()));
+        p.told(&ctx, Found::Looks(0, None));
+        assert!(matches!(p.looks[..], [Some(Look::Nothing), Some(Look::Like(_))]));
+        p.told(&ctx, Found::Looks(1, None));
+        assert!(matches!(p.looks[1], Some(Look::Like(_))), "minimized since");
+        p.told(&ctx, Found::Sources(Err("no".into())));
+        assert!(p.looks.is_empty());
+    }
 
     #[test]
     fn a_picture_is_never_larger_than_the_graphics_allow() {
