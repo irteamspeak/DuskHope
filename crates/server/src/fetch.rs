@@ -108,32 +108,62 @@ struct Place {
     url: String,
 }
 
+#[derive(Deserialize)]
+struct Refusal {
+    error: String,
+}
+
+enum No {
+    /// This server has no music.
+    Music,
+    Answer(Error),
+}
+
+impl From<Error> for No {
+    fn from(e: Error) -> Self {
+        Self::Answer(e)
+    }
+}
+
+impl std::fmt::Display for No {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Music => f.write_str("this server has no music"),
+            Self::Answer(e) => e.fmt(f),
+        }
+    }
+}
+
 impl Home {
     pub fn new(key: String) -> Self {
-        let mut address = "https://voiceteam.ir/api/duskhope/music".to_string();
+        let mut address = "https://voiceteam.ir/api/app/duskhope/music".to_string();
         // For tests, and to work on both sides.
         if let (true, Ok(other)) = (cfg!(debug_assertions), std::env::var("DUSKHOPE_MUSIC_HOME")) {
             address = other;
         }
         // The key is for nobody else, so it follows no redirect.
-        Self { address, key, agent: config(Duration::from_secs(20)).max_redirects(0).build().into() }
+        Self { address, key, agent: config(Duration::from_secs(20)).max_redirects(0).http_status_as_error(false).build().into() }
     }
 
-    fn get<T: serde::de::DeserializeOwned>(&self, address: &str, text: Option<&str>) -> Result<T, Error> {
-        let ask = self.agent.get(address).header("authorization", format!("Bearer {}", self.key));
+    fn get<T: serde::de::DeserializeOwned>(&self, address: &str, text: Option<&str>) -> Result<T, No> {
+        // The first header is how the website knows our programs.
+        let ask = self.agent.get(address).header("x-duskhope-client", env!("CARGO_PKG_VERSION")).header("authorization", format!("Bearer {}", self.key));
         let mut answer = if let Some(text) = text { ask.query("q", text) } else { ask }.call()?;
-        // Also a redirect, which is no error for `ureq`.
-        if answer.status() != 200 {
-            return Err(Error::StatusCode(answer.status().as_u16()));
+        let status = answer.status().as_u16();
+        let body = answer.body_mut().with_config().limit(1 << 20);
+        match status {
+            200 => Ok(body.read_json()?),
+            // Something on the way there can refuse us, too.
+            403 if body.read_json::<Refusal>().is_ok_and(|r| r.error == "noMusic") => Err(No::Music),
+            _ => Err(No::Answer(Error::StatusCode(status))),
         }
-        answer.body_mut().with_config().limit(1 << 20).read_json()
     }
 
     /// Whether this server has music. `None` if there is no telling right now.
     pub fn allows(&self) -> Option<bool> {
         match self.get::<serde::de::IgnoredAny>(&self.address, None) {
             Ok(_) => Some(true),
-            Err(Error::StatusCode(401 | 403)) => Some(false),
+            Err(No::Music) => Some(false),
             Err(e) => {
                 tracing::debug!("VoiceTeam did not say whether there is music: {e}");
                 None
@@ -205,13 +235,13 @@ mod tests {
     #[test]
     fn reads_what_was_found() {
         let home = Home::new("key".into());
-        let at = |id: &str| format!("https://voiceteam.ir/api/duskhope/music/{id}");
+        let at = |id: &str| format!("https://voiceteam.ir/api/app/duskhope/music/{id}");
         let text = r#"{"songs":[{"title":" A\nsong ","artist":"Someone","seconds":200.7,"id":"v1.a-_"},{"title":"B","id":"b","seconds":0},{"title":"C","id":"../users"},{"title":" ","id":"d"}],"more":1}"#;
         let found = home.wanted(serde_json::from_str(text).unwrap());
         assert_eq!(found[0].source, Source::Link(at("v1.a-_")));
         assert_eq!(found.iter().map(|s| (s.title.as_str(), s.artist.as_str(), s.secs)).collect::<Vec<_>>(), [("A song", "Someone", Some(200)), ("B", "", None)]);
         // The key goes nowhere else.
-        for other in [&at(""), &at("../users"), &at("a/b"), &at("a?b=c"), "https://voiceteam.ir/api/duskhope/musical", "https://voiceteam.ir.example.com/api/duskhope/music/a", "http://voiceteam.ir/api/duskhope/music/a"] {
+        for other in [&at(""), &at("../users"), &at("a/b"), &at("a?b=c"), "https://voiceteam.ir/api/app/duskhope/musical", "https://voiceteam.ir.example.com/api/app/duskhope/music/a", "http://voiceteam.ir/api/app/duskhope/music/a"] {
             assert!(!home.has(other), "{other}");
         }
     }

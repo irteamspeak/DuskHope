@@ -1232,6 +1232,8 @@ fn bot(s: &mut Tls, ok: impl Fn(&Music) -> bool) -> Music {
 
 /// Whether the key "plan" has music at the stand-in for VoiceTeam.
 static PLAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether something in front of VoiceTeam refuses everybody with that key.
+static WALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Stands in for VoiceTeam: it lets the key "good" have music, and finds one song.
 fn voiceteam() -> String {
@@ -1249,7 +1251,9 @@ fn voiceteam() -> String {
             }
             let asked = String::from_utf8_lossy(&asked).to_lowercase();
             let (status, body): (_, String) = match asked.lines().next().unwrap_or_default() {
-                _ if !(asked.contains("authorization: bearer good\r\n") || PLAN.load(std::sync::atomic::Ordering::Relaxed) && asked.contains("authorization: bearer plan\r\n")) => ("403 Forbidden", "{}".into()),
+                _ if !asked.contains("x-duskhope-client: ") => ("503 Service Unavailable", "Coming soon".into()),
+                _ if asked.contains("bearer plan\r\n") && WALL.load(std::sync::atomic::Ordering::Relaxed) => ("403 Forbidden", "<html>".into()),
+                _ if !(asked.contains("authorization: bearer good\r\n") || PLAN.load(std::sync::atomic::Ordering::Relaxed) && asked.contains("authorization: bearer plan\r\n")) => ("403 Forbidden", r#"{"error":"noMusic"}"#.into()),
                 l if l.contains("?q=") => ("200 OK", r#"{"songs":[{"title":"Found","artist":"Somebody","seconds":200,"id":"v1.abc"},{"title":"Elsewhere","id":"https://example.com/a.mp3"}]}"#.into()),
                 l if l.contains("/v1.abc") => ("200 OK", r#"{"url":"https://127.0.0.1/a.mp3"}"#.into()),
                 _ => ("200 OK", "{}".into()),
@@ -1433,6 +1437,13 @@ fn music_comes_and_goes_with_the_plan() {
     next(&mut boss, |m| matches!(m, ServerMsg::MusicShelf(_)).then_some(()));
     say(&mut boss, ClientMsg::Music(Ask::Come));
     bot(&mut boss, |m| m.phase == Phase::Idle);
+
+    // Being kept from asking is no answer, so it stays.
+    WALL.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(5));
+    say(&mut boss, ClientMsg::Music(Ask::Shuffle(true)));
+    bot(&mut boss, |m| m.shuffle);
+    WALL.store(false, std::sync::atomic::Ordering::Relaxed);
 
     PLAN.store(false, std::sync::atomic::Ordering::Relaxed);
     next(&mut boss, |m| matches!(m, ServerMsg::Music(None)).then_some(()));
