@@ -273,6 +273,22 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                     ui.ctx().open_url(egui::OpenUrl::new_tab(SOURCE));
                 }
             });
+            card(ui, |ui| {
+                heading(ui, tr("Something went wrong?"));
+                if crate::report::crashed_before() {
+                    hint(ui, tr("The app crashed the last time. The report says where."));
+                }
+                hint(ui, tr("Copy the report and send it to those who help you. It has the app's log, and in it the addresses of servers. The app sends it to nobody."));
+                let id = egui::Id::unique("report copied");
+                let now = ui.input(|i| i.time);
+                let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|at| now - at < 2.0);
+                let (symbol, text) = if done { (icon::CHECK, tr("Copied")) } else { (icon::COPY, tr("Copy the report")) };
+                if ui.button(theme::with_icon(symbol, text, 14.0, TEXT)).clicked() {
+                    ui.copy_text(crate::report::text());
+                    ui.data_mut(|d| d.insert_temp(id, now));
+                    ui.request_repaint_after(std::time::Duration::from_secs(2));
+                }
+            });
         }
     }
 }

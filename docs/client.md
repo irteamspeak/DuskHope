@@ -270,6 +270,13 @@ In the settings under **App**:
 Opening the app a second time shows the window that is already there. For two at once, give the second its own
 `DUSKHOPE_CONFIG_DIR`.
 
+## When something goes wrong
+
+**Copy the report**, in the settings under **About**, puts the end of the app's log on the clipboard, of this time and
+of the time before. If the app crashed, it says where, unless the system or a driver ended it: then the log just
+stops. Server addresses can be in it, but no passwords and no chat. The app sends it to nobody. The files are `log.txt`
+and `log-before.txt` in the config folder, up to 512 KB each.
+
 ## Files
 
 The paper clip next to the message box shares files with the channel you are in. On a computer you can also drop

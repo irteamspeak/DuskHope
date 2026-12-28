@@ -639,6 +639,7 @@ fn friendly(error: &str) -> String {
         ("BanFlooding", tr("Too many connection attempts. Wait a few minutes, then try again.")),
         ("ClientIsFlooding", tr("Too many connection attempts. Wait a few minutes, then try again.")),
         ("ServerMaxclientsReached", tr("This server is full.")),
+        ("the server is full", tr("This server is full.")),
         ("ClientNicknameInuse", tr("This nickname is already in use. Pick another one.")),
         ("ClientTooManyClonesConnected", tr("You are already connected to this server too many times.")),
         ("ParameterInvalidSize", tr("The server did not accept this nickname. Use 3 to 30 characters.")),
@@ -828,6 +829,7 @@ mod tests {
         assert!(friendly(r#"[Connect(TsProto(Timeout("Packet was not acked")))]"#).contains("did not answer"));
         assert!(friendly("Server refused connection: ServerInvalidPassword").contains("Wrong server password"));
         assert_eq!(friendly("server refused login: wrong password"), "Wrong server password.");
+        assert_eq!(friendly("server refused login: the server is full"), "This server is full.");
         assert_eq!(friendly("server refused login: you are banned from this server for a while: spam"), "You are banned from this server for a while: spam");
     }
 }

@@ -24,6 +24,9 @@ use tracing::info;
 
 use crate::{limits::Admitted, state::State, Conn};
 
+/// What one viewer needs at least, in kbit/s: the app shares no picture that takes less. So this says how many
+/// can watch within the limit for all of them.
+const LEAST_KBPS: usize = 150;
 /// At once in one channel.
 pub const MAX_SHARES: usize = 4;
 const MAX_VIEWERS: usize = 64;
@@ -158,11 +161,25 @@ pub struct Shares {
     next: AtomicU32,
     /// 0: nobody may share anything.
     pub max_kbps: u32,
+    total: Total,
 }
 
 impl Shares {
     pub fn new(max_kbps: u32) -> Self {
-        Self { all: Mutex::default(), next: AtomicU32::new(1), max_kbps }
+        Self { all: Mutex::default(), next: AtomicU32::new(1), max_kbps, total: Total::default() }
+    }
+
+    /// What may go to all viewers together. 0: as much as it takes.
+    pub fn limit(&mut self, kbps: u32) {
+        self.total = Total::new(kbps);
+    }
+
+    /// Whether what may go out is enough for one more. Whoever watches this already only comes back.
+    fn has_room(&self, share: &Share, user: UserId) -> bool {
+        let Some(most) = self.total.viewers() else { return true };
+        // On its own, so that the viewers are not locked twice.
+        let comes_back = share.viewers.lock().contains_key(&user);
+        comes_back || self.all.lock().values().map(|s| s.viewers.lock().len()).sum::<usize>() < most
     }
 
     pub fn next_id(&self) -> ShareId {
@@ -205,7 +222,7 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: VideoReq, admitted: 
         VideoReq::Share { kind, .. } => match state.start_share(&user, kind) {
             Ok(share) => {
                 info!("{} shares {}", user.name, if kind == VideoKind::Screen { "their screen" } else { "a camera" });
-                let result = receive(&mut sock, &share, state.shares.max_kbps).await;
+                let result = receive(&mut sock, &share, state.shares.max_kbps, &state.shares.total).await;
                 state.end_share(share.info.id);
                 info!("{} shares no more", user.name);
                 let _ = tokio::time::timeout(Duration::from_secs(2), sock.shutdown()).await;
@@ -217,14 +234,15 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: VideoReq, admitted: 
             let Some(share) = state.share_for(&user, id) else {
                 return reply(&mut sock, VideoResp::Err("this is not shared any more".into())).await;
             };
-            let Some(viewer) = share.add(user.id, user.level() >= 4) else {
+            let viewer = state.shares.has_room(&share, user.id).then(|| share.add(user.id, user.level() >= 4)).flatten();
+            let Some(viewer) = viewer else {
                 return reply(&mut sock, VideoResp::Err("too many people are watching".into())).await;
             };
             // They may have left the channel in between.
             if state.share_for(&user, id).is_none() {
                 share.end_viewer(user.id);
             }
-            let result = send(&mut sock, &share, &viewer).await;
+            let result = send(&mut sock, &share, &viewer, &state.shares.total).await;
             share.left(user.id, &viewer);
             let _ = tokio::time::timeout(Duration::from_secs(2), sock.shutdown()).await;
             result
@@ -236,6 +254,7 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: VideoReq, admitted: 
 struct Allowance {
     left: f64,
     per_sec: f64,
+    burst: f64,
     last: Instant,
 }
 
@@ -243,14 +262,44 @@ impl Allowance {
     /// Whole pictures are much larger than the others.
     const BURST: f64 = 2.0 * MAX_PICTURE as f64;
 
+    /// For what one person shares. The app stays below the limit on average, so there is some room above it.
     fn new(max_kbps: u32) -> Self {
-        Self { left: Self::BURST, per_sec: f64::from(max_kbps) * 125.0 * 1.5, last: Instant::now() }
+        Self::of(f64::from(max_kbps) * 125.0 * 1.5, Self::BURST)
+    }
+
+    fn of(per_sec: f64, burst: f64) -> Self {
+        Self { left: burst, per_sec, burst, last: Instant::now() }
     }
 
     fn take(&mut self, bytes: usize, now: Instant) -> Duration {
-        self.left = (self.left + (now - self.last).as_secs_f64() * self.per_sec).min(Self::BURST) - bytes as f64;
+        self.left = (self.left + (now - self.last).as_secs_f64() * self.per_sec).min(self.burst) - bytes as f64;
         self.last = now;
         Duration::from_secs_f64((-self.left).max(0.0) / self.per_sec)
+    }
+}
+
+/// What goes to all viewers of the server together. They take what there is, and when that was too much, the next
+/// pictures of everyone who shares wait. Their apps notice, as with a slow connection, and send less.
+#[derive(Default)]
+struct Total(Option<(u32, Mutex<Allowance>)>);
+
+impl Total {
+    fn new(kbps: u32) -> Self {
+        let per_sec = f64::from(kbps) * 125.0;
+        Self((kbps > 0).then(|| (kbps, Mutex::new(Allowance::of(per_sec, per_sec)))))
+    }
+
+    /// How many can watch at the same time. `None`: any number.
+    fn viewers(&self) -> Option<usize> {
+        self.0.as_ref().map(|(kbps, _)| (*kbps as usize / LEAST_KBPS).max(1))
+    }
+
+    /// This much goes out. Returns how long nothing more should.
+    fn spend(&self, bytes: usize) -> Duration {
+        self.0.as_ref().map_or(Duration::ZERO, |(_, a)| {
+            let mut a = a.lock();
+            a.take(bytes, Instant::now())
+        })
     }
 }
 
@@ -279,14 +328,14 @@ async fn read_picture(from: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<(Ve
     Ok((picture, kind))
 }
 
-async fn receive(sock: &mut Conn, share: &Share, max_kbps: u32) -> anyhow::Result<()> {
+async fn receive(sock: &mut Conn, share: &Share, max_kbps: u32, total: &Total) -> anyhow::Result<()> {
     reply(sock, VideoResp::Ok { id: share.info.id }).await?;
     let (mut rd, mut wr) = tokio::io::split(sock);
     let pictures = async {
         let mut allowance = Allowance::new(max_kbps);
         loop {
             let (picture, kind) = read_picture(&mut rd).await?;
-            let wait = allowance.take(picture.len(), Instant::now());
+            let wait = allowance.take(picture.len(), Instant::now()).max(total.spend(0));
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
             }
@@ -311,7 +360,7 @@ async fn receive(sock: &mut Conn, share: &Share, max_kbps: u32) -> anyhow::Resul
     }
 }
 
-async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer) -> anyhow::Result<()> {
+async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer, total: &Total) -> anyhow::Result<()> {
     reply(sock, VideoResp::Ok { id: share.info.id }).await?;
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (sent, arrived) = (AtomicU32::new(0), AtomicU32::new(0));
@@ -338,9 +387,11 @@ async fn send(sock: &mut Conn, share: &Share, viewer: &Viewer) -> anyhow::Result
             };
             // First: a large picture would make it late. A viewer never says that it arrived.
             for piece in &sound {
+                total.spend(piece.len());
                 write(&mut wr, piece).await?;
             }
             if let Some(picture) = next {
+                total.spend(picture.len());
                 sent.fetch_add(1, Ordering::Relaxed);
                 write(&mut wr, &picture).await?;
                 (well, asked) = (Instant::now(), false);
@@ -394,6 +445,20 @@ mod tests {
         assert_eq!(q.pictures.iter().map(|p| p[0]).collect::<Vec<_>>(), [103], "what came before it is old");
         q.put(&Arc::new(vec![0; WAITING_BYTES]), false);
         assert!(q.needs_key, "no more memory than that");
+    }
+
+    #[test]
+    fn all_viewers_together_have_a_limit() {
+        let none = Total::new(0);
+        assert_eq!((none.viewers(), none.spend(usize::MAX)), (None, Duration::ZERO));
+        // A megabyte per second, and one at once.
+        let total = Total::new(8000);
+        assert_eq!(total.viewers(), Some(53));
+        assert_eq!(total.spend(1_000_000), Duration::ZERO);
+        let wait = total.spend(2_000_000);
+        assert!(wait > Duration::from_millis(1900) && wait <= Duration::from_secs(2), "{wait:?}");
+        assert!(total.spend(0) > Duration::from_millis(1900), "asking costs nothing, and does not make it shorter");
+        assert_eq!(Total::new(1).viewers(), Some(1));
     }
 
     #[test]
