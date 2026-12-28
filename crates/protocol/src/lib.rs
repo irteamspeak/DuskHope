@@ -3,10 +3,12 @@
 //! * **Control plane** (TCP): length-prefixed [`postcard`] frames carrying [`ClientMsg`] / [`ServerMsg`].
 //! * **Voice plane** (UDP): encrypted Opus frames, see [`voice`].
 //! * **File plane** (TCP, one connection per transfer): see [`FileReq`] / [`FileResp`].
+//! * **Music**: a bot in the server itself, told what to do over the control plane, see [`music`].
 //! * **Video plane** (TCP, one connection for everyone who shares or watches): see [`video`].
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod music;
 pub mod text;
 pub mod video;
 pub mod voice;
@@ -68,7 +70,8 @@ pub struct OldLine {
 /// * 5: short voice packets, see [`voice`]
 /// * 6: what the server says about itself
 /// * 7: voice for slow connections, see [`voice`], and [`ServerMsg::Packed`]
-pub const LEVEL: u8 = 7;
+/// * 8: the music bot and its DJs, see [`music`]
+pub const LEVEL: u8 = 8;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -269,6 +272,11 @@ pub enum ClientMsg {
     Around(LineId),
     /// Ours, or as a moderator anybody's.
     DropFile(FileId),
+    // The rest is level 8.
+    /// As a DJ.
+    Music(music::Ask),
+    /// Make an account a DJ, or no longer. As an admin, also our own.
+    SetDj { account: String, on: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +348,17 @@ pub enum ServerMsg {
     About { version: String, up_secs: u64 },
     /// Level 7. Another message, made smaller with [`pack`].
     Packed(Vec<u8>),
+    // The rest is level 8.
+    /// After the welcome where there is a music bot, and whenever it does something else. `None`: it is in no
+    /// channel that we may enter.
+    Music(Option<music::Music>),
+    /// After the welcome for everyone who is a DJ, and whenever it changes.
+    UserDj { user: UserId, dj: bool },
+    /// Behind [`ServerMsg::People`], for an admin: the accounts that are DJs.
+    Djs(Vec<String>),
+    MusicShelf(music::Shelf),
+    /// To [`music::Ask::Find`].
+    SongsFound { text: String, songs: Result<Vec<music::Wanted>, String> },
 }
 
 /// Smaller ones don't get better by packing.

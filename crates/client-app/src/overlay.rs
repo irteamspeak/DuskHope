@@ -18,6 +18,8 @@ pub fn possible() -> bool {
 /// Who is talking in our channel, by name.
 fn talking(s: &Session) -> Vec<&UserInfo> {
     let mut ids: Vec<UserId> = s.client.speaking();
+    // It never stops talking.
+    ids.retain(|id| Some(*id) != s.player.bot());
     if s.client.transmitting() && !crate::signs::silent(s) && !ids.contains(&s.me) {
         ids.push(s.me);
     }

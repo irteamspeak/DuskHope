@@ -27,6 +27,8 @@ mod reconnect_e2e;
 #[cfg(test)]
 mod soundboard_e2e;
 #[cfg(test)]
+mod music_e2e;
+#[cfg(test)]
 mod status_e2e;
 mod status;
 mod tls;
@@ -86,7 +88,7 @@ use tokio::{
 
 pub use duskhope_protocol::{
     text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
-    Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
+    music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
     MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN,
 };
 
@@ -100,6 +102,8 @@ pub struct UserInfo {
     pub muted: Muted,
     /// On DuskHope servers.
     pub role: Role,
+    /// They control the music bot of a DuskHope server.
+    pub dj: bool,
     /// Ids of their server groups on TeamSpeak.
     pub groups: Vec<u64>,
     /// Their TeamSpeak identity: the same whenever they come, whatever their name.
@@ -202,6 +206,8 @@ pub enum Manage {
     // The rest is for DuskHope.
     Unban(u32),
     SetRole { account: String, role: Role },
+    /// Let an account control the music bot, or no longer.
+    SetDj { account: String, on: bool },
     DropAccount(String),
 }
 
@@ -289,6 +295,14 @@ pub enum Event {
     /// The channels as they are now (DuskHope; on TeamSpeak it is part of the [`Event::Snapshot`]).
     Channels(Vec<ChannelNode>),
     UserRole { user: UserId, role: Role },
+    UserDj { user: UserId, dj: bool },
+    /// With [`Event::People`], on servers with a music bot.
+    Djs(Vec<String>),
+    /// The server has a music bot, and this is what it does. `None`: it is off.
+    Music(Option<music::Music>),
+    MusicShelf(music::Shelf),
+    /// The answer to [`music::Ask::Find`].
+    SongsFound { text: String, songs: Result<Vec<music::Wanted>, String> },
     /// Somebody in our channel shares something, maybe we. After a [`Event::Reconnected`] or a move, these
     /// come again for all that is shared.
     ShareStarted(ShareInfo),
@@ -892,6 +906,8 @@ impl Client {
             Manage::Ban { user, reason, minutes } => ClientMsg::Ban { user, reason, minutes },
             Manage::Unban(id) => ClientMsg::Unban(id),
             Manage::SetRole { account, role } => ClientMsg::SetRole { account, role },
+            Manage::SetDj { .. } if !self.supports_music() => return,
+            Manage::SetDj { account, on } => ClientMsg::SetDj { account, on },
             Manage::DropAccount(account) => ClientMsg::DropAccount(account),
             Manage::People => ClientMsg::People,
             Manage::Group { .. } | Manage::LiftBan(_) | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
@@ -907,6 +923,17 @@ impl Client {
     /// inside others.
     pub fn supports_changes(&self) -> bool {
         matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 4)
+    }
+
+    fn supports_music(&self) -> bool {
+        matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 8)
+    }
+
+    /// Tell the music bot of a DuskHope server what to do, as a DJ.
+    pub fn music(&self, ask: music::Ask) {
+        if let (Net::Dusk(n), true) = (&self.net, self.supports_music()) {
+            let _ = n.ctrl.send(ClientMsg::Music(ask));
+        }
     }
 
     fn tell(&self, m: ClientMsg) {

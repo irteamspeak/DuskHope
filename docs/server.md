@@ -59,6 +59,17 @@ can moderators and admins. That frees the space, and so does deleting the channe
 
 Files from before version 0.4.0 are not in the list, but still count. Delete those by hand and restart to free the space.
 
+## Music
+
+Servers hosted by [VoiceTeam](https://voiceteam.ir) can have a music bot that DJs call into their channel
+([how it is used](client.md#music)). VoiceTeam gives each of its servers a key, and the server asks there every few
+minutes whether its plan has music. The search for songs is there, too. A server that you run yourself has no music bot.
+
+A song may be 100 MiB, and 200 can wait. The bot sends each listener about 100 kbit/s, or about 20 to those with a slow
+connection. The server fetches links itself, takes only HTTPS, and nothing that leads into private networks. Each song
+is read in a process of its own, so a broken file can't stop the server. The playlists are in `music.json` in
+`--tls-dir`, readable only by the server's user.
+
 ## Shared screens
 
 People can show their screen to others in their channel. The server passes the pictures on as they come: it

@@ -35,6 +35,19 @@ pub fn role_icon(role: Role) -> Option<&'static str> {
     }
 }
 
+/// The mark of somebody: what they look after, or that they play the music.
+pub fn mark(u: &UserInfo) -> Option<&'static str> {
+    role_icon(u.role).or(u.dj.then_some(icon::VINYL_RECORD))
+}
+
+/// Lets an account control the music, or no longer.
+fn dj_box(ui: &mut Ui, account: &str, dj: bool, out: &mut Vec<Manage>) {
+    let mut on = dj;
+    if theme::checkbox(ui, &mut on, tr("DJ")).on_hover_text(tr("Controls the music bot")).changed() {
+        out.push(Manage::SetDj { account: account.into(), on });
+    }
+}
+
 // ───────────────────────── somebody in the list ─────────────────────────
 
 /// What we may do to one person.
@@ -44,12 +57,15 @@ pub struct Powers {
     people: bool,
     ban: bool,
     role: bool,
+    /// Make them a DJ.
+    dj: bool,
 }
 
 impl Powers {
-    pub fn over(kind: ServerKind, rights: &Rights, mine: Role, user: &UserInfo) -> Self {
+    pub fn over(kind: ServerKind, rights: &Rights, mine: Role, user: &UserInfo, music: bool) -> Self {
         let below = kind == ServerKind::TeamSpeak || mine.over(user.role);
-        Self { people: rights.people && below, ban: rights.ban && below, role: rights.roles && user.role != Role::Guest }
+        let role = rights.roles && user.role != Role::Guest;
+        Self { people: rights.people && below, ban: rights.ban && below, role, dj: role && music }
     }
 }
 
@@ -84,6 +100,10 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
         if role != u.role {
             out.push(Manage::SetRole { account: u.name.clone(), role });
         }
+    }
+    if powers.dj {
+        ui.add_space(4.0);
+        dj_box(ui, &u.name, u.dj, out);
     }
     if !rights.groups.is_empty() {
         theme::section(ui, tr("Groups"));
@@ -437,12 +457,16 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
         ui.set_width(WIDTH - 10.0);
         for a in accounts {
             let mine = crate::session::same_name(&a.name, me);
+            let dj = s.player.djs.contains(&a.name);
             ui.horizontal(|ui| {
-                let line = theme::line(ui, &a.name, theme::semibold(13.5), TEXT, 210.0);
+                let line = theme::line(ui, &a.name, theme::semibold(13.5), TEXT, 170.0);
                 ui.label(line);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if mine {
                         ui.label(RichText::new(role_name(a.role)).size(12.5).color(MUTED));
+                        if s.player.there() {
+                            dj_box(ui, &a.name, dj, out);
+                        }
                         return;
                     }
                     // The first click only asks.
@@ -454,6 +478,9 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
                         }
                     } else if theme::icon_button(ui, icon::TRASH, tr("Delete the account"), MUTED).clicked() {
                         ui.data_mut(|d| d.insert_temp(id, true));
+                    }
+                    if s.player.there() {
+                        dj_box(ui, &a.name, dj, out);
                     }
                 });
             });
@@ -664,15 +691,15 @@ mod tests {
     fn offers_only_what_is_allowed() {
         let user = |role| UserInfo { role, ..Default::default() };
         let staff = Rights { people: true, ban: true, ..Default::default() };
-        let over = |rights: &Rights, mine, theirs| Powers::over(ServerKind::Dusk, rights, mine, &user(theirs));
-        assert_eq!(over(&staff, Role::Moderator, Role::Member), Powers { people: true, ban: true, role: false });
+        let over = |rights: &Rights, mine, theirs| Powers::over(ServerKind::Dusk, rights, mine, &user(theirs), true);
+        assert_eq!(over(&staff, Role::Moderator, Role::Member), Powers { people: true, ban: true, role: false, dj: false });
         assert_eq!(over(&staff, Role::Moderator, Role::Moderator), Powers::default());
         assert_eq!(over(&Rights::default(), Role::Member, Role::Guest), Powers::default());
         let admin = Rights { roles: true, ..staff.clone() };
-        assert_eq!(over(&admin, Role::Admin, Role::Admin), Powers { people: false, ban: false, role: true });
+        assert_eq!(over(&admin, Role::Admin, Role::Admin), Powers { people: false, ban: false, role: true, dj: true });
         assert!(!over(&admin, Role::Admin, Role::Guest).role, "without an account there is no role");
         // TeamSpeak has no such roles; its server decides.
-        assert!(Powers::over(ServerKind::TeamSpeak, &staff, Role::Guest, &user(Role::Guest)).ban);
+        assert!(Powers::over(ServerKind::TeamSpeak, &staff, Role::Guest, &user(Role::Guest), false).ban);
     }
 
     #[test]

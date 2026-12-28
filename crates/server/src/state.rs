@@ -10,6 +10,7 @@ use std::{
 };
 
 use duskhope_protocol::{
+    music::{Music, Phase, Shelf},
     video::{ShareInfo, VideoKind},
     voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
     Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
@@ -18,7 +19,7 @@ use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
 
 use crate::{
-    files::{Entry, Owner, Shelf},
+    files::{Entry, Owner, Shelf as Files},
     history::{react, History},
     limits::{Login, LoginGuard, Storage},
     roster::{fold, may_enter, rooms_of, Room, Roster},
@@ -93,6 +94,8 @@ pub struct Newcomer {
     /// The name of their account, whose password they knew.
     pub account: Option<String>,
     pub role: Role,
+    /// Tells the music bot what to do.
+    pub dj: bool,
     /// The file token of the session they had before their connection was lost.
     pub resume: Option<[u8; 16]>,
 }
@@ -101,6 +104,7 @@ pub struct Newcomer {
 struct Standing {
     account: Option<String>,
     role: Role,
+    dj: bool,
 }
 
 pub struct Session {
@@ -120,6 +124,8 @@ pub struct Session {
     /// What the client understands, see [`LEVEL`].
     level: u8,
     pub ip: IpAddr,
+    /// Nobody, but the music bot.
+    bot: bool,
     standing: RwLock<Standing>,
     away: RwLock<Option<String>>,
     pub muted: RwLock<Muted>,
@@ -149,16 +155,21 @@ impl Session {
         self.standing.read().role
     }
 
+    pub fn dj(&self) -> bool {
+        self.standing.read().dj
+    }
+
     pub fn account(&self) -> Option<String> {
         self.standing.read().account.clone()
     }
 
     fn may_enter(&self, room: &Room) -> bool {
         let s = self.standing.read();
-        may_enter(&room.access, s.role, s.account.as_deref())
+        // The bot goes wherever a DJ is.
+        self.bot || may_enter(&room.access, s.role, s.account.as_deref())
     }
 
-    fn refuse(&self) {
+    pub fn refuse(&self) {
         self.tx.send(ServerMsg::Error(NOT_ALLOWED.into()));
     }
 
@@ -267,7 +278,7 @@ pub struct State {
     tables: RwLock<Tables>,
     pub hall: Arc<Hall>,
     pub roster: Roster,
-    files: RwLock<Shelf>,
+    files: RwLock<Files>,
     next_user: AtomicU32,
     last_room: AtomicU32,
     next_file: AtomicU64,
@@ -282,6 +293,9 @@ pub struct State {
     /// the tables.
     talk: Mutex<()>,
     pub shares: Shares,
+    /// What the bot does, since when. Locked after the tables. Without music there is no `shelf`.
+    music: Mutex<Option<(Music, std::time::Instant)>>,
+    shelf: Mutex<Option<Shelf>>,
 }
 
 impl State {
@@ -290,7 +304,7 @@ impl State {
         // What was changed in the app wins over the command line.
         let mut rooms = Some(roster.rooms()).filter(|r| !r.is_empty()).unwrap_or_else(|| rooms_of(&channels));
         Room::arrange(&mut rooms);
-        let files = Shelf::load(&files_dir, &infos(&rooms));
+        let files = Files::load(&files_dir, &infos(&rooms));
         Self {
             started: std::time::Instant::now(),
             history: History::load(&files_dir, history, older, &infos(&rooms), |id| files.files.contains_key(&id)),
@@ -309,12 +323,21 @@ impl State {
             logins: LoginGuard::default(),
             status_file,
             shares: Shares::new(video_kbps),
+            music: Mutex::default(),
+            shelf: Mutex::default(),
         }
     }
 
+    /// At the start nobody is here.
+    pub fn first_status(&self) {
+        self.write_status(&self.tables.write());
+    }
+
     /// Number of connected users. Called under the tables lock, so writes stay in order.
-    pub fn write_status(&self, users: usize) {
+    fn write_status(&self, t: &Tables) {
         if let Some(path) = &self.status_file {
+            // An update need not wait for the music bot.
+            let users = t.sessions.values().filter(|s| !s.bot).count();
             if let Err(e) = std::fs::write(path, users.to_string()) {
                 tracing::warn!("cannot write {}: {e}", path.display());
             }
@@ -322,11 +345,21 @@ impl State {
     }
 
     pub fn add_session(&self, new: Newcomer, tx: Outbox) -> Arc<Session> {
+        self.add(new, tx, None)
+    }
+
+    /// The music bot, in this channel. Nobody reads what it is told.
+    pub fn add_bot(&self, name: &str, channel: ChannelId) -> Arc<Session> {
+        let new = Newcomer { name: name.into(), ip: std::net::Ipv4Addr::LOCALHOST.into(), level: 0, account: None, role: Role::Guest, dj: false, resume: None };
+        self.add(new, Outbox::new().0, Some(channel))
+    }
+
+    fn add(&self, new: Newcomer, tx: Outbox, bot: Option<ChannelId>) -> Arc<Session> {
         let mut t = self.tables.write();
         // Whose connection was lost, but is still here: go on as the same person, unnoticed by the others.
         let before = new.resume.and_then(|token| t.sessions.values().find(|s| s.file_token == token && fold(&s.name) == fold(&new.name)).cloned());
         let id = before.as_ref().map_or_else(|| self.next_user.fetch_add(1, Ordering::Relaxed), |s| s.id);
-        let start = t.start();
+        let start = bot.filter(|id| t.room(*id).is_some()).unwrap_or(t.start());
         let channel = before.as_ref().map_or(start, |s| s.channel.load(Ordering::Relaxed));
         let voice_key: [u8; 32] = rand::random();
         let file_token: [u8; 16] = rand::random();
@@ -344,7 +377,8 @@ impl State {
             tx,
             level,
             ip: new.ip,
-            standing: RwLock::new(Standing { account: new.account, role: new.role }),
+            bot: bot.is_some(),
+            standing: RwLock::new(Standing { account: new.account, role: new.role, dj: new.dj }),
             away: RwLock::new(before.as_ref().and_then(|b| b.away.read().clone())),
             muted: RwLock::new(before.as_ref().map(|b| *b.muted.read()).unwrap_or_default()),
             udp_addr: RwLock::new(None),
@@ -367,7 +401,7 @@ impl State {
         t.members.entry(channel).or_default().push(s.clone());
         self.hall.sessions.write().insert(id, s.clone());
         self.hall.follow(&t, &[channel]);
-        self.write_status(t.sessions.len());
+        self.write_status(&t);
         let mut files: Vec<Entry> = self.files.read().files.values().filter(|f| t.room(f.info.channel).is_some_and(|r| s.may_enter(r))).cloned().collect();
         files.sort_unstable_by_key(|f| f.info.id);
         files.drain(..files.len().saturating_sub(MAX_LISTED));
@@ -413,8 +447,18 @@ impl State {
         if level >= 6 {
             s.tx.send(ServerMsg::About { version: env!("CARGO_PKG_VERSION").into(), up_secs: self.started.elapsed().as_secs() });
         }
+        if level >= 8 && self.shelf.lock().is_some() {
+            for u in t.sessions.values().filter(|u| u.dj()) {
+                s.tx.send(ServerMsg::UserDj { user: u.id, dj: true });
+            }
+            s.tx.send(ServerMsg::Music(self.music_for(&t, &s)));
+            self.send_shelf(&s);
+        }
         self.send_history(&s, channel);
         self.send_shares(&s, channel);
+        if s.dj() && before.is_none() {
+            self.tell_dj(&t, &s);
+        }
         if s.role() != Role::Guest && before.is_none() {
             self.tell_role(&t, &s);
         }
@@ -424,6 +468,69 @@ impl State {
     /// Everybody but themselves.
     fn tell_role(&self, t: &Tables, s: &Session) {
         tell(t.sessions.values().filter(|u| u.level >= 2 && u.id != s.id), &ServerMsg::UserRole { user: s.id, role: s.role() });
+    }
+
+    /// Everybody but themselves, who already know.
+    fn tell_dj(&self, t: &Tables, s: &Session) {
+        tell(t.sessions.values().filter(|u| u.level >= 8 && u.id != s.id), &ServerMsg::UserDj { user: s.id, dj: s.dj() });
+    }
+
+    /// What the bot does now, if it is where they may be.
+    fn music_for(&self, t: &Tables, to: &Session) -> Option<Music> {
+        let (mut music, since) = self.music.lock().clone()?;
+        t.room(music.channel).filter(|r| to.may_enter(r))?;
+        if music.phase == Phase::Playing {
+            music.at_ms = music.at_ms.saturating_add(since.elapsed().as_millis() as u32);
+        }
+        Some(music)
+    }
+
+    fn tell_music(&self, t: &Tables) {
+        for u in t.sessions.values().filter(|u| u.level >= 8) {
+            u.tx.send(ServerMsg::Music(self.music_for(t, u)));
+        }
+    }
+
+    pub fn set_music(&self, music: Option<Music>) {
+        // For reading is enough: whoever comes in meanwhile waits.
+        let t = self.tables.read();
+        *self.music.lock() = music.map(|m| (m, std::time::Instant::now()));
+        self.tell_music(&t);
+    }
+
+    fn send_shelf(&self, to: &Session) {
+        if let Some(shelf) = self.shelf.lock().clone().filter(|_| to.level >= 8 && to.dj()) {
+            to.tx.send(ServerMsg::MusicShelf(shelf));
+        }
+    }
+
+    /// With `None` there is no music from now on. Whoever is here keeps an empty panel until they come back.
+    pub fn set_shelf(&self, shelf: Option<Shelf>) {
+        let t = self.tables.read();
+        let before = std::mem::replace(&mut *self.shelf.lock(), shelf);
+        if before.is_none() {
+            self.tell_music(&t);
+        }
+        t.sessions.values().for_each(|u| self.send_shelf(u));
+    }
+
+    /// Make an account a DJ, or no longer.
+    pub fn set_dj(&self, by: &Session, account: &str, on: bool) {
+        // Also their own: admins decide who plays music, and they may be the ones.
+        if by.role() < Role::Admin {
+            return by.refuse();
+        }
+        let found = self.roster.account(account).map(|(name, ..)| name);
+        let Some(account) = found.filter(|name| self.roster.set_dj(name, on)) else { return by.tx.send(ServerMsg::Error("they need an account for that".into())) };
+        {
+            let t = self.tables.write();
+            for u in t.sessions.values().filter(|u| u.account().as_ref() == Some(&account)) {
+                u.standing.write().dj = on;
+                tell(t.sessions.values().filter(|to| to.level >= 8), &ServerMsg::UserDj { user: u.id, dj: on });
+                self.send_shelf(u);
+            }
+        }
+        self.people(by);
     }
 
     /// Called under the tables lock, so nothing said meanwhile is missing or comes twice.
@@ -466,7 +573,7 @@ impl State {
         }
         self.hall.sessions.write().remove(&s.id);
         self.hall.follow(&t, &[ch]);
-        self.write_status(t.sessions.len());
+        self.write_status(&t);
         self.end_video(&t, s.id, ch);
         tell(t.sessions.values(), &ServerMsg::UserLeft(s.id));
     }
@@ -579,6 +686,10 @@ impl State {
         }
         let rooms = &t.rooms;
         t.members.retain(|id, _| rooms.iter().any(|r| r.id == *id));
+        // Somebody may see it now, or no longer.
+        if self.music.lock().is_some() {
+            self.tell_music(t);
+        }
     }
 
     fn save_rooms(&self, t: &Tables) {
@@ -709,6 +820,10 @@ impl State {
     /// Somebody that `by` may move, kick or ban.
     fn below(&self, by: &Session, user: UserId) -> Option<Arc<Session>> {
         let target = self.session_by_id(user)?;
+        if target.bot {
+            // That is for DJs, whatever else they are.
+            return if by.dj() { Some(target) } else { by.refuse(); None };
+        }
         if !by.role().over(target.role()) {
             by.refuse();
             return None;
@@ -731,6 +846,8 @@ impl State {
     pub fn remove(&self, by: &Session, user: UserId, reason: &str, ban: Option<Option<u32>>) {
         let Some(target) = self.below(by, user) else { return };
         let reason: String = reason.trim().chars().filter(|c| !c.is_control()).take(MAX_REASON_LEN).collect();
+        // There is no keeping out what has no address.
+        let ban = ban.filter(|_| !target.bot);
         if let Some(minutes) = ban {
             let now = now_ms();
             let until_ms = minutes.map(|m| now + u64::from(m) * 60_000);
@@ -757,7 +874,7 @@ impl State {
             return Err("somebody else is here with the same name".into());
         }
         self.roster.add_account(&s.name, hash)?;
-        *s.standing.write() = Standing { account: Some(s.name.clone()), role: Role::Member };
+        *s.standing.write() = Standing { account: Some(s.name.clone()), role: Role::Member, dj: false };
         self.changed(t, &s.name);
         Ok(())
     }
@@ -822,7 +939,15 @@ impl State {
     fn restand(&self, account: &str, role: Option<Role>) {
         let t = self.tables.write();
         for u in t.sessions.values().filter(|u| u.account().as_deref() == Some(account)) {
-            *u.standing.write() = Standing { account: role.map(|_| account.to_string()), role: role.unwrap_or_default() };
+            let mut s = u.standing.write();
+            let was = s.dj;
+            // Without the account they are no DJ either.
+            *s = Standing { account: role.map(|_| account.to_string()), role: role.unwrap_or_default(), dj: was && role.is_some() };
+            let now = s.dj;
+            drop(s);
+            if was != now {
+                tell(t.sessions.values().filter(|to| to.level >= 8), &ServerMsg::UserDj { user: u.id, dj: now });
+            }
         }
         self.changed(t, account);
     }
@@ -849,6 +974,9 @@ impl State {
         }
         let accounts = if to.role() == Role::Admin { self.roster.accounts() } else { Vec::new() };
         to.tx.send(ServerMsg::People { accounts, bans: self.roster.bans(now_ms()) });
+        if to.level >= 8 && to.role() == Role::Admin {
+            to.tx.send(ServerMsg::Djs(self.roster.djs()));
+        }
     }
 
     pub fn chat(&self, s: &Arc<Session>, text: String) {
@@ -994,7 +1122,7 @@ mod tests {
     #[test]
     fn login_works_however_many_files_are_shared() {
         let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, 0, Roster::empty(), 0);
-        let newcomer = |name: &str| Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role: Role::Guest, resume: None };
+        let newcomer = |name: &str| Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role: Role::Guest, dj: false, resume: None };
         let (up, _rx) = Outbox::new();
         let up = state.add_session(newcomer("up"), up);
         let shared = MAX_LISTED as u64 * 3;

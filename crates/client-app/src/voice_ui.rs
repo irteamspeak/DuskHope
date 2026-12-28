@@ -1,12 +1,14 @@
 //! The buttons for our own voice, whatever is wrong with it, and what we share.
 
-use duskhope_client_core::{MicMode, VideoKind};
+use duskhope_client_core::{MicMode, Side, VideoKind};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
     i18n::{problem, tr},
     session::Session,
+    session_ui::Panels,
+    settings::CHOOSE_DEVICES,
     signs,
     theme::{self, Block, CORAL, INK, NIGHT},
     video_ui,
@@ -109,19 +111,30 @@ impl Do {
     }
 
     fn width(self, ui: &Ui, s: &Session, tall: f32, words: bool) -> f32 {
+        let arrow = if self.devices().is_some() { arrow(tall) } else { 0.0 };
         let b = self.block(ui, s, words);
         if b.text.is_empty() {
-            return tall;
+            return tall + arrow;
         }
         // The same for both of its words, so that nothing moves.
         let other = if self == Self::Mute { [tr("Mute"), tr("Unmute")].map(|text| Block { text, ..self.block(ui, s, words) }.width(ui)).into_iter().fold(0.0, f32::max) } else { 0.0 };
-        b.width(ui).max(other) + tall * 0.86
+        b.width(ui).max(other) + tall * 0.86 + arrow
+    }
+
+    /// What its arrow lists, and what that is called.
+    fn devices(self) -> Option<(Side, &'static str)> {
+        match self {
+            Self::Mute if CHOOSE_DEVICES => Some((Side::Input, tr("Choose a microphone"))),
+            Self::Deafen if CHOOSE_DEVICES => Some((Side::Output, tr("Choose speakers"))),
+            _ => None,
+        }
     }
 
     /// True to leave the server.
-    pub fn show(self, ui: &Ui, s: &mut Session, r: Rect) -> bool {
+    pub fn show(self, ui: &Ui, s: &mut Session, panels: &mut Panels, r: Rect) -> bool {
+        let devices = self.devices();
         // Without its word where there is no room for it.
-        let words = r.width() > r.height() * 1.5;
+        let words = r.width() - if devices.is_some() { arrow(r.height()) } else { 0.0 } > r.height() * 1.5;
         let id = match self {
             Self::Mute => "mute",
             Self::Deafen => "deafen",
@@ -129,7 +142,15 @@ impl Do {
             Self::Share(VideoKind::Camera) => "camera",
             Self::Leave => "leave",
         };
-        if !self.block(ui, s, words).show(ui, r, ui.scope_id().with(id)).clicked() {
+        let (block, id) = (self.block(ui, s, words), ui.scope_id().with(id));
+        let button = if let Some((side, name)) = devices {
+            let (button, arrow) = block.split(ui, r, arrow(r.height()), name, id);
+            choose(ui, s, panels, side, &arrow);
+            button
+        } else {
+            block.show(ui, r, id)
+        };
+        if !button.clicked() {
             return false;
         }
         match self {
@@ -143,6 +164,29 @@ impl Do {
     }
 }
 
+/// How wide the arrow in a button is that is so `tall`, if there is one.
+pub fn arrow(tall: f32) -> f32 {
+    if CHOOSE_DEVICES { (tall * 0.64).round() } else { 0.0 }
+}
+
+fn choose(ui: &Ui, s: &Session, panels: &mut Panels, side: Side, button: &egui::Response) {
+    if button.clicked() {
+        // Something may have been plugged in since.
+        panels.devices.look(ui.ctx(), &panels.settings.audio);
+    }
+    let before = panels.settings.clone();
+    egui::Popup::menu(button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).width(300.0).frame(theme::menu_frame()).show(|ui| {
+        NIGHT.wear(ui);
+        ui.set_width(300.0);
+        panels.devices.menu(ui, side, &mut panels.settings.audio);
+    });
+    if panels.settings != before {
+        panels.settings.apply(&s.client, &before);
+        panels.settings.save();
+        ui.ctx().request_repaint();
+    }
+}
+
 /// All of the buttons in a row.
 pub struct Tools {
     all: Vec<(Do, f32)>,
@@ -152,14 +196,14 @@ pub struct Tools {
 impl Tools {
     const GAP: f32 = 8.0;
 
-    /// With their words, if that is not wider than `room`.
+    /// With so many of their words that it is not wider than `room`. That on the microphone goes last.
     pub fn new(ui: &Ui, s: &Session, tall: f32, room: f32) -> Self {
         let mut all = vec![Do::Mute, Do::Deafen];
         all.extend(video_ui::kinds(s).into_iter().map(Do::Share));
         all.push(Do::Leave);
-        let with = |words| Self { all: all.iter().map(|d| (*d, d.width(ui, s, tall, words))).collect(), tall };
-        let words = with(true);
-        if words.width() <= room { words } else { with(false) }
+        let with = |words: &dyn Fn(Do) -> bool| Self { all: all.iter().map(|d| (*d, d.width(ui, s, tall, words(*d)))).collect(), tall };
+        let some: [&dyn Fn(Do) -> bool; 2] = [&|_| true, &|d| d == Do::Mute];
+        some.into_iter().map(with).find(|t| t.width() <= room).unwrap_or_else(|| with(&|_| false))
     }
 
     pub fn width(&self) -> f32 {
@@ -167,10 +211,10 @@ impl Tools {
     }
 
     /// True to leave the server.
-    pub fn show(&self, ui: &Ui, s: &mut Session, mut at: Pos2) -> bool {
+    pub fn show(&self, ui: &Ui, s: &mut Session, panels: &mut Panels, mut at: Pos2) -> bool {
         let mut leave = false;
         for (what, w) in &self.all {
-            leave |= what.show(ui, s, Rect::from_min_size(at, egui::vec2(*w, self.tall)));
+            leave |= what.show(ui, s, panels, Rect::from_min_size(at, egui::vec2(*w, self.tall)));
             at.x += w + Self::GAP;
         }
         leave

@@ -1,0 +1,218 @@
+//! What the music bot gets from elsewhere: files, and from VoiceTeam what a search finds. The addresses of files come
+//! from people, so they must not lead into the network that the server is in.
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+use duskhope_protocol::music::{Source, Wanted, MAX_LINK_LEN};
+use serde::Deserialize;
+use ureq::{
+    config::Config,
+    http::Uri,
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::{DefaultConnector, NextTimeout},
+    },
+    Agent, Error,
+};
+
+use crate::decode::{tidy, MAX_BYTES};
+
+const NOT_FOUND: &str = "the song could not be downloaded";
+/// The most songs that a search shows.
+const MAX_FOUND: usize = 50;
+
+/// Whether an address is one of the open internet.
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || ip.is_documentation() || a == 0 || a >= 240
+                // Shared by providers, for tests of networks, and for protocols.
+                || (a == 100 && (64..128).contains(&b)) || (a == 198 && (18..20).contains(&b)) || (a, b, c) == (192, 0, 0) || (a, b, c) == (192, 88, 99))
+        }
+        IpAddr::V6(ip) => {
+            let s = ip.segments();
+            // Only what is given out at all, and none of it that has an older address in it: that could be any.
+            s[0] & 0xe000 == 0x2000 && s[0] != 0x2002 && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
+        }
+    }
+}
+
+/// Finds only public addresses. It is asked again after every redirect, and what it finds is what is connected to.
+#[derive(Debug)]
+struct Outside(DefaultResolver);
+
+impl Resolver for Outside {
+    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, Error> {
+        let found = self.0.resolve(uri, config, timeout)?;
+        let mut open = self.empty();
+        found.iter().filter(|a: &&SocketAddr| public(a.ip())).for_each(|a| open.push(*a));
+        if open.is_empty() { Err(Error::HostNotFound) } else { Ok(open) }
+    }
+}
+
+fn config(whole: Duration) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    // No proxy from the environment: it would look addresses up by itself.
+    Agent::config_builder().proxy(None).user_agent("DuskHope").max_redirects(5).timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(whole))
+}
+
+/// A file from the internet. Takes a while.
+pub fn download(link: &str) -> Result<Vec<u8>, String> {
+    let agent = Agent::with_parts(config(Duration::from_secs(120)).https_only(true).build(), DefaultConnector::default(), Outside(DefaultResolver::default()));
+    let mut answer = agent.get(link).call().map_err(|e| {
+        // Not the address: it can be a secret.
+        tracing::info!("a song was not downloaded: {e}");
+        NOT_FOUND
+    })?;
+    answer.body_mut().with_config().limit(MAX_BYTES).read_to_vec().map_err(|e| match e {
+        Error::BodyExceedsLimit(_) => "this file is too large to be played".into(),
+        _ => NOT_FOUND.into(),
+    })
+}
+
+/// Whether somebody may give this to the bot.
+pub fn good_link(link: &str) -> bool {
+    link.len() <= MAX_LINK_LEN && link.parse::<Uri>().is_ok_and(|u| u.scheme_str() == Some("https") && u.authority().is_some_and(|a| !a.as_str().contains('@')))
+}
+
+const NO_ANSWER: &str = "the search did not answer, try again in a moment";
+
+/// VoiceTeam's side of the music. `GET` says whether a server has music, `GET ?q=…` looks for songs, and the address of
+/// a song there says where it is right now.
+pub struct Home {
+    address: String,
+    /// Says which server we are.
+    key: String,
+    agent: Agent,
+}
+
+#[derive(Deserialize)]
+struct Found {
+    songs: Vec<FoundSong>,
+}
+
+#[derive(Deserialize)]
+struct FoundSong {
+    title: String,
+    #[serde(default)]
+    artist: String,
+    seconds: Option<f64>,
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct Place {
+    url: String,
+}
+
+impl Home {
+    pub fn new(key: String) -> Self {
+        let mut address = "https://voiceteam.ir/api/duskhope/music".to_string();
+        // For tests, and to work on both sides.
+        if let (true, Ok(other)) = (cfg!(debug_assertions), std::env::var("DUSKHOPE_MUSIC_HOME")) {
+            address = other;
+        }
+        // The key is for nobody else, so it follows no redirect.
+        Self { address, key, agent: config(Duration::from_secs(20)).max_redirects(0).build().into() }
+    }
+
+    fn get<T: serde::de::DeserializeOwned>(&self, address: &str, text: Option<&str>) -> Result<T, Error> {
+        let ask = self.agent.get(address).header("authorization", format!("Bearer {}", self.key));
+        let mut answer = if let Some(text) = text { ask.query("q", text) } else { ask }.call()?;
+        // Also a redirect, which is no error for `ureq`.
+        if answer.status() != 200 {
+            return Err(Error::StatusCode(answer.status().as_u16()));
+        }
+        answer.body_mut().with_config().limit(1 << 20).read_json()
+    }
+
+    /// Whether this server has music. `None` if there is no telling right now.
+    pub fn allows(&self) -> Option<bool> {
+        match self.get::<serde::de::IgnoredAny>(&self.address, None) {
+            Ok(_) => Some(true),
+            Err(Error::StatusCode(401 | 403)) => Some(false),
+            Err(e) => {
+                tracing::debug!("VoiceTeam did not say whether there is music: {e}");
+                None
+            }
+        }
+    }
+
+    /// Whether this is the address of a song that a search found.
+    pub fn has(&self, link: &str) -> bool {
+        let id = link.strip_prefix(&self.address).and_then(|rest| rest.strip_prefix('/'));
+        id.is_some_and(|id| !id.is_empty() && link.len() <= MAX_LINK_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !id.contains(".."))
+    }
+
+    pub fn find(&self, text: &str) -> Result<Vec<Wanted>, String> {
+        self.get(&self.address, Some(text)).map(|found| self.wanted(found)).map_err(|e| {
+            tracing::warn!("the search for songs failed: {e}");
+            NO_ANSWER.into()
+        })
+    }
+
+    fn wanted(&self, found: Found) -> Vec<Wanted> {
+        let song = |s: FoundSong| {
+            let link = format!("{}/{}", self.address, s.id);
+            let title = tidy(&s.title);
+            (self.has(&link) && !title.is_empty()).then(|| Wanted { title, artist: tidy(&s.artist), secs: s.seconds.filter(|s| *s >= 1.0).map(|s| s as u32), source: Source::Link(link) })
+        };
+        found.songs.into_iter().filter_map(song).take(MAX_FOUND).collect()
+    }
+
+    /// The file behind an address. Takes a while.
+    pub fn song(&self, link: &str) -> Result<Vec<u8>, String> {
+        if !self.has(link) {
+            return download(link);
+        }
+        let place: Place = self.get(link, None).map_err(|e| {
+            tracing::info!("a song was not found again: {e}");
+            NOT_FOUND
+        })?;
+        download(&place.url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stays_out_of_our_own_network() {
+        for ip in ["127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fc00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "2001:db8::1", "2001::1", "ff02::1"] {
+            assert!(!public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "2a00:1450:4001::1", "2001:4860:4860::8888"] {
+            assert!(public(ip.parse().unwrap()), "{ip}");
+        }
+        // Whatever way it is written.
+        for link in ["https://127.0.0.1:1/a.mp3", "https://localhost:1/a.mp3", "https://[::1]:1/a.mp3", "http://example.com/a.mp3"] {
+            assert_eq!(download(link).unwrap_err(), NOT_FOUND, "{link}");
+        }
+    }
+
+    #[test]
+    fn takes_only_plain_https_links() {
+        assert!(good_link("https://example.com/a.mp3?x=1") && good_link("https://example.com:8443/a"));
+        for bad in ["http://example.com/a.mp3", "file:///etc/passwd", "https://me:pw@example.com/a.mp3", "a.mp3", "", &format!("https://example.com/{}", "a".repeat(MAX_LINK_LEN))] {
+            assert!(!good_link(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_what_was_found() {
+        let home = Home::new("key".into());
+        let at = |id: &str| format!("https://voiceteam.ir/api/duskhope/music/{id}");
+        let text = r#"{"songs":[{"title":" A\nsong ","artist":"Someone","seconds":200.7,"id":"v1.a-_"},{"title":"B","id":"b","seconds":0},{"title":"C","id":"../users"},{"title":" ","id":"d"}],"more":1}"#;
+        let found = home.wanted(serde_json::from_str(text).unwrap());
+        assert_eq!(found[0].source, Source::Link(at("v1.a-_")));
+        assert_eq!(found.iter().map(|s| (s.title.as_str(), s.artist.as_str(), s.secs)).collect::<Vec<_>>(), [("A song", "Someone", Some(200)), ("B", "", None)]);
+        // The key goes nowhere else.
+        for other in [&at(""), &at("../users"), &at("a/b"), &at("a?b=c"), "https://voiceteam.ir/api/duskhope/musical", "https://voiceteam.ir.example.com/api/duskhope/music/a", "http://voiceteam.ir/api/duskhope/music/a"] {
+            assert!(!home.has(other), "{other}");
+        }
+    }
+}

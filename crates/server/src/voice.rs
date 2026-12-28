@@ -29,18 +29,23 @@ pub struct Speech {
     light_at: Option<Instant>,
 }
 
-pub fn spawn(hall: Arc<Hall>, addr: SocketAddr, workers: usize) -> anyhow::Result<()> {
+/// Returns what the server itself can send with.
+pub fn spawn(hall: Arc<Hall>, addr: SocketAddr, workers: usize) -> anyhow::Result<Port> {
     // SO_REUSEPORT load-balancing across sockets is a Unix feature; Windows uses one socket.
     let workers = if cfg!(unix) { workers } else { 1 };
     // All before the first starts, so that everybody's packets go to the same one from the beginning.
-    let ports = (0..workers).map(|_| bind(addr, workers > 1).map(Port::new)).collect::<Result<Vec<_>, _>>()?;
+    let sockets = (0..workers).map(|_| bind(addr, workers > 1)).collect::<Result<Vec<_>, _>>()?;
+    // One of them for what the server says itself: people take packets from this address only. It is not another
+    // socket, as that would get its share of what comes in.
+    let own = Port::new(sockets[0].try_clone()?);
+    let ports: Vec<Port> = sockets.into_iter().map(Port::new).collect();
     for (i, port) in ports.into_iter().enumerate() {
         // Here, not there: every thread that asks for memory gets a store of its own.
         let (hall, out) = (hall.clone(), Outgoing::with_room());
         std::thread::Builder::new().name(format!("voice-{i}")).stack_size(256 << 10).spawn(move || run(&hall, port, out))?;
     }
     info!("voice relay up on udp {addr} with {workers} worker(s)");
-    Ok(())
+    Ok(own)
 }
 
 fn run(hall: &Hall, mut port: Port, mut out: Outgoing) {
@@ -114,7 +119,7 @@ fn take(hall: &Hall, pkt: &mut [u8], from: SocketAddr, started: Instant, out: &m
 }
 
 /// Pass on what somebody said to everybody else in the channel, as they want it.
-fn speak(hall: &Hall, sess: &Session, said: &Frames, out: &mut Outgoing) {
+pub fn speak(hall: &Hall, sess: &Session, said: &Frames, out: &mut Outgoing) {
     let Some(peers) = hall.members(sess.channel.load(Ordering::Relaxed)) else { return };
     // Those who turned their speakers off would only throw it away.
     let peers = || peers.iter().filter(|p| p.id != sess.id && p.wish() != Wish::Nothing && !p.muted.read().speakers);
