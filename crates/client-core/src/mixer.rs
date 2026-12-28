@@ -10,7 +10,7 @@ use std::{
 
 use duskhope_protocol::{voice::{Frames, Window, MAX_FRAMES}, ShareId, UserId, FRAME_SAMPLES};
 
-use crate::sound::{limit, Player};
+use crate::{level::Leveler, sound::{limit, Player}};
 
 /// Frames to collect before a talk spurt is played, on a connection that is even, and at most.
 const PREBUFFER: usize = 2;
@@ -119,6 +119,7 @@ struct Peer {
     starve: u32,
     last_rx: Instant,
     side: Side,
+    leveler: Leveler,
     jitter: Jitter,
     /// Frames of playback since the first of a talk spurt came.
     waited: usize,
@@ -168,6 +169,7 @@ impl Peer {
             starve: 0,
             last_rx: now,
             side: Side::default(),
+            leveler: Leveler::default(),
             jitter: Jitter::new(now),
             waited: 0,
             depth: 0,
@@ -299,6 +301,8 @@ pub struct Mixer {
     peers: HashMap<UserId, Peer>,
     /// How loud we want people, where that is not 1. Peers come and go with their voice.
     pub(crate) volumes: HashMap<UserId, f32>,
+    /// The music bot, which is as loud as it should be. Its quiet parts are meant to be that.
+    pub(crate) bot: Option<UserId>,
     /// From which side people are heard, -1 to 1, where that is not the middle.
     pub(crate) places: HashMap<UserId, f32>,
     /// What comes with the shared screens that we watch.
@@ -367,6 +371,9 @@ impl Mixer {
                 p.side = Side { pan, ..Default::default() };
             }
             if p.pull(&mut pcm) {
+                if self.bot != Some(*user) {
+                    p.leveler.level(&mut pcm);
+                }
                 // Centre of the constant-power pan law.
                 let gain = std::f32::consts::FRAC_1_SQRT_2 * self.volumes.get(user).copied().unwrap_or(1.0);
                 let (near, far) = if p.side.pan < 0.0 { (0, 1) } else { (1, 0) };

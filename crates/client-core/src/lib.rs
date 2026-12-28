@@ -5,6 +5,7 @@ mod clean;
 mod dusk;
 #[cfg(test)]
 mod files_e2e;
+mod level;
 mod link;
 mod mixer;
 #[cfg(target_os = "linux")]
@@ -773,7 +774,11 @@ impl Client {
     }
 
     pub fn poll_events(&self) -> impl Iterator<Item = Event> + '_ {
-        self.events.try_iter()
+        self.events.try_iter().inspect(|e| {
+            if let Event::Music(m) = e {
+                self.mixer.lock().bot = m.as_ref().map(|m| m.user);
+            }
+        })
     }
 
     /// Only TeamSpeak channels have passwords. Without the right one, [`Event::PasswordNeeded`]
@@ -1390,6 +1395,7 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
     let mut sounds = Coder::new(Kind::Sound);
     let mut light = Coder::new(Kind::Light);
     let mut cleaner = clean::Cleaner::new(played);
+    let mut leveler = level::Leveler::default();
 
     let mut seq: u64 = 0;
     let mut hangover = 0u32;
@@ -1445,7 +1451,11 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
             continue; // microphone frame is late: keep the talk spurt going
         }
         let mut frame = match mic {
-            Some(f) if mic_open => f,
+            Some(mut f) if mic_open => {
+                // Only now: how loud we have to be to be sent is about the microphone itself.
+                leveler.level(&mut f);
+                f
+            }
             _ => vec![0.0; FRAME_SAMPLES],
         };
         if playing {
