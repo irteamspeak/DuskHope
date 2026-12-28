@@ -489,9 +489,10 @@ impl Jukebox {
         let Some(b) = &mut self.bot else { return };
         match ask {
             Ask::Play(id) if b.queue.place(id).is_some() => self.play(id),
-            Ask::Pause(true) if matches!(b.phase, Phase::Playing | Phase::Alone) => b.phase = Phase::Paused,
+            Ask::Pause(true) if matches!(b.phase, Phase::Playing | Phase::Alone | Phase::Loading) => b.phase = Phase::Paused,
             Ask::Pause(false) if b.phase == Phase::Paused => {
-                b.phase = Phase::Playing;
+                // It may have been stopped before it was there.
+                b.phase = if b.tape.is_some() { Phase::Playing } else { Phase::Loading };
                 b.due = Instant::now();
                 b.voice.again();
             }
@@ -608,7 +609,9 @@ impl Jukebox {
                 entry.song.artist = about.artist.unwrap_or_default();
             }
         }
-        b.phase = Phase::Playing;
+        if b.phase == Phase::Loading {
+            b.phase = Phase::Playing;
+        }
         self.tell();
     }
 
@@ -618,8 +621,12 @@ impl Jukebox {
         tracing::info!("a song was left out: {why}");
         b.failed = Some((title, why));
         b.failures += 1;
+        let paused = b.phase == Phase::Paused;
         // Not the same one again and again.
         if b.failures >= FAILURES.min(b.queue.songs.len()) { self.rest() } else { self.go_on(true) }
+        if let Some(b) = self.bot.as_mut().filter(|b| paused && b.phase == Phase::Loading) {
+            b.phase = Phase::Paused;
+        }
         self.tell();
     }
 

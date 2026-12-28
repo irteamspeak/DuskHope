@@ -447,6 +447,9 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("Waiting for the server…", "در انتظار جواب سرور…"),
     ("Use key", "استفاده از کلید"),
     ("Key accepted.", "کلید پذیرفته شد."),
+    ("Is this your server? Paste its key, and you are its admin. You need no password for that.", "این سرور مال توست؟ کلیدش را بچسبان تا ادمینش شوی. برای این کار رمز لازم نیست."),
+    ("This device keeps the password of your new account. Choose your own above to use it on others, too.", "رمز حساب جدیدت روی همین دستگاه ذخیره شد. برای استفاده روی دستگاه‌های دیگر، بالا رمز خودت را انتخاب کن."),
+    ("This connection is not saved. Choose a password above, or you can't come back as admin.", "این اتصال ذخیره نشده است. بالا یک رمز انتخاب کن، وگرنه نمی‌توانی دوباره به‌عنوان ادمین برگردی."),
     ("Your groups: {}", "گروه‌های تو: {}"),
     ("Not saved on this device: the group is lost when you close DuskHope.", "روی این دستگاه ذخیره نشد: با بستن DuskHope گروه از دست می‌رود."),
     // The soundboard

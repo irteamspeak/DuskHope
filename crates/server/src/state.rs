@@ -880,13 +880,14 @@ impl State {
     }
 
     pub fn use_key(&self, s: &Session, key: &str) -> Result<(), String> {
-        let Some(account) = s.account() else { return Err("make an account first".into()) };
         let correct = self.roster.admin_key().is_some_and(|k| crate::ct_eq(k.as_bytes(), key.trim().as_bytes()));
         match self.logins.attempt(s.ip, correct, std::time::Instant::now()) {
             Login::Ok => {}
             Login::Wrong => return Err("The server did not accept this key: it is wrong or has already been used.".into()),
             Login::Blocked => return Err("too many wrong passwords, try again in a minute".into()),
         }
+        // Said last, so that nobody makes one for a key that is wrong.
+        let Some(account) = s.account() else { return Err(duskhope_protocol::NO_ACCOUNT.into()) };
         self.roster.new_admin_key().map_err(|e| e.to_string())?;
         tracing::info!("{account} is an admin now");
         self.roster.set_role(&account, Role::Admin);

@@ -37,7 +37,7 @@ Argon2id hashes in `roster.json` in `--tls-dir` (`/data/tls` in Docker), togethe
 channels. Keep that directory when you move the server.
 
 Until there is an admin, the server prints an **admin key** at startup and keeps it in the file `admin-key`
-in the same directory. Make an account in the app, then enter the key under *Account*. It works once.
+in the same directory. Enter it in the app under *Account*: that also makes an account for your name, if you have none. It works once.
 
 - After an admin has changed the channels in the app, `roster.json` decides, not `DUSKHOPE_CHANNELS`.
 - A ban holds for the account, if there is one, and for the internet address. So it also keeps out others

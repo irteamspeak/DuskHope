@@ -153,7 +153,8 @@ notification shows that you are connected. Swiping the app away ends the call.
 - **Roles**: guest (no account), member, moderator and admin. Moderators can move, kick and ban; admins can
   also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
   their own role or above. The first admin is made with the server's admin key, see
-  [server.md](server.md#accounts-and-roles).
+  [server.md](server.md#accounts-and-roles). Whoever has no account gets one with it: the app makes up a password and
+  saves it. To sign in on another device, choose your own under *Account*.
 - **DJ**: whoever has an account can also be a DJ, whatever their role. Admins choose them in the menu of a person or
   under *Members and bans*, also themselves. Only DJs control the [music](#music).
 - **Channels**: right click one, or press its three dots; yours has them next to its large name. A channel is open to everyone, to members, to

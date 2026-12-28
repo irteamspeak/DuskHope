@@ -427,7 +427,11 @@ impl App {
         if let Some(secret) = self.session.as_mut().and_then(|s| s.new_secret.take()) {
             self.form.account.clone_from(&secret);
             // Unless this connection is not saved.
-            if let Some(id) = self.panels.settings.last.clone() {
+            let id = self.panels.settings.last.clone();
+            if let Some(s) = &mut self.session {
+                s.account.unsaved = id.is_none();
+            }
+            if let Some(id) = id {
                 self.keep(store::account_key(&id), secret);
             }
         }

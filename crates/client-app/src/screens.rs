@@ -510,6 +510,21 @@ fn screens() {
             shot(&mut screen, app, n, None);
             screen.click(app, egui::pos2(600.0, 90.0));
         }
+        {
+            let s = app.session.as_mut().unwrap();
+            let me = s.me;
+            let role = std::mem::replace(&mut s.users.get_mut(&me).unwrap().role, Role::Guest);
+            screen.click(app, egui::pos2(228.0, 664.0));
+            shot(&mut screen, app, "account-guest", None);
+            let s = app.session.as_mut().unwrap();
+            s.users.get_mut(&me).unwrap().role = Role::Admin;
+            s.account.made = true;
+            s.key.answer(Ok(()));
+            shot(&mut screen, app, "account-key", None);
+            let s = app.session.as_mut().unwrap();
+            (s.users.get_mut(&me).unwrap().role, s.account.made) = (role, false);
+            screen.click(app, egui::pos2(600.0, 90.0));
+        }
         for (what, n) in [(Question::People, "people"), (Question::Channel(crate::manage::ChannelForm::new(None)), "channel-form")] {
             let s = app.session.as_mut().unwrap();
             let account = |name: &str, role| AccountInfo { name: name.into(), role };

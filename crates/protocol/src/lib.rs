@@ -80,6 +80,8 @@ pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_REASON_LEN: usize = 80;
 /// Of an account, in characters and in bytes.
 pub const MIN_SECRET_LEN: usize = 8;
+/// The answer to the right admin key from somebody without an account. Servers up to 0.8.1 say it about any key.
+pub const NO_ACCOUNT: &str = "make an account first";
 pub const MAX_SECRET_LEN: usize = 128;
 
 /// What somebody has turned off for themselves.

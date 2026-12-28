@@ -32,6 +32,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls", "jso
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = "0.38.1"
 global-hotkey = "0.11.0"
+rand = "0.10.5"
 keyring = { version = "4.2.0", features = ["v1"] }
 notify-rust = "4.19"
 rfd = "0.18.0"
