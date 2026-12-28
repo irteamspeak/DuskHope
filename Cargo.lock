@@ -1972,6 +1972,7 @@ dependencies = [
  "windows-capture",
  "x11rb",
  "xcap",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -56,7 +56,7 @@ fn text(e: windows::core::Error) -> String {
     e.to_string()
 }
 
-fn made<T: Interface>(make: impl FnOnce(*mut Raw) -> HRESULT) -> Result<T, String> {
+pub fn made<T: Interface>(make: impl FnOnce(*mut Raw) -> HRESULT) -> Result<T, String> {
     let mut raw = std::ptr::null_mut();
     make(&mut raw).ok().map_err(text)?;
     if raw.is_null() {
@@ -64,6 +64,13 @@ fn made<T: Interface>(make: impl FnOnce(*mut Raw) -> HRESULT) -> Result<T, Strin
     }
     // SAFETY: it was made just now, as this type, and is ours.
     Ok(unsafe { T::from_raw(raw) })
+}
+
+/// Says nothing yet. Media Foundation runs once there is one.
+pub fn blank_type() -> Result<IMFMediaType, String> {
+    let lib = library().ok_or("no Media Foundation")?;
+    // SAFETY: it makes an object of this type.
+    made(|to| unsafe { (lib.media_type)(to) })
 }
 
 pub fn open(size: (usize, usize), kbps: u32, fps: u32) -> Result<Box<dyn Chip>, String> {
