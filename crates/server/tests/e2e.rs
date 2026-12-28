@@ -1,4 +1,7 @@
 //! End-to-end: real server process, two raw clients, chat + voice relay + replay protection.
+//!
+//! Every test has a port of its own. They are below 32768, where Linux starts to give ports to outgoing connections:
+//! one of those could otherwise be in the way of a server.
 
 use std::{
     io::{Read, Write},
@@ -116,7 +119,7 @@ fn login(port: u16, name: &str, short: bool) -> Cl {
 
 #[test]
 fn chat_and_voice() {
-    let port = 47_878;
+    let port = 27_878;
     let dir = std::env::temp_dir().join("duskhope-e2e-files");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
@@ -216,7 +219,7 @@ fn all_heard(c: &mut Cl) -> Vec<(bool, Vec<u64>)> {
 
 #[test]
 fn everybody_hears_the_version_that_fits_their_connection() {
-    let port = 47_888;
+    let port = 27_888;
     let dir = std::env::temp_dir().join("duskhope-e2e-versions");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
@@ -284,7 +287,7 @@ fn everybody_hears_the_version_that_fits_their_connection() {
 
 #[test]
 fn plaintext_connection_is_rejected() {
-    let port = 47_879;
+    let port = 27_879;
     let dir = std::env::temp_dir().join("duskhope-e2e-files2");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
@@ -304,7 +307,7 @@ fn plaintext_connection_is_rejected() {
 
 #[test]
 fn server_password() {
-    let port = 47_881;
+    let port = 27_881;
     let dir = std::env::temp_dir().join("duskhope-e2e-files3");
     let _g = Guard(
         Command::new(env!("CARGO_BIN_EXE_duskhope-server"))
@@ -393,7 +396,7 @@ fn upload(port: u16, token: [u8; 16], body: &[u8]) -> bool {
 
 #[test]
 fn generated_password_and_storage_limit_survive_a_restart() {
-    let port = 47_882;
+    let port = 27_882;
     let dir = std::env::temp_dir().join(format!("duskhope-e2e-limits-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -420,7 +423,7 @@ fn generated_password_and_storage_limit_survive_a_restart() {
 
 #[test]
 fn status_file_counts_connected_users() {
-    let port = 47_883;
+    let port = 27_883;
     let dir = std::env::temp_dir().join(format!("duskhope-e2e-status-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let status = dir.join("users");
@@ -437,7 +440,7 @@ fn status_file_counts_connected_users() {
 
 #[test]
 fn files_reach_people_in_other_channels_and_long_messages_are_answered() {
-    let (port, dir) = (47_884, temp("share"));
+    let (port, dir) = (27_884, temp("share"));
     let _server = serve(port, &dir, &["--open"]);
     let (mut lobby, _) = login_as(port, "");
     let (mut other, ServerMsg::Welcome { file_token, .. }) = login_as(port, "") else { panic!("no welcome") };
@@ -456,7 +459,7 @@ fn files_reach_people_in_other_channels_and_long_messages_are_answered() {
 
 #[test]
 fn silent_clients_are_disconnected_but_pinging_ones_stay() {
-    let (port, dir) = (47_885, temp("silent"));
+    let (port, dir) = (27_885, temp("silent"));
     let _server = serve(port, &dir, &["--open", "--idle-secs", "1"]);
     let (mut alive, _) = login_as(port, "");
     let (_silent, ServerMsg::Welcome { user: silent, .. }) = login_as(port, "") else { panic!("no welcome") };
@@ -479,7 +482,7 @@ fn silent_clients_are_disconnected_but_pinging_ones_stay() {
 #[cfg(unix)]
 #[test]
 fn survives_running_out_of_file_descriptors() {
-    let (port, dir) = (47_886, temp("files"));
+    let (port, dir) = (27_886, temp("files"));
     // Fewer than the limit on waiting connections, so that accepting really fails.
     let _server = Guard(
         Command::new("sh")
@@ -501,7 +504,7 @@ fn survives_running_out_of_file_descriptors() {
 
 #[test]
 fn newer_clients_get_history_and_see_who_is_away() {
-    let port = 47_889;
+    let port = 27_889;
     let dir = std::env::temp_dir().join("duskhope-e2e-history");
     let _ = std::fs::remove_dir_all(&dir);
     let start = || {
@@ -608,7 +611,7 @@ fn use_key(s: &mut Tls, key: &str) -> Result<(), String> {
 
 #[test]
 fn accounts_keep_their_name_and_the_admin_key_works_once() {
-    let (port, dir) = (47_890, temp("accounts"));
+    let (port, dir) = (27_890, temp("accounts"));
     let server = serve(port, &dir, &["--open"]);
     let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
     let (mut ali, ali_id, _) = enter(port, "Ali", &Login::default()).unwrap();
@@ -654,7 +657,7 @@ fn accounts_keep_their_name_and_the_admin_key_works_once() {
 
 #[test]
 fn closed_channels_stay_closed() {
-    let (port, dir) = (47_891, temp("closed"));
+    let (port, dir) = (27_891, temp("closed"));
     let _server = serve(port, &dir, &["--open", "--channels", "Lobby,Games"]);
     let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
     let (mut ali, _, ali_token) = enter(port, "ali", &Login::default()).unwrap();
@@ -724,7 +727,7 @@ fn closed_channels_stay_closed() {
 
 #[test]
 fn moderators_move_kick_and_ban_those_below() {
-    let (port, dir) = (47_892, temp("moderate"));
+    let (port, dir) = (27_892, temp("moderate"));
     let _server = serve(port, &dir, &["--open"]);
     let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
     let (mut ali, ali_id, _) = enter(port, "ali", &Login::default()).unwrap();
@@ -765,7 +768,7 @@ fn moderators_move_kick_and_ban_those_below() {
 
 #[test]
 fn a_lost_connection_is_taken_up_again() {
-    let (port, dir) = (47_893, temp("resume"));
+    let (port, dir) = (27_893, temp("resume"));
     let _server = serve(port, &dir, &["--open"]);
     let (mut sara, _, _) = enter(port, "sara", &Login::default()).unwrap();
     let (mut ali, ali_id, token) = enter(port, "ali", &Login::default()).unwrap();
@@ -856,7 +859,7 @@ fn ended(s: &mut Tls, id: u32) {
 
 #[test]
 fn what_is_shared_reaches_the_channel_and_nobody_else() {
-    let (port, dir) = (47_895, temp("video"));
+    let (port, dir) = (27_895, temp("video"));
     let _server = serve(port, &dir, &["--open"]);
     let (mut ali, ali_id, ali_token) = enter(port, "ali", &Login::default()).unwrap();
     let (mut sara, _, sara_token) = enter(port, "sara", &Login::default()).unwrap();
@@ -935,7 +938,7 @@ fn what_is_shared_reaches_the_channel_and_nobody_else() {
 
 #[test]
 fn the_operator_can_turn_sharing_off() {
-    let (port, dir) = (47_896, temp("novideo"));
+    let (port, dir) = (27_896, temp("novideo"));
     let _server = serve(port, &dir, &["--open", "--video-kbps", "0"]);
     let (mut ali, _, token) = enter(port, "ali", &Login::default()).unwrap();
     assert!(video(port, VideoReq::Share { token, kind: VideoKind::Screen }).unwrap_err().contains("turned off"));
@@ -952,7 +955,7 @@ fn the_operator_can_turn_sharing_off() {
 
 #[test]
 fn who_is_slow_holds_up_nobody_and_goes_on_with_a_whole_picture() {
-    let (port, dir) = (47_897, temp("slowvideo"));
+    let (port, dir) = (27_897, temp("slowvideo"));
     let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
     let ((_ali, _, a), (_sara, _, s), (_omid, _, o)) = (enter(port, "ali", &Login::default()).unwrap(), enter(port, "sara", &Login::default()).unwrap(), enter(port, "omid", &Login::default()).unwrap());
     let mut screen = video(port, VideoReq::Share { token: a, kind: VideoKind::Screen }).unwrap();
@@ -991,7 +994,7 @@ fn who_is_slow_holds_up_nobody_and_goes_on_with_a_whole_picture() {
 
 #[test]
 fn the_end_of_a_picture_does_not_wait_for_the_next() {
-    let (port, dir) = (47_899, temp("wholevideo"));
+    let (port, dir) = (27_899, temp("wholevideo"));
     let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
     let ((_ali, _, a), (_sara, _, s)) = (enter(port, "ali", &Login::default()).unwrap(), enter(port, "sara", &Login::default()).unwrap());
     let mut screen = video(port, VideoReq::Share { token: a, kind: VideoKind::Screen }).unwrap();
@@ -1025,7 +1028,7 @@ fn delays(from: &Cl, to: &mut Cl, first: u64, count: u64) -> Vec<Duration> {
 
 #[test]
 fn voice_goes_on_beside_a_share() {
-    let (port, dir) = (47_898, temp("voicevideo"));
+    let (port, dir) = (27_898, temp("voicevideo"));
     let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);
     let (ali, mut sara) = (login(port, "ali", true), login(port, "sara", true));
     let alone = delays(&ali, &mut sara, 10, 100);
@@ -1051,7 +1054,7 @@ fn voice_goes_on_beside_a_share() {
 
 #[test]
 fn messages_can_be_changed_and_found_and_outlive_a_restart() {
-    let (port, dir) = (47_971, temp("changes"));
+    let (port, dir) = (27_971, temp("changes"));
     let args = ["--open", "--channels", "Lobby,Games", "--history", "3"];
     let server = serve(port, &dir, &args);
     let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
@@ -1143,7 +1146,7 @@ fn messages_can_be_changed_and_found_and_outlive_a_restart() {
 
 #[test]
 fn channels_go_inside_others() {
-    let (port, dir) = (47_972, temp("tree"));
+    let (port, dir) = (27_972, temp("tree"));
     let args = ["--open", "--channels", "Lobby,Games,Music"];
     let server = serve(port, &dir, &args);
     let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();

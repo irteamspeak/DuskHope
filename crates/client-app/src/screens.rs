@@ -32,7 +32,7 @@ use crate::{
 
 /// The languages can be drawn at the same time, by two runs with `SCREENS_IN=en` and `SCREENS_IN=fa`.
 fn port() -> u16 {
-    if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 47_932 } else { 47_931 }
+    if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 27_932 } else { 27_931 }
 }
 const ZOOM: f32 = 2.0;
 const PHONE: Vec2 = Vec2::new(390.0, 844.0);
