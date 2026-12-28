@@ -525,7 +525,7 @@ impl Music {
         let Some(link) = self.link.clone() else { return };
         paragraph(ui, tr("Approve it in the browser if the code is the same:"));
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), Sense::hover());
-        ui.painter().rect_filled(r, CornerRadius::same(10), CARD);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD);
         ui.painter().text(r.center(), Align2::CENTER_CENTER, &link.code, theme::semibold(26.0), TEXT);
         ui.horizontal(|ui| {
             if ui.button(tr("Open the page again")).clicked() {
@@ -678,9 +678,9 @@ impl Music {
             });
             let open = TOUCH || (self.drag.is_none() && (row.contains_pointer() || answers.iter().any(|a| a.has_focus())));
             if held {
-                ui.painter().rect(r, CornerRadius::same(8), CARD_HOVER, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+                ui.painter().rect(r, CornerRadius::same(theme::ROUND), CARD_HOVER, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
             } else if open && !TOUCH {
-                ui.painter().rect_filled(r, CornerRadius::same(8), CARD);
+                ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD);
             }
             let grip = if held { ACCENT } else if handle.hovered() { TEXT } else { MUTED };
             ui.painter().text(handle.rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::icons(17.0), grip);
@@ -688,7 +688,7 @@ impl Music {
             if open {
                 for ((symbol, _, on), a) in buttons.iter().zip(&answers) {
                     if *on && (a.hovered() || a.has_focus()) {
-                        ui.painter().rect_filled(a.rect, CornerRadius::same(7), if a.is_pointer_button_down_on() { theme::PRESSED } else { CARD_HOVER });
+                        ui.painter().rect_filled(a.rect, CornerRadius::same(theme::ROUND), if a.is_pointer_button_down_on() { theme::PRESSED } else { CARD_HOVER });
                     }
                     let color = if *on { SUBTLE } else { theme::OUTLINE };
                     ui.painter().text(a.rect.center(), Align2::CENTER_CENTER, *symbol, theme::icons(15.0), color);
@@ -741,7 +741,7 @@ impl Music {
         let failed = self.state.as_ref().filter(|s| s.phase == Phase::Failed).map(|s| explain(s.error.as_deref().unwrap_or_default()));
         let state = self.active().cloned();
         let mut command = None;
-        Frame::new().fill(CARD).corner_radius(CornerRadius::same(12)).inner_margin(12.0).show(ui, |ui| {
+        Frame::new().fill(CARD).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(12.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some(s) = &state else {
                 self.idle(ui, server, here, failed);
@@ -765,7 +765,7 @@ impl Music {
                 None => (tr("Starting…"), ""),
             };
             let at = Pos2::new(r.left(), r.top() + 21.0);
-            paint_song(ui, at, r.width(), (title, theme::semibold(15.0)), (by, theme::regular(12.5), SUBTLE), 10.0);
+            paint_song(ui, at, r.width(), (title, theme::semibold(17.0)), (by, theme::regular(12.5), SUBTLE), 10.0);
 
             if let Some(t) = &s.track {
                 let mut at = s.elapsed;
@@ -825,7 +825,6 @@ impl Music {
         // Boxes and fields have the card's own color by default.
         ui.visuals_mut().widgets.inactive.bg_fill = BG;
         ui.visuals_mut().widgets.hovered.bg_fill = BG;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = BG;
         theme::checkbox(ui, &mut self.options, RichText::new(tr("Server or channel has a password")).size(13.0).color(SUBTLE));
         if self.options {
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.server_password, tr("Server password"), true);
@@ -850,7 +849,7 @@ fn track_row(ui: &mut Ui, t: &Track, action: &str, tip: &str, enabled: bool) -> 
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{tip}: {}", t.title)));
     if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(8), CARD_HOVER);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD_HOVER);
     }
     let mut right = r.right() - 8.0;
     if resp.hovered() {

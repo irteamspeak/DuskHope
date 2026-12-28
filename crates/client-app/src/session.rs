@@ -213,6 +213,7 @@ pub struct Session {
     pub pictures: Pictures,
     pub faces: Faces,
     pub video: crate::video_ui::Video,
+    pub view: crate::channels_ui::View,
     pub facts: Option<Facts>,
     /// Shown large.
     pub viewing: Option<(Source, Option<FileInfo>)>,
@@ -222,6 +223,8 @@ pub struct Session {
     muted_before: Option<bool>,
     /// When the invite link was last copied.
     pub invited: Option<Instant>,
+    /// Everything in the chat of this channel up to then was on the screen, or there before we came.
+    read: (ChannelId, u64),
     /// The newest message we have of each channel, by the server's clock.
     seen: HashMap<ChannelId, u64>,
     pub volumes: Volumes,
@@ -279,11 +282,13 @@ impl Session {
             search: Default::default(),
             pictures: Pictures::default(),
             video: Default::default(),
+            view: Default::default(),
             facts: None,
             viewing: None,
             away_text: String::new(),
             muted_before: None,
             invited: None,
+            read: (ChannelId::MAX, 0),
             seen: HashMap::new(),
             volumes,
             directions: false,
@@ -343,6 +348,11 @@ impl Session {
         self.client.join_channel(channel, self.passwords.get(&channel).cloned());
     }
 
+    /// Whether the password of a channel was typed before, during this connection.
+    pub fn knows_password(&self, channel: ChannelId) -> bool {
+        self.passwords.contains_key(&channel)
+    }
+
     pub fn ask(&mut self, what: Question) {
         self.ask = Some(Ask { what, input: String::new(), focus: true });
     }
@@ -379,11 +389,6 @@ impl Session {
         let lines = old.into_iter().map(|l| self.numbered(l)).collect();
         self.talks.push(Talk { user: Some(user), uid, name: name.to_string(), lines, unread: 0, input: String::new() });
         self.talks.len() - 1
-    }
-
-    /// Our own away message, if we are away.
-    pub fn away(&self) -> Option<&str> {
-        self.users.get(&self.me)?.away.as_deref()
     }
 
     /// Nobody should hear a room whose owner has left, so this mutes too.
@@ -490,6 +495,26 @@ impl Session {
     /// Whether everyone comes into this channel first. On TeamSpeak we don't know.
     pub fn is_start(&self, channel: ChannelId) -> bool {
         self.client.kind == ServerKind::Dusk && self.channels.first().is_some_and(|c| c.id == channel)
+    }
+
+    /// How many messages of others came into the chat of our channel since it was on the screen.
+    pub fn not_read(&mut self) -> usize {
+        let ours = self.my_channel();
+        let lines = self.chat.get(&ours).map_or(&[][..], |l| l);
+        if self.read.0 != ours {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
+            self.read = (ours, lines.last().map_or(0, |l| l.ts_ms).max(now));
+        }
+        let me = self.users.get(&self.me).map_or("", |u| u.name.as_str());
+        lines.iter().rev().take_while(|l| l.ts_ms > self.read.1).filter(|l| !l.system && l.from != me).count()
+    }
+
+    /// The chat is on the screen.
+    pub fn read_all(&mut self) {
+        let ours = self.my_channel();
+        if self.talk.is_none() {
+            self.read = (ours, self.chat.get(&ours).and_then(|l| l.last()).map_or(0, |l| l.ts_ms));
+        }
     }
 
     pub fn my_channel(&self) -> ChannelId {

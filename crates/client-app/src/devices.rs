@@ -68,7 +68,7 @@ impl Devices {
             let size = egui::vec2(ui.available_width(), 28.0);
             let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
             if resp.hovered() {
-                ui.painter().rect_filled(r, 7, theme::CARD_HOVER);
+                ui.painter().rect_filled(r, theme::ROUND, theme::CARD_HOVER);
             }
             let y = r.center().y;
             ui.painter().text(egui::pos2(r.left() + 4.0, y), egui::Align2::LEFT_CENTER, symbol, theme::icons(15.0), color);

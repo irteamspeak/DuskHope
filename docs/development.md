@@ -59,6 +59,8 @@ Some tests need more than this repository, so they only run by name with `-- --i
 `reconnect_e2e.rs`, `people_e2e.rs` and `ts_streams_e2e.rs` (TeamSpeak 6) need a TeamSpeak server and say how to use one. `sees_this_screen` and
 `hears_this_computer` need a real screen, and a computer that plays something. `hears_others_only` needs Linux with `pacat`,
 `hears_the_desktop` a Wayland desktop where somebody presses the keys, and `card_or_processor` compares both encoders.
+`SCREENS=<folder> cargo test --release -p duskhope-client-app screens -- --ignored` draws every screen into pictures, in
+both languages; `SCREENS_IN=en` or `fa` takes only one of them. It needs `cargo build --release -p duskhope-server` first.
 `costs` prints what a second of voice costs the CPU, and `bench/line.sh` lets two clients talk over bad connections.
 
 ## Texts and languages

@@ -1,6 +1,7 @@
 mod archive;
 mod bans;
 mod bidi;
+mod channels_ui;
 mod chat_ui;
 #[cfg(not(target_os = "android"))]
 mod desktop;
@@ -45,6 +46,7 @@ mod tray;
 mod update;
 mod server_info;
 mod video_ui;
+mod voice_ui;
 
 use std::{
     collections::HashMap,
@@ -77,12 +79,14 @@ struct Form {
     save: bool,
     /// Where the address came from, if from a link.
     invite: Option<Invite>,
+    /// [`Profile::id`] of the saved connection that this is to become.
+    replaces: Option<String>,
 }
 
 impl Default for Form {
     fn default() -> Self {
         let empty = String::new;
-        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None }
+        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None, replaces: None }
     }
 }
 
@@ -101,6 +105,7 @@ struct App {
     form: Form,
     /// The user pressed Connect with a required field still empty: show which.
     show_missing: bool,
+    home: login::Home,
     error: Option<String>,
     notice: Option<String>,
     /// The connection being made, and the form it was started with: the one on screen can change.
@@ -138,6 +143,7 @@ impl App {
             selected: None,
             form: Form::default(),
             show_missing: false,
+            home: Default::default(),
             error: None,
             notice: None,
             pending: None,
@@ -163,8 +169,10 @@ impl App {
             watched: true,
             updates: update::check(ctx.clone()),
         };
-        if !app.profiles.is_empty() {
-            app.select(0);
+        // As on the server that we were on last.
+        let last = app.profiles.iter().position(|p| Some(p.id()) == app.panels.settings.last).unwrap_or_default();
+        if let Some(p) = app.profiles.get(last) {
+            app.home = login::Home::of(&p.nickname);
         }
         app
     }
@@ -179,6 +187,7 @@ impl App {
             nickname: p.nickname,
             save: true,
             invite: None,
+            replaces: None,
         };
         self.selected = Some(i);
         self.show_missing = false;
@@ -186,8 +195,7 @@ impl App {
     }
 
     fn new_connection(&mut self) {
-        // People usually keep their nickname from server to server.
-        self.form = Form { nickname: std::mem::take(&mut self.form.nickname), ..Default::default() };
+        self.form = Form { nickname: self.home.me.clone(), ..Default::default() };
         self.selected = None;
         self.show_missing = false;
         self.error = None;
@@ -212,6 +220,7 @@ impl App {
             self.start_connect();
         } else {
             self.fill_in(invite);
+            self.home.form = true;
         }
     }
 
@@ -312,13 +321,26 @@ impl App {
         self.form = Form { invite: None, ..f.clone() };
         self.selected = None;
         self.returning = None;
+        if self.home.me.is_empty() {
+            self.home.me = f.nickname.clone();
+        }
+        self.home.arrived();
         let mut last = None;
         if f.save {
             let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
             let id = p.id();
-            match self.profiles.iter().position(|q| q.id() == id) {
+            let replaced = f.replaces.filter(|was| *was != id);
+            let at = |id: &String| self.profiles.iter().position(|q| q.id() == *id);
+            match replaced.as_ref().and_then(at).or_else(|| at(&id)) {
                 Some(i) => self.profiles[i] = p,
                 None => self.profiles.push(p),
+            }
+            // It may have become the same as another one.
+            let mut there = false;
+            self.profiles.retain(|q| q.id() != id || !std::mem::replace(&mut there, true));
+            for old in replaced.into_iter().flat_map(|was| [store::account_key(&was), was]) {
+                self.passwords.remove(&old);
+                self.keys.delete(old);
             }
             self.selected = self.profiles.iter().position(|q| q.id() == id);
             store::save(&self.profiles);
@@ -373,6 +395,7 @@ impl App {
                     if !login::may_pass(&e) || self.returning.as_ref().is_some_and(|r| r.tries >= RETRIES) {
                         self.returning = None;
                     }
+                    self.home.form |= login::wants_form(&e);
                     self.error = Some(e);
                 }
             }
@@ -561,8 +584,7 @@ impl App {
         // The window reaches under the status bar and the keyboard; the app stays between them.
         #[cfg(target_os = "android")]
         let ui = &mut {
-            let color = if self.session.is_some() && self.panels.page.is_none() { theme::PANEL } else { theme::BG };
-            ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, color);
+            ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, theme::BG);
             ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()))
         };
         match &mut self.session {

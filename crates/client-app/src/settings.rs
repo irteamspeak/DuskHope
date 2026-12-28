@@ -13,7 +13,7 @@ use crate::{
     mirror,
     session_ui::{Panels, NARROW},
     store::Settings,
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, MUTED, PANEL, SUBTLE, TEXT},
+    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, INK, MUTED, PANEL, SUBTLE, TEXT},
     update::{State, Updates},
 };
 
@@ -100,12 +100,12 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
                 if narrow {
                     for s in Section::all() {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(s.look().1).font(theme::semibold(16.0)));
+                        ui.label(RichText::new(s.look().1).font(theme::semibold(22.0)));
                         content(ui, s, panels, client, updates);
                         ui.add_space(12.0);
                     }
                 } else {
-                    ui.label(RichText::new(section.look().1).font(theme::semibold(20.0)));
+                    ui.label(RichText::new(section.look().1).font(theme::semibold(30.0)));
                     ui.add_space(4.0);
                     content(ui, section, panels, client, updates);
                 }
@@ -146,7 +146,7 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
 fn title(ui: &mut Ui) -> bool {
     ui.horizontal_centered(|ui| {
         let back = theme::icon_button(ui, icon::ARROW_LEFT, tr("Back"), TEXT).clicked();
-        ui.label(RichText::new(tr("Settings")).font(theme::semibold(16.0)));
+        ui.label(RichText::new(tr("Settings")).font(theme::semibold(18.0)));
         back
     })
     .inner
@@ -154,16 +154,16 @@ fn title(ui: &mut Ui) -> bool {
 
 fn tab(ui: &mut Ui, section: Section, chosen: &mut Section) {
     let (symbol, name) = section.look();
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
     let on = *chosen == section;
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, name));
     if on || resp.hovered() || resp.has_focus() {
-        let fill = if resp.is_pointer_button_down_on() { theme::PRESSED } else if on { CARD_HOVER } else { CARD };
-        ui.painter().rect_filled(r, CornerRadius::same(9), fill);
+        let fill = if on { TEXT } else if resp.is_pointer_button_down_on() { theme::PRESSED } else { CARD };
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), fill);
     }
     let y = r.center().y;
-    ui.painter().text(Pos2::new(r.left() + 12.0, y), Align2::LEFT_CENTER, symbol, theme::icons(18.0), if on { ACCENT } else { MUTED });
-    theme::paint_line(ui, Pos2::new(r.left() + 40.0, y), name, if on { theme::semibold(14.0) } else { theme::regular(14.0) }, if on { TEXT } else { SUBTLE }, r.width() - 50.0);
+    ui.painter().text(Pos2::new(r.left() + 12.0, y), Align2::LEFT_CENTER, symbol, theme::icons(18.0), if on { INK } else { MUTED });
+    theme::paint_line(ui, Pos2::new(r.left() + 40.0, y), name, if on { theme::semibold(14.0) } else { theme::regular(14.0) }, if on { INK } else { SUBTLE }, r.width() - 50.0);
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         *chosen = section;
     }
@@ -311,7 +311,7 @@ fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Opt
                 Some(k) => k.clone(),
                 None => tr("Set a hotkey").to_string(),
             };
-            let button = egui::Button::new(RichText::new(text).size(13.0).color(if waits { ACCENT } else { TEXT })).fill(CARD);
+            let button = egui::Button::new(RichText::new(text).size(13.0).color(if waits { ACCENT } else { TEXT }));
             let button = ui.add_sized([160.0, 32.0], button);
             button.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, what.name()));
             if button.clicked() {
@@ -345,7 +345,7 @@ fn delete_chats(ui: &mut Ui) -> bool {
     let id = ui.scope_id().with("delete chats");
     let step: Step = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut next = step;
-    let button = |ui: &mut Ui, text, color| ui.add(egui::Button::new(theme::with_icon(icon::TRASH, text, 14.0, color)).fill(CARD)).clicked();
+    let button = |ui: &mut Ui, text, color| ui.add(egui::Button::new(theme::with_icon(icon::TRASH, text, 14.0, color))).clicked();
     ui.horizontal_wrapped(|ui| match step {
         Step::Offer if button(ui, tr("Delete saved chats"), TEXT) => next = Step::Ask,
         Step::Ask => {
@@ -375,7 +375,7 @@ fn hint(ui: &mut Ui, text: &str) {
 }
 
 fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(PANEL).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+    Frame::new().fill(PANEL).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -386,7 +386,7 @@ fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
     const SWITCH: Vec2 = Vec2::new(40.0, 22.0);
     let id = ui.scope_id().with(("switch", name));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
-    let frame = Frame::new().fill(if hovered { CARD } else { PANEL }).corner_radius(CornerRadius::same(11)).inner_margin(Margin::symmetric(14, 12));
+    let frame = Frame::new().fill(if hovered { CARD } else { PANEL }).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12));
     let r = frame.show(ui, |ui| {
         let width = ui.available_width();
         ui.set_width(width);
@@ -412,7 +412,7 @@ fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
         ui.painter().rect_stroke(track, CornerRadius::same(11), egui::Stroke::new(1.0, theme::OUTLINE), egui::StrokeKind::Inside);
     }
     let x = egui::lerp(track.left() + 11.0..=track.right() - 11.0, t);
-    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, SUBTLE.lerp_to_gamma(theme::INK, t));
+    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, SUBTLE.lerp_to_gamma(INK, t));
 }
 
 /// How loud the microphone is, and on the same scale the marker from which on it is sent.
