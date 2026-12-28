@@ -29,6 +29,7 @@ mod notify;
 #[cfg(not(target_os = "android"))]
 mod overlay;
 mod pictures;
+mod report;
 #[cfg(test)]
 mod screens;
 mod search;
@@ -673,7 +674,7 @@ fn see_through() -> bool {
 
 /// Start the UI. Desktop `main` and Android `android_main` both come through here.
 pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
-    tracing_subscriber::fmt::init();
+    report::start();
     #[cfg(not(target_os = "android"))]
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(not(target_os = "android"))]
@@ -684,6 +685,7 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
         }
         link.into_iter().for_each(|l| invite::opened(l));
     }
+    report::keep();
     #[cfg(not(target_os = "android"))]
     if store::Settings::load().overlay && overlay::possible() {
         // Asked for only when needed: not every graphics driver does it well.

@@ -91,6 +91,14 @@ struct Args {
     /// for everyone who watches; 0 turns it off (also DUSKHOPE_VIDEO_KBPS).
     #[arg(long, env = "DUSKHOPE_VIDEO_KBPS", default_value_t = 4000)]
     video_kbps: u32,
+    /// Kilobits per second that may go to everyone who watches something, together; 0 is as much as it takes
+    /// (also DUSKHOPE_VIDEO_TOTAL_KBPS). Those who share send less when many watch. Voice does not count.
+    #[arg(long, env = "DUSKHOPE_VIDEO_TOTAL_KBPS", default_value_t = 0)]
+    video_total_kbps: u32,
+    /// How many people may be connected; 0 is any number (also DUSKHOPE_MAX_USERS). Admins always get in,
+    /// and the music bot takes no place.
+    #[arg(long, env = "DUSKHOPE_MAX_USERS", default_value_t = 0)]
+    max_users: usize,
     /// Set by VoiceTeam on the servers that it hosts, for the music bot. Without it there is none.
     #[arg(long, env = "DUSKHOPE_MUSIC_KEY", hide = true, hide_env_values = true)]
     music_key: Option<String>,
@@ -133,6 +141,8 @@ async fn serve() -> anyhow::Result<()> {
     }
     let mut state = State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, args.older, roster, args.video_kbps);
     state.call(&args.name);
+    state.max_users = args.max_users;
+    state.shares.limit(args.video_total_kbps);
     let state = Arc::new(state);
     state.first_status();
 
@@ -321,7 +331,14 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (outbox, mut rx) = Outbox::new();
     let overflow = outbox.overflow.clone();
-    let session = state.add_session(new, outbox);
+    let session = match state.add_session(new, outbox) {
+        Ok(session) => session,
+        Err(why) => {
+            let _ = wr.write_all(&encode_frame(&ServerMsg::Error(why.into()))?).await;
+            let _ = wr.shutdown().await;
+            anyhow::bail!("{name}: {why}");
+        }
+    };
     info!("{peer}: {name} logged in as #{}", session.id);
 
     let mut writer = tokio::spawn(async move {

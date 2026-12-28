@@ -1024,6 +1024,69 @@ fn who_is_slow_holds_up_nobody_and_goes_on_with_a_whole_picture() {
 }
 
 #[test]
+fn all_who_watch_share_one_limit() {
+    let (port, dir) = (27_861, temp("totalvideo"));
+    // A megabyte per second.
+    let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000", "--video-total-kbps", "8000"]);
+    let ((_ali, _, a), (_sara, _, s), (_omid, _, o)) = (enter(port, "ali", &Login::default()).unwrap(), enter(port, "sara", &Login::default()).unwrap(), enter(port, "omid", &Login::default()).unwrap());
+    let mut screen = video(port, VideoReq::Share { token: a, kind: VideoKind::Screen }).unwrap();
+    let eyes = [s, o].map(|token| video(port, VideoReq::Watch { token, id: 1 }).unwrap());
+    noted(&mut screen, "both", |n| n.viewers == 2);
+    let started = std::time::Instant::now();
+    let seen = eyes.map(|mut e| std::thread::spawn(move || (0..30).map(|_| look(&mut e).expect("a picture").1.len()).sum::<usize>()));
+    for n in 0..30 {
+        show(&mut screen, n == 0, &[7; 100_000]);
+        noted(&mut screen, "it arrived", |note| note.arrived > n);
+    }
+    let seen = seen.map(|t| t.join().unwrap());
+    // Six megabytes in all, the first of them at once.
+    let took = started.elapsed();
+    assert_eq!(seen, [3_000_000; 2], "nobody misses any");
+    assert!(took > Duration::from_millis(4500) && took < Duration::from_secs(9), "{took:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_so_many_can_watch_within_the_limit() {
+    let (port, dir) = (27_862, temp("fewviewers"));
+    let _server = serve(port, &dir, &["--open", "--video-total-kbps", "200"]);
+    let ((_ali, _, a), (_sara, _, s), (_omid, _, o)) = (enter(port, "ali", &Login::default()).unwrap(), enter(port, "sara", &Login::default()).unwrap(), enter(port, "omid", &Login::default()).unwrap());
+    let mut screen = video(port, VideoReq::Share { token: a, kind: VideoKind::Screen }).unwrap();
+    let watch = |token| video(port, VideoReq::Watch { token, id: 1 });
+    let first = watch(s).unwrap();
+    assert!(watch(o).unwrap_err().contains("too many"));
+    let again = watch(s).expect("the same person again");
+    drop((first, again));
+    noted(&mut screen, "nobody", |n| n.viewers == 0);
+    watch(o).expect("there is room now");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_full_server_says_so_and_still_lets_admins_in() {
+    let (port, dir) = (27_863, temp("full"));
+    let _server = serve(port, &dir, &["--open", "--max-users", "2"]);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut boss, ..) = enter(port, "boss", &Login::default()).unwrap();
+    register(&mut boss, "correct horse");
+    use_key(&mut boss, &key).unwrap();
+    drop(boss);
+    std::thread::sleep(Duration::from_millis(300));
+    let (_ali, _, token) = enter(port, "ali", &Login::default()).unwrap();
+    let (sara, ..) = enter(port, "sara", &Login::default()).unwrap();
+    assert_eq!(enter(port, "omid", &Login::default()).unwrap_err(), "the server is full");
+    enter(port, "ali", &Login { resume: Some(token), ..Default::default() }).expect("only comes back");
+    let (boss, ..) = enter(port, "boss", &with_secret("correct horse")).expect("an admin");
+    drop((sara, boss));
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while enter(port, "omid", &Login::default()).is_err() {
+        assert!(std::time::Instant::now() < end, "still full");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_end_of_a_picture_does_not_wait_for_the_next() {
     let (port, dir) = (27_899, temp("wholevideo"));
     let _server = serve(port, &dir, &["--open", "--video-kbps", "1000000"]);

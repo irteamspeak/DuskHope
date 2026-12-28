@@ -18,6 +18,8 @@ services:
       DUSKHOPE_OLDER: ${DUSKHOPE_OLDER:-10000}
       # Most kbit/s for each shared screen, and that again for everyone who watches it. 0 turns sharing off.
       DUSKHOPE_VIDEO_KBPS: ${DUSKHOPE_VIDEO_KBPS:-4000}
+      DUSKHOPE_VIDEO_TOTAL_KBPS: ${DUSKHOPE_VIDEO_TOTAL_KBPS:-0}
+      DUSKHOPE_MAX_USERS: ${DUSKHOPE_MAX_USERS:-0}
     volumes:
       - duskhope-data:/data
 volumes:
