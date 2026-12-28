@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::Context;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
-use duskhope_protocol::{Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, Role};
+use duskhope_protocol::{Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, Look, Quality, Role};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,9 @@ struct Account {
     /// Tells the music bot what to do.
     #[serde(default)]
     dj: bool,
+    /// See [`crate::looks`].
+    #[serde(default)]
+    picture: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -38,7 +41,7 @@ struct Ban {
     account: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Room {
     pub id: ChannelId,
     pub name: String,
@@ -46,6 +49,11 @@ pub struct Room {
     /// The channel it is in.
     #[serde(default)]
     pub parent: Option<ChannelId>,
+    #[serde(default)]
+    pub quality: Quality,
+    /// Whoever does nothing for so many minutes is moved here.
+    #[serde(default)]
+    pub idle: Option<u16>,
 }
 
 impl Room {
@@ -86,6 +94,8 @@ struct Saved {
     channels: Vec<Room>,
     /// What an admin called the server in the app. `None`: what the command line says.
     name: Option<String>,
+    /// The picture of the server, see [`crate::looks`].
+    banner: Option<String>,
 }
 
 pub struct Roster {
@@ -94,12 +104,7 @@ pub struct Roster {
     inner: Mutex<Saved>,
 }
 
-/// Names that look the same are the same.
-pub fn fold(name: &str) -> String {
-    let invisible = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
-    let name: String = name.chars().filter(|c| !invisible(*c)).collect();
-    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
+pub use duskhope_protocol::text::same_name as fold;
 
 /// Slow on purpose: call it where that does no harm.
 pub fn hash(secret: &str) -> anyhow::Result<String> {
@@ -146,6 +151,11 @@ impl Roster {
         }
     }
 
+    /// Where the pictures are.
+    pub fn album(&self) -> PathBuf {
+        if self.path.as_os_str().is_empty() { PathBuf::new() } else { self.path.with_file_name("looks") }
+    }
+
     pub fn admin_key(&self) -> Option<String> {
         let key = std::fs::read_to_string(&self.key_path).ok()?;
         Some(key.trim().to_string()).filter(|k| !k.is_empty())
@@ -175,7 +185,7 @@ impl Roster {
         if saved.accounts.len() >= MAX_ACCOUNTS {
             return Err("this server takes no more accounts");
         }
-        saved.accounts.push(Account { name: name.into(), secret, role: Role::Member, dj: false });
+        saved.accounts.push(Account { name: name.into(), secret, role: Role::Member, dj: false, picture: None });
         self.save(&saved);
         Ok(())
     }
@@ -198,6 +208,35 @@ impl Roster {
 
     pub fn set_dj(&self, name: &str, dj: bool) -> bool {
         self.change(name, |a| a.dj = dj)
+    }
+
+    /// Which picture an account has, or the server.
+    pub fn look(&self, what: &Look) -> Option<String> {
+        let saved = self.inner.lock();
+        match what {
+            Look::Person(name) => saved.accounts.iter().find(|a| fold(&a.name) == fold(name))?.picture.clone(),
+            Look::Banner => saved.banner.clone(),
+        }
+    }
+
+    /// Everybody's by the name of their account, and that of the server.
+    pub fn looks(&self) -> (Vec<(String, String)>, Option<String>) {
+        let saved = self.inner.lock();
+        let people = saved.accounts.iter().filter_map(|a| Some((a.name.clone(), a.picture.clone()?))).collect();
+        (people, saved.banner.clone())
+    }
+
+    /// False if the account is gone.
+    pub fn set_look(&self, what: &Look, picture: Option<String>) -> bool {
+        match what {
+            Look::Person(name) => self.change(name, |a| a.picture = picture),
+            Look::Banner => {
+                let mut saved = self.inner.lock();
+                saved.banner = picture;
+                self.save(&saved);
+                true
+            }
+        }
     }
 
     pub fn djs(&self) -> Vec<String> {
@@ -282,7 +321,7 @@ pub fn may_enter(access: &Access, role: Role, account: Option<&str>) -> bool {
 
 /// The channels from the command line, until somebody changes them in the app.
 pub fn rooms_of(channels: &[ChannelInfo]) -> Vec<Room> {
-    channels.iter().map(|c| Room { id: c.id, name: c.name.clone(), access: Access::Everyone, parent: None }).collect()
+    channels.iter().map(|c| Room { id: c.id, name: c.name.clone(), ..Default::default() }).collect()
 }
 
 #[cfg(test)]
@@ -313,7 +352,7 @@ mod tests {
 
     #[test]
     fn channels_inside_others_follow_them() {
-        let room = |id, parent| Room { id, name: id.to_string(), access: Access::Everyone, parent };
+        let room = |id, parent| Room { id, name: id.to_string(), parent, ..Default::default() };
         let mut rooms = vec![room(1, None), room(2, None), room(3, Some(1)), room(4, Some(3)), room(5, Some(1)), room(6, Some(99))];
         assert_eq!((Room::depth(&rooms, 1), Room::depth(&rooms, 4)), (Some(0), Some(2)));
         assert!(Room::within(&rooms, 4, 1) && Room::within(&rooms, 4, 4) && !Room::within(&rooms, 1, 4));
@@ -354,7 +393,7 @@ mod tests {
         r.add_account("Ali", "hash".into()).unwrap();
         assert!(r.add_account("ali ", "x".into()).is_err());
         assert!(r.set_role("Ali", Role::Admin) && r.set_dj("Ali", true) && !r.set_dj("Sara", true));
-        r.set_rooms(&[Room { id: 7, name: "Staff".into(), access: Access::Only(vec!["Ali".into()]), parent: None }]);
+        r.set_rooms(&[Room { id: 7, name: "Staff".into(), access: Access::Only(vec!["Ali".into()]), ..Default::default() }]);
         let r = Roster::load(&dir).unwrap();
         assert_eq!(r.admin_key().unwrap(), key);
         assert_eq!(r.account("ALI").unwrap(), ("Ali".into(), "hash".into(), Role::Admin, true));

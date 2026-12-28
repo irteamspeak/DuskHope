@@ -6,14 +6,14 @@ use std::{
         atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering},
         Arc,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use duskhope_protocol::{
     music::{Music, Phase, Shelf},
     video::{ShareInfo, VideoKind},
-    voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
-    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN, MAX_SERVER_NAME_LEN,
+    voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, Look, OldLine, Quality, Role, ServerMsg, Setup, ShareId, UserId,
+    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_IDLE_MINUTES, MAX_NAME_LEN, MAX_POKE_LEN, MAX_REASON_LEN, MAX_SERVER_NAME_LEN,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
@@ -22,6 +22,7 @@ use crate::{
     files::{Entry, Owner, Shelf as Files},
     history::{react, History},
     limits::{Login, LoginGuard, Storage},
+    looks::Album,
     roster::{fold, may_enter, rooms_of, Room, Roster},
     video::{Share, Shares, MAX_SHARES},
     voice::Speech,
@@ -129,6 +130,11 @@ pub struct Session {
     standing: RwLock<Standing>,
     away: RwLock<Option<String>>,
     pub muted: RwLock<Muted>,
+    /// When they last did something themselves, and [`Session::voices`] then.
+    active: Mutex<(Instant, u32)>,
+    /// When they last poked somebody, and when they last changed a picture.
+    pokes: Pace,
+    looks: Pace,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
     /// Which packets came (replay protection), and which probes, which are counted apart.
@@ -137,7 +143,37 @@ pub struct Session {
     pub out_seq: AtomicU64,
 }
 
+/// Keeps somebody from doing the same again at once.
+#[derive(Default)]
+struct Pace(Mutex<Option<Instant>>);
+
+impl Pace {
+    fn ready(&self, after: Duration) -> bool {
+        let mut last = self.0.lock();
+        let ready = last.is_none_or(|t| t.elapsed() >= after);
+        if ready {
+            *last = Some(Instant::now());
+        }
+        ready
+    }
+}
+
 impl Session {
+    /// They did something.
+    pub fn touch(&self) {
+        *self.active.lock() = (Instant::now(), self.voices.load(Ordering::Relaxed));
+    }
+
+    /// For how long they have neither done nor said anything.
+    fn idle(&self, now: Instant) -> Duration {
+        let mut active = self.active.lock();
+        let voices = self.voices.load(Ordering::Relaxed);
+        if active.1 != voices {
+            *active = (now, voices);
+        }
+        now.saturating_duration_since(active.0)
+    }
+
     pub fn dialect(&self) -> Dialect {
         self.dialect.load(Ordering::Relaxed).into()
     }
@@ -181,6 +217,15 @@ impl Session {
     /// What the client understands, see [`LEVEL`].
     pub fn level(&self) -> u8 {
         self.level
+    }
+
+    /// Tell them of all channels.
+    fn show_rooms(&self, rooms: &[Room]) {
+        self.tx.send(self.view(rooms));
+        if self.level >= 11 {
+            let unusual = rooms.iter().filter(|r| r.quality != Quality::default() || r.idle.is_some());
+            self.tx.send(ServerMsg::SetUps(unusual.map(|r| Setup { channel: r.id, quality: r.quality, idle: r.idle }).collect()));
+        }
     }
 
     fn view(&self, rooms: &[Room]) -> ServerMsg {
@@ -304,6 +349,7 @@ pub struct State {
     /// What the bot does, since when. Locked after the tables. Without music there is no `shelf`.
     music: Mutex<Option<(Music, std::time::Instant)>>,
     shelf: Mutex<Option<Shelf>>,
+    pub album: Album,
 }
 
 impl State {
@@ -319,6 +365,7 @@ impl State {
             talk: Mutex::default(),
             tables: RwLock::new(Tables { rooms, ..Default::default() }),
             hall: Arc::default(),
+            album: Album::new(roster.album()),
             roster,
             files: RwLock::new(files),
             next_user: AtomicU32::new(1),
@@ -418,6 +465,9 @@ impl State {
             standing: RwLock::new(Standing { account: new.account, role: new.role, dj: new.dj }),
             away: RwLock::new(before.as_ref().and_then(|b| b.away.read().clone())),
             muted: RwLock::new(before.as_ref().map(|b| *b.muted.read()).unwrap_or_default()),
+            active: Mutex::new((before.as_ref().map_or_else(Instant::now, |b| b.active.lock().0), 0)),
+            pokes: Pace::default(),
+            looks: Pace::default(),
             udp_addr: RwLock::new(None),
             came: Mutex::default(),
             out_seq: AtomicU64::new(0),
@@ -463,7 +513,7 @@ impl State {
             }
         }
         if level >= 2 {
-            s.tx.send(s.view(&t.rooms));
+            s.show_rooms(&t.rooms);
             for u in t.sessions.values().filter(|u| u.role() != Role::Guest) {
                 s.tx.send(ServerMsg::UserRole { user: u.id, role: u.role() });
             }
@@ -487,6 +537,10 @@ impl State {
         let name = self.name.read().clone();
         if level >= 9 && !name.is_empty() {
             s.tx.send(ServerMsg::Name(name));
+        }
+        if level >= 11 {
+            let (people, banner) = self.roster.looks();
+            s.tx.send(ServerMsg::Looks { people, banner });
         }
         if level >= 8 && self.shelf.lock().is_some() {
             for u in t.sessions.values().filter(|u| u.dj()) {
@@ -717,7 +771,7 @@ impl State {
     /// where they may not be.
     fn settle(&self, t: &mut Tables) {
         for u in t.sessions.values().filter(|u| u.level >= 2) {
-            u.tx.send(u.view(&t.rooms));
+            u.show_rooms(&t.rooms);
         }
         let start = t.start();
         let stay = |u: &Session| t.room(u.channel.load(Ordering::Relaxed)).is_some_and(|r| u.may_enter(r));
@@ -766,12 +820,13 @@ impl State {
     }
 
     /// Change a channel, or make one. `parent` is the channel that it is to be in; without one it stays where it is.
-    pub fn put_channel(&self, by: &Session, id: Option<ChannelId>, name: &str, access: Access, parent: Option<Option<ChannelId>>) {
+    /// `setup`: how good voices sound there, and after how many minutes idle people are moved there.
+    pub fn put_channel(&self, by: &Session, id: Option<ChannelId>, name: &str, access: Access, parent: Option<Option<ChannelId>>, setup: Option<(Quality, Option<u16>)>) {
         if by.role() < Role::Admin {
             return by.refuse();
         }
         let mut t = self.tables.write();
-        if let Err(e) = self.try_put(&mut t, id, name, access, parent) {
+        if let Err(e) = self.try_put(&mut t, id, name, access, parent, setup) {
             return by.tx.send(ServerMsg::Error(e.into()));
         }
         Room::arrange(&mut t.rooms);
@@ -779,12 +834,16 @@ impl State {
         self.settle(&mut t);
     }
 
-    fn try_put(&self, t: &mut Tables, id: Option<ChannelId>, name: &str, access: Access, parent: Option<Option<ChannelId>>) -> Result<(), &'static str> {
+    fn try_put(&self, t: &mut Tables, id: Option<ChannelId>, name: &str, access: Access, parent: Option<Option<ChannelId>>, setup: Option<(Quality, Option<u16>)>) -> Result<(), &'static str> {
         const GONE: &str = "this channel is not there any more";
         if id.is_none() && t.rooms.len() >= MAX_CHANNELS {
             return Err("this server has no room for more channels");
         }
         let (name, access) = self.check_room(t, id, name, access)?;
+        let setup = setup.map(|(quality, idle)| (quality, idle.map(|m| m.clamp(1, MAX_IDLE_MINUTES))));
+        if id == Some(t.start()) && setup.is_some_and(|(_, idle)| idle.is_some()) {
+            return Err("everyone starts in the first channel, so idle people can't be moved there");
+        }
         let before = match id {
             Some(id) => t.room(id).ok_or(GONE)?.parent,
             None => None,
@@ -807,15 +866,23 @@ impl State {
                 return Err("a channel can't be in there");
             }
         }
+        if setup.is_some_and(|(_, idle)| idle.is_some()) {
+            // There is one such channel.
+            t.rooms.iter_mut().for_each(|r| r.idle = None);
+        }
         if let Some(room) = t.rooms.iter_mut().find(|r| Some(r.id) == id) {
             (room.name, room.access, room.parent) = (name, access, parent);
+            if let Some((quality, idle)) = setup {
+                (room.quality, room.idle) = (quality, idle);
+            }
             return Ok(());
         }
         // Never one that was used in this run: files and moves may still name it.
         let highest = t.rooms.iter().map(|r| r.id).max().unwrap_or(0);
         let id = self.last_room.fetch_max(highest, Ordering::Relaxed).max(highest) + 1;
         self.last_room.store(id, Ordering::Relaxed);
-        t.rooms.push(Room { id, name, access, parent });
+        let (quality, idle) = setup.unwrap_or_default();
+        t.rooms.push(Room { id, name, access, parent, quality, idle });
         Ok(())
     }
 
@@ -877,9 +944,140 @@ impl State {
         let mut t = self.tables.write();
         match t.room(to) {
             // Moderators don't get to look into channels that are closed to them this way either.
-            Some(room) if target.may_enter(room) && by.may_enter(room) => self.place(&mut t, &target, to),
+            Some(room) if target.may_enter(room) && by.may_enter(room) => {
+                // Not to be moved away again at once.
+                target.touch();
+                self.place(&mut t, &target, to);
+            }
             Some(_) => by.tx.send(ServerMsg::Error("this channel is not open to them".into())),
             None => {}
+        }
+    }
+
+    /// Move those who have done nothing for a while to the channel for that, if there is one.
+    pub fn move_idle(&self, now: Instant) {
+        let place = |t: &Tables| t.rooms.iter().find_map(|r| Some((r.clone(), Duration::from_secs(u64::from(r.idle?) * 60))));
+        // Most have none, and need no lock that others wait for.
+        if place(&self.tables.read()).is_none() {
+            return;
+        }
+        let mut t = self.tables.write();
+        let Some((room, after)) = place(&t) else { return };
+        let gone = |s: &Session| {
+            if s.bot || s.channel.load(Ordering::Relaxed) == room.id || s.idle(now) < after {
+                return false;
+            }
+            // Whoever shows or watches something is there, and says nothing.
+            if self.shares.busy(s.id) {
+                s.touch();
+                return false;
+            }
+            s.may_enter(&room)
+        };
+        let all: Vec<Arc<Session>> = t.sessions.values().filter(|s| gone(s)).cloned().collect();
+        for s in all {
+            self.place(&mut t, &s, room.id);
+            s.tx.send(ServerMsg::Error("you did nothing for a while, so you were moved here".into()));
+        }
+    }
+
+    /// Somebody else who can be written to.
+    fn reach(&self, t: &Tables, by: &Session, user: UserId) -> Result<Arc<Session>, &'static str> {
+        let to = t.sessions.get(&user).filter(|u| u.id != by.id).ok_or("they are not here any more")?;
+        if to.bot {
+            return Err("the music bot reads no messages");
+        }
+        if to.level < 11 {
+            return Err("they need a newer version of DuskHope for that");
+        }
+        Ok(to.clone())
+    }
+
+    /// Nothing of it is kept.
+    pub fn private(&self, by: &Session, to: UserId, text: String) {
+        let t = self.tables.read();
+        let to = match self.reach(&t, by, to) {
+            Ok(to) => to,
+            Err(e) => return by.tx.send(ServerMsg::Error(e.into())),
+        };
+        // Both see what they write each other in the same order.
+        let _talk = self.talk.lock();
+        let ts_ms = now_ms();
+        by.tx.send(ServerMsg::Private { with: to.id, name: to.name.clone(), from: by.id, text: text.clone(), ts_ms });
+        to.tx.send(ServerMsg::Private { with: by.id, name: by.name.clone(), from: by.id, text, ts_ms });
+    }
+
+    pub fn poke(&self, by: &Session, user: UserId, text: &str) {
+        let to = match self.reach(&self.tables.read(), by, user) {
+            Ok(to) => to,
+            Err(e) => return by.tx.send(ServerMsg::Error(e.into())),
+        };
+        if !by.pokes.ready(Duration::from_secs(3)) {
+            return by.tx.send(ServerMsg::Error("you are sending too fast".into()));
+        }
+        let text = text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_POKE_LEN).collect();
+        to.tx.send(ServerMsg::Poked { from: by.id, name: by.name.clone(), text });
+    }
+
+    pub fn may_set_look(&self, by: &Session, what: &Look) -> Result<(), &'static str> {
+        match what {
+            Look::Banner if by.role() == Role::Admin => Ok(()),
+            Look::Person(name) if by.account().is_some_and(|a| fold(&a) == fold(name)) => Ok(()),
+            Look::Person(_) if by.account().is_none() => Err(duskhope_protocol::NO_ACCOUNT),
+            _ => Err(NOT_ALLOWED),
+        }
+    }
+
+    pub fn set_look(&self, by: &Session, what: &Look, picture: &[u8]) -> Result<(), &'static str> {
+        // Again: it took a while to come.
+        self.may_set_look(by, what)?;
+        // Everybody downloads it.
+        if !by.looks.ready(Duration::from_secs(5)) {
+            return Err("you are sending too fast");
+        }
+        let _change = self.album.change.lock();
+        let name = self.album.add(what, picture)?;
+        self.put_look(what, Some(name));
+        Ok(())
+    }
+
+    pub fn drop_look(&self, by: &Session, what: &Look) {
+        let above = |name: &str| self.roster.account(name).is_some_and(|(_, _, role, _)| by.role().over(role));
+        if self.may_set_look(by, what).is_err() && !matches!(what, Look::Person(name) if above(name)) {
+            return by.refuse();
+        }
+        self.change_look(what, None);
+    }
+
+    fn change_look(&self, what: &Look, picture: Option<String>) {
+        let _change = self.album.change.lock();
+        self.put_look(what, picture);
+    }
+
+    /// While nothing else is changed in the album.
+    fn put_look(&self, what: &Look, picture: Option<String>) {
+        // By the name as it is in the account.
+        let what = match what {
+            Look::Person(name) => match self.roster.account(name) {
+                Some((name, ..)) => Look::Person(name),
+                None => return,
+            },
+            Look::Banner => Look::Banner,
+        };
+        let before = {
+            // Whoever comes in now is told either this, or the new one at once.
+            let t = self.tables.write();
+            let before = self.roster.look(&what);
+            if before == picture || !self.roster.set_look(&what, picture.clone()) {
+                return;
+            }
+            tell(t.sessions.values().filter(|u| u.level >= 11), &ServerMsg::LookChanged { what, picture });
+            before
+        };
+        // Two can have the same.
+        let (people, banner) = self.roster.looks();
+        if let Some(old) = before.filter(|old| banner.as_ref() != Some(old) && people.iter().all(|(_, p)| p != old)) {
+            self.album.remove(&old);
         }
     }
 
@@ -954,6 +1152,8 @@ impl State {
         if by.role() < Role::Admin || by.account().as_deref() == Some(account) {
             return by.refuse();
         }
+        let picture = Look::Person(account.into());
+        self.change_look(&picture, None);
         if self.roster.drop_account(account) {
             {
                 // Whoever takes the name next must not come in with it.
@@ -1159,6 +1359,50 @@ mod tests {
         let names = |list: &[&str]| channels(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()).into_iter().map(|c| c.name).collect::<Vec<_>>();
         assert_eq!(names(&[" Lobby ", "", "Squad 1"]), ["Lobby", "Squad 1"]);
         assert_eq!(names(&[""]), DEFAULT_CHANNELS);
+    }
+
+    #[test]
+    fn who_does_nothing_is_moved_away() {
+        let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, 0, Roster::empty(), 1000);
+        let come = |name: &str, role| {
+            let (tx, rx) = Outbox::new();
+            let new = Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role, dj: false, resume: None };
+            (state.add_session(new, tx).unwrap(), rx)
+        };
+        let (admin, _a) = come("admin", Role::Admin);
+        let (quiet, _q) = come("quiet", Role::Guest);
+        let (talks, _t) = come("talks", Role::Guest);
+        let (shows, _s) = come("shows", Role::Guest);
+        let bot = state.add_bot("Music", 0);
+        let at = |s: &Session| s.channel.load(Ordering::Relaxed);
+        let set = |id, access, idle| state.put_channel(&admin, Some(id), &format!("c{id}"), access, None, Some((Quality::High, idle)));
+        let later = |minutes: u64| Instant::now() + Duration::from_secs(minutes * 60);
+
+        state.move_idle(later(999));
+        assert_eq!(at(&quiet), 0, "nobody asked for it");
+        set(0, Access::Everyone, Some(5));
+        assert!(state.tables.read().rooms.iter().all(|r| r.idle.is_none()), "everyone starts there");
+        set(3, Access::Everyone, Some(5));
+        set(4, Access::Everyone, Some(10));
+        assert_eq!(state.tables.read().rooms.iter().map(|r| r.idle).collect::<Vec<_>>(), [None, None, None, None, Some(10)]);
+        // Older apps don't know of it, and leave it as it is.
+        state.put_channel(&admin, Some(4), "AFK", Access::Everyone, Some(None), None);
+        assert_eq!((state.tables.read().rooms[4].idle, state.tables.read().rooms[4].quality), (Some(10), Quality::High));
+
+        state.move_idle(later(9));
+        assert_eq!(at(&quiet), 0);
+        let _share = state.start_share(&shows, VideoKind::Screen).unwrap();
+        talks.voices.fetch_add(1, Ordering::Relaxed);
+        state.move_idle(later(11));
+        assert_eq!([&admin, &quiet, &talks, &shows, &bot].map(|s| at(s)), [4, 4, 0, 0, 0]);
+        // Back, and that was something they did.
+        quiet.touch();
+        state.move_user(&quiet, 1);
+        state.move_idle(later(9));
+        assert_eq!(at(&quiet), 1);
+        set(4, Access::Moderators, Some(10));
+        state.move_idle(later(11));
+        assert_eq!(at(&quiet), 1, "they may not be there");
     }
 
     #[test]
