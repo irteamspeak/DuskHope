@@ -82,6 +82,9 @@ On TeamSpeak servers there are more signs, all of them in words in the menu of t
 Where you can't speak yourself, a notice above the chat says so, with a button to ask. Those who
 may let others speak see the request in the chat, and do it from the menu of the person.
 
+The app makes quiet voices louder by itself, up to 18 dB: yours before it is sent, and those of others when you hear them,
+whatever program they use. It leaves the music bot as it is.
+
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
 
 You hear a short sound when you come into a channel, and others when somebody comes into yours or leaves
