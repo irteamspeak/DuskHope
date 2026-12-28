@@ -731,7 +731,11 @@ pub fn ask_to_switch(ctx: &egui::Context, from: &str, to: &str) -> Option<bool> 
 fn question(ctx: &egui::Context, s: &mut Session) {
     let Some(mut ask) = s.ask.take() else { return };
     if matches!(ask.what, Question::Server) {
-        s.ask = server_info::dialog(ctx, s).then_some(ask);
+        match server_info::dialog(ctx, s) {
+            server_info::Then::Stay => s.ask = Some(ask),
+            server_info::Then::Close => {}
+            server_info::Then::Rename => manage::start(s, Question::Rename),
+        }
         return;
     }
     if manage::is_ours(&ask.what) {

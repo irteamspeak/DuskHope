@@ -165,6 +165,7 @@ notification shows that you are connected. Swiping the app away ends the call.
   moderators, or only to the people you choose. The first one is always open, because everyone starts there.
   Channels can be inside others, up to four deep: pick **Inside of** when you edit one, or *Add a channel inside*.
   Everyone may enter a channel that is open to them, whatever it is inside of. Deleting one deletes those inside it.
+- **The server's name**: click it, then *Rename the server*. From 0.8.5 on, on both sides.
 - **Move, kick and ban**: click a person. *Members and bans*, under *Account*, is where bans are lifted.
 
 When the connection breaks, or you go from Wi-Fi to mobile data, the app connects again by itself and you

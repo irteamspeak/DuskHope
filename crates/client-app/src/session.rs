@@ -125,6 +125,8 @@ pub enum Question {
     DropLine { id: LineId, file: bool },
     DropFile { file: FileInfo },
     People,
+    /// What the server is to be called.
+    Rename,
 }
 
 impl ChatLine {
@@ -218,6 +220,8 @@ pub struct Session {
     pub facts: Option<Facts>,
     /// What the server says it is called, until it is taken.
     pub named: Option<String>,
+    /// What it is called itself, whatever it is in our list.
+    pub server_name: String,
     /// Shown large.
     pub viewing: Option<(Source, Option<FileInfo>)>,
     /// What to say about being away.
@@ -289,6 +293,7 @@ impl Session {
             view: Default::default(),
             facts: None,
             named: None,
+            server_name: String::new(),
             viewing: None,
             away_text: String::new(),
             muted_before: None,
@@ -808,7 +813,10 @@ impl Session {
             }
             Event::Transfer(_) => {}
             Event::Facts(f) => self.facts = Some(f),
-            Event::ServerName(name) => self.named = Some(name),
+            Event::ServerName(name) => {
+                self.server_name.clone_from(&name);
+                self.named = Some(name);
+            }
             Event::ShareStarted(_) | Event::ShareEnded(_) => crate::video_ui::news(&mut self.video, &ev),
         }
     }
