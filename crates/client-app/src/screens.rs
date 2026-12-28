@@ -562,6 +562,10 @@ fn screens() {
             s.people = Some((vec![account("Amir", Role::Admin), account("Sara", Role::Moderator), account("Navid", Role::Member)], Vec::new()));
             shot(&mut screen, app, n, None);
         }
+        let s = app.session.as_mut().unwrap();
+        s.server_name = "Night Raiders".into();
+        crate::manage::start(s, Question::Rename);
+        shot(&mut screen, app, "rename", None);
         app.session.as_mut().unwrap().ask = None;
         // A sound of ours counts as talking.
         let clip = Clip::load(&tone(&dir)).unwrap();

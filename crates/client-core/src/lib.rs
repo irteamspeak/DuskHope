@@ -169,6 +169,8 @@ pub struct Rights {
     pub let_speak: bool,
     /// Change who has which role, and who may enter which channel (DuskHope).
     pub roles: bool,
+    /// Give the server another name (DuskHope).
+    pub rename: bool,
     /// Those that we may give and take (TeamSpeak).
     pub groups: Vec<Group>,
 }
@@ -211,6 +213,8 @@ pub enum Manage {
     /// Let an account control the music bot, or no longer.
     SetDj { account: String, on: bool },
     DropAccount(String),
+    /// Give the server another name.
+    Rename(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -881,10 +885,11 @@ impl Client {
 
     pub fn rights(&self) -> Rights {
         match &self.net {
-            Net::Dusk(_) => {
+            Net::Dusk(n) => {
                 let role = *self.shared.role.lock();
+                let rename = role == Role::Admin && n.level.load(Ordering::Relaxed) >= 10;
                 let (admin, staff) = (role == Role::Admin, role >= Role::Moderator);
-                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, ..Default::default() }
+                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, rename, ..Default::default() }
             }
             Net::Ts(_) => self.shared.rights.lock().clone(),
         }
@@ -913,6 +918,8 @@ impl Client {
             Manage::SetDj { account, on } => ClientMsg::SetDj { account, on },
             Manage::DropAccount(account) => ClientMsg::DropAccount(account),
             Manage::People => ClientMsg::People,
+            Manage::Rename(_) if !self.rights().rename => return,
+            Manage::Rename(name) => ClientMsg::Rename(name),
             Manage::Group { .. } | Manage::LiftBan(_) | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
         });
     }

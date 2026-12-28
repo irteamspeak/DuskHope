@@ -318,6 +318,7 @@ impl Powers {
             ask_to_speak: self.may("b_client_request_talker"),
             let_speak: self.may("b_client_set_flag_talker"),
             roles: false,
+            rename: false,
             groups: groups.into_iter().map(|g| Group { id: g.id.0, name: g.name.clone() }).collect(),
         }
     }
@@ -396,7 +397,7 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             cmd.write_arg("client_is_talker", &u8::from(speak));
             ("could not change who may speak", cmd)
         }
-        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::People => return None,
+        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::Rename(_) | Manage::People => return None,
     })
 }
 

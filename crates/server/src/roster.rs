@@ -84,6 +84,8 @@ struct Saved {
     next_ban: u32,
     /// Empty until somebody changes a channel: until then they come from the command line.
     channels: Vec<Room>,
+    /// What an admin called the server in the app. `None`: what the command line says.
+    name: Option<String>,
 }
 
 pub struct Roster {
@@ -216,6 +218,16 @@ impl Roster {
 
     pub fn rooms(&self) -> Vec<Room> {
         self.inner.lock().channels.clone()
+    }
+
+    pub fn name(&self) -> Option<String> {
+        self.inner.lock().name.clone()
+    }
+
+    pub fn set_name(&self, name: &str) {
+        let mut saved = self.inner.lock();
+        saved.name = Some(name.into());
+        self.save(&saved);
     }
 
     pub fn set_rooms(&self, rooms: &[Room]) {

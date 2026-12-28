@@ -449,6 +449,7 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 }
                 ClientMsg::Around(id) => state.around(&session, id),
                 ClientMsg::DropFile(id) => state.drop_file(&session, id),
+                ClientMsg::Rename(name) => state.rename(&session, &name),
                 ClientMsg::SetDj { account, on } => state.set_dj(&session, &account, on),
                 ClientMsg::Music(_) if !session.dj() => session.refuse(),
                 ClientMsg::Music(ask) => {

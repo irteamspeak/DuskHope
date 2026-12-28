@@ -3,7 +3,7 @@
 
 use duskhope_client_core::{
     Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Manage, Rights, Role, ServerKind, UserInfo, MAX_DEPTH, MAX_NAME_LEN,
-    MAX_REASON_LEN, MIN_SECRET_LEN,
+    MAX_REASON_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN,
 };
 use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
@@ -401,6 +401,13 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 ui.add(egui::Label::new(RichText::new(tr("It is gone for everyone.")).size(12.5).color(MUTED)).wrap());
                 (Some(tr("Delete")), DANGER)
             }
+            Question::Rename => {
+                title(ui, tr("Rename the server"));
+                ui.add(egui::Label::new(RichText::new(tr("Everyone here sees this name, unless they gave the server one of their own.")).size(12.5).color(MUTED)).wrap());
+                done |= field(ui, "server", &mut ask.input, tr("Server name"), false, &mut ask.focus);
+                shorten(&mut ask.input, MAX_SERVER_NAME_LEN);
+                (Some(tr("Save")), TEXT)
+            }
             Question::People => {
                 match s.client.kind {
                     ServerKind::Dusk => people(ui, s, &mut out),
@@ -429,7 +436,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
     if cancel || moved || modal.should_close() {
         return None;
     }
-    if !done || (matches!(ask.what, Question::Channel(_)) && ask.input.trim().is_empty()) {
+    if !done || (matches!(ask.what, Question::Channel(_) | Question::Rename) && ask.input.trim().is_empty()) {
         return Some(ask);
     }
     let reason = ask.input.trim().to_string();
@@ -437,6 +444,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
         Question::Kick { user } => s.client.manage(Manage::Kick { user, reason }),
         Question::Ban { user, minutes } => s.client.manage(Manage::Ban { user, reason, minutes }),
         Question::Channel(form) => s.client.manage(form.wish(&ask.input)),
+        Question::Rename => s.client.manage(Manage::Rename(reason)),
         Question::DropChannel { channel } => s.client.manage(Manage::DropChannel(channel)),
         Question::DropLine { id, .. } => s.client.drop_line(id),
         Question::DropFile { file } => s.client.drop_file(file.id),
@@ -687,6 +695,7 @@ pub fn start(s: &mut Session, what: Question) {
     }
     let name = match &what {
         Question::Channel(ChannelForm { id: Some(id), .. }) => s.channels.iter().find(|c| c.id == *id).map(|c| c.name.clone()),
+        Question::Rename => Some(crate::invite::clean(&s.server_name, MAX_SERVER_NAME_LEN)),
         _ => None,
     };
     s.ask(what);

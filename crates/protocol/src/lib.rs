@@ -72,7 +72,8 @@ pub struct OldLine {
 /// * 7: voice for slow connections, see [`voice`], and [`ServerMsg::Packed`]
 /// * 8: the music bot and its DJs, see [`music`]
 /// * 9: what the server is called
-pub const LEVEL: u8 = 9;
+/// * 10: giving it another name
+pub const LEVEL: u8 = 10;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -282,6 +283,8 @@ pub enum ClientMsg {
     Music(music::Ask),
     /// Make an account a DJ, or no longer. As an admin, also our own.
     SetDj { account: String, on: bool },
+    /// Level 10. What the server is called from now on, as an admin.
+    Rename(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,7 +367,7 @@ pub enum ServerMsg {
     MusicShelf(music::Shelf),
     /// To [`music::Ask::Find`].
     SongsFound { text: String, songs: Result<Vec<music::Wanted>, String> },
-    /// Level 9, after the welcome where the server has a name.
+    /// Level 9, after the welcome where the server has a name, and whenever it gets another.
     Name(String),
 }
 

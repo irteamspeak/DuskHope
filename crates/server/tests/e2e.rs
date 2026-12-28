@@ -462,6 +462,35 @@ fn a_server_tells_its_name_to_those_who_know_what_that_is() {
 }
 
 #[test]
+fn an_admin_gives_the_server_another_name_and_it_stays() {
+    let (port, dir) = (27_957, temp("rename"));
+    let args = ["--open", "--name", "First"];
+    let server = serve(port, &dir, &args);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let name = |s: &mut Tls| next(s, |m| if let ServerMsg::Name(n) = m { Some(n) } else { None });
+    let (mut ali, ..) = enter(port, "ali", &Login::default()).unwrap();
+    let (mut eve, ..) = enter(port, "eve", &Login::default()).unwrap();
+    assert_eq!((name(&mut ali), name(&mut eve)), ("First".into(), "First".into()));
+
+    say(&mut eve, ClientMsg::Rename("Mine".into()));
+    assert!(error(&mut eve).contains("not allowed"));
+    register(&mut ali, "correct horse");
+    use_key(&mut ali, &key).unwrap();
+    say(&mut ali, ClientMsg::Rename(" \u{7} ".into()));
+    assert!(error(&mut ali).contains("needs a name"));
+    say(&mut ali, ClientMsg::Rename(format!(" شب\n{} ", "x".repeat(99))));
+    let new = format!("شب{}", "x".repeat(58));
+    assert_eq!((name(&mut ali), name(&mut eve)), (new.clone(), new.clone()));
+
+    // What was said at the start does not come back.
+    drop((ali, eve, server));
+    let _server = serve(port, &dir, &args);
+    let (mut late, ..) = enter(port, "late", &Login::default()).unwrap();
+    assert_eq!(name(&mut late), new);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn files_reach_people_in_other_channels_and_long_messages_are_answered() {
     let (port, dir) = (27_884, temp("share"));
     let _server = serve(port, &dir, &["--open"]);

@@ -9,7 +9,7 @@ and `DUSKHOPE_PASSWORD`. After editing it, run `docker compose up -d`. Shared fi
 certificate live in a Docker volume and survive updates.
 
 `DUSKHOPE_NAME` (or `--name`) is what the server is called in the app, for people who gave it no name of their own.
-Without it they see its address.
+Without it they see its address. Once an admin renames the server in the app, that name counts, also after a restart.
 
 Without Docker: `cargo run --release -p duskhope-server`. `--help` lists every option. The server runs
 one UDP socket per CPU core (`SO_REUSEPORT`).

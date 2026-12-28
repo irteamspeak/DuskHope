@@ -780,6 +780,10 @@ mod tests {
         run(&mut s, &mut truth, 2.0, Do::Click(tr("Use key")));
         assert!(s.key.accepted() && s.users[&s.me].role == Role::Admin);
         let secret = s.new_secret.take().expect("a password to keep");
+        assert!(s.client.rights().rename);
+        s.client.manage(Manage::Rename("Night Raiders".into()));
+        run(&mut s, &mut truth, 1.0, Do::Nothing);
+        assert_eq!((s.server_name.as_str(), s.named.as_deref()), ("Night Raiders", Some("Night Raiders")));
         s.client.manage(Manage::SetDj { account: "Amir".into(), on: true });
         // A minute of silence.
         let bytes = 60 * 16_000u32;

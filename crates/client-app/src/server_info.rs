@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use duskhope_client_core::{ServerKind, TlsTrust};
+use duskhope_client_core::{ServerKind, TlsTrust, MAX_SERVER_NAME_LEN};
 use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::{
     format,
     i18n::{tr, trf},
+    invite,
     session::Session,
     theme::{self, GREEN, MUTED, SUBTLE, TEXT},
 };
@@ -63,17 +64,29 @@ fn row(ui: &mut Ui, label: &str, value: &str, copy: bool) {
     });
 }
 
-/// False once it is closed.
-pub fn dialog(ctx: &egui::Context, s: &Session) -> bool {
-    let mut close = false;
+/// What to do next.
+#[derive(PartialEq, Debug)]
+pub enum Then {
+    Stay,
+    Close,
+    Rename,
+}
+
+pub fn dialog(ctx: &egui::Context, s: &Session) -> Then {
+    let (mut close, mut rename) = (false, false);
     let modal = egui::Modal::new(egui::Id::unique("server")).frame(theme::menu_frame()).show(ctx, |ui| {
         ui.set_width(WIDTH);
         ui.spacing_mut().item_spacing.y = 10.0;
         let title = theme::line(ui, &s.title, theme::semibold(18.0), TEXT, WIDTH);
         ui.label(title);
-        let height = (ctx.content_rect().height() - 170.0).max(120.0);
+        let height = (ctx.content_rect().height() - 220.0).max(120.0);
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             let facts = s.facts.as_ref();
+            let own = invite::clean(&s.server_name, MAX_SERVER_NAME_LEN);
+            if !own.is_empty() && own != s.title {
+                // It has another name in our list.
+                row(ui, tr("Name"), &own, false);
+            }
             row(ui, tr("Address"), &s.address, true);
             let name = if s.client.kind == ServerKind::TeamSpeak { "TeamSpeak" } else { "DuskHope" };
             let mut software = name.to_string();
@@ -111,9 +124,17 @@ pub fn dialog(ctx: &egui::Context, s: &Session) -> bool {
                 row(ui, tr("Welcome message"), welcome.trim(), false);
             }
         });
+        if s.client.rights().rename {
+            let text = theme::with_icon(icon::PENCIL_SIMPLE, tr("Rename the server"), 14.0, TEXT);
+            rename = ui.add_sized([WIDTH, 40.0], egui::Button::new(text)).clicked();
+        }
         close = ui.add_sized([WIDTH, 40.0], egui::Button::new(tr("Close"))).clicked();
     });
-    !close && !modal.should_close()
+    match (rename, close || modal.should_close()) {
+        (true, _) => Then::Rename,
+        (_, true) => Then::Close,
+        _ => Then::Stay,
+    }
 }
 
 #[cfg(test)]

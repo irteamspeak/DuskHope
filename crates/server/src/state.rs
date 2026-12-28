@@ -273,6 +273,10 @@ pub fn channels(names: &[String]) -> Vec<ChannelInfo> {
     names.into_iter().take(MAX_CHANNELS).enumerate().map(|(i, name)| ChannelInfo { id: i as u32, name }).collect()
 }
 
+fn server_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_SERVER_NAME_LEN).collect()
+}
+
 pub struct State {
     started: std::time::Instant,
     tables: RwLock<Tables>,
@@ -288,7 +292,7 @@ pub struct State {
     /// How many people may be here. 0: any number.
     pub max_users: usize,
     /// What the server is called. Empty: nothing.
-    name: String,
+    name: RwLock<String>,
     pub storage: Storage,
     pub logins: LoginGuard,
     status_file: Option<PathBuf>,
@@ -324,7 +328,7 @@ impl State {
             max_file_bytes,
             password,
             max_users: 0,
-            name: String::new(),
+            name: RwLock::default(),
             storage,
             logins: LoginGuard::default(),
             status_file,
@@ -334,8 +338,25 @@ impl State {
         }
     }
 
+    /// What it is called unless an admin has given it another name.
     pub fn call(&mut self, name: &str) {
-        self.name = name.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_SERVER_NAME_LEN).collect();
+        self.name = RwLock::new(self.roster.name().unwrap_or_else(|| server_name(name)));
+    }
+
+    pub fn rename(&self, by: &Session, name: &str) {
+        if by.role() < Role::Admin {
+            return by.refuse();
+        }
+        let name = server_name(name);
+        if name.is_empty() {
+            return by.tx.send(ServerMsg::Error("a server needs a name".into()));
+        }
+        // Whoever comes in now is told either name after this, or already the new one.
+        let t = self.tables.write();
+        self.roster.set_name(&name);
+        self.name.write().clone_from(&name);
+        tracing::info!("{} calls the server {name}", by.name);
+        tell(t.sessions.values().filter(|u| u.level >= 9), &ServerMsg::Name(name));
     }
 
     /// At the start nobody is here.
@@ -463,8 +484,9 @@ impl State {
         if level >= 6 {
             s.tx.send(ServerMsg::About { version: env!("CARGO_PKG_VERSION").into(), up_secs: self.started.elapsed().as_secs() });
         }
-        if level >= 9 && !self.name.is_empty() {
-            s.tx.send(ServerMsg::Name(self.name.clone()));
+        let name = self.name.read().clone();
+        if level >= 9 && !name.is_empty() {
+            s.tx.send(ServerMsg::Name(name));
         }
         if level >= 8 && self.shelf.lock().is_some() {
             for u in t.sessions.values().filter(|u| u.dj()) {
