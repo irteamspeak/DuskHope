@@ -285,6 +285,8 @@ pub struct State {
     pub files_dir: PathBuf,
     pub max_file_bytes: u64,
     pub password: Option<String>,
+    /// How many people may be here. 0: any number.
+    pub max_users: usize,
     /// What the server is called. Empty: nothing.
     name: String,
     pub storage: Storage,
@@ -321,6 +323,7 @@ impl State {
             files_dir,
             max_file_bytes,
             password,
+            max_users: 0,
             name: String::new(),
             storage,
             logins: LoginGuard::default(),
@@ -351,20 +354,26 @@ impl State {
         }
     }
 
-    pub fn add_session(&self, new: Newcomer, tx: Outbox) -> Arc<Session> {
+    /// Or why they can't come in.
+    pub fn add_session(&self, new: Newcomer, tx: Outbox) -> Result<Arc<Session>, &'static str> {
         self.add(new, tx, None)
     }
 
     /// The music bot, in this channel. Nobody reads what it is told.
     pub fn add_bot(&self, name: &str, channel: ChannelId) -> Arc<Session> {
         let new = Newcomer { name: name.into(), ip: std::net::Ipv4Addr::LOCALHOST.into(), level: 0, account: None, role: Role::Guest, dj: false, resume: None };
-        self.add(new, Outbox::new().0, Some(channel))
+        self.add(new, Outbox::new().0, Some(channel)).expect("the bot always gets in")
     }
 
-    fn add(&self, new: Newcomer, tx: Outbox, bot: Option<ChannelId>) -> Arc<Session> {
+    fn add(&self, new: Newcomer, tx: Outbox, bot: Option<ChannelId>) -> Result<Arc<Session>, &'static str> {
         let mut t = self.tables.write();
         // Whose connection was lost, but is still here: go on as the same person, unnoticed by the others.
         let before = new.resume.and_then(|token| t.sessions.values().find(|s| s.file_token == token && fold(&s.name) == fold(&new.name)).cloned());
+        // Counted under the lock, so that two at once can't both take the last place.
+        let full = self.max_users > 0 && t.sessions.values().filter(|s| !s.bot).count() >= self.max_users;
+        if full && before.is_none() && bot.is_none() && new.role < Role::Admin {
+            return Err("the server is full");
+        }
         let id = before.as_ref().map_or_else(|| self.next_user.fetch_add(1, Ordering::Relaxed), |s| s.id);
         let start = bot.filter(|id| t.room(*id).is_some()).unwrap_or(t.start());
         let channel = before.as_ref().map_or(start, |s| s.channel.load(Ordering::Relaxed));
@@ -472,7 +481,7 @@ impl State {
         if s.role() != Role::Guest && before.is_none() {
             self.tell_role(&t, &s);
         }
-        s
+        Ok(s)
     }
 
     /// Everybody but themselves.
@@ -1135,13 +1144,13 @@ mod tests {
         let state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, 0, Roster::empty(), 0);
         let newcomer = |name: &str| Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role: Role::Guest, dj: false, resume: None };
         let (up, _rx) = Outbox::new();
-        let up = state.add_session(newcomer("up"), up);
+        let up = state.add_session(newcomer("up"), up).unwrap();
         let shared = MAX_LISTED as u64 * 3;
         for _ in 0..shared {
             state.publish_file(&up, state.register_file(&up, "\u{1F600}".repeat(128), u64::MAX));
         }
         let (late, mut rx) = Outbox::new();
-        state.add_session(newcomer("late"), late);
+        state.add_session(newcomer("late"), late).unwrap();
         let Ok(Out::Send(welcome)) = rx.try_recv() else { panic!("no message") };
         duskhope_protocol::encode_frame(&welcome).expect("the welcome must fit in a frame");
         assert!(matches!(welcome, ServerMsg::Welcome { files, .. } if files.is_empty()), "they come later");
@@ -1155,9 +1164,32 @@ mod tests {
         assert_eq!((files.len(), files.last().unwrap().file.id), (MAX_LISTED, shared));
         // An older client.
         let (old, mut rx) = Outbox::new();
-        state.add_session(Newcomer { level: 3, ..newcomer("old") }, old);
+        state.add_session(Newcomer { level: 3, ..newcomer("old") }, old).unwrap();
         let Ok(Out::Send(welcome)) = rx.try_recv() else { panic!("no message") };
         duskhope_protocol::encode_frame(&welcome).expect("the welcome must fit in a frame");
         assert!(matches!(welcome, ServerMsg::Welcome { files, .. } if files.len() == MAX_LISTED));
+    }
+
+    #[test]
+    fn a_full_server_lets_in_only_admins_and_those_who_come_back() {
+        let mut state = State::new(PathBuf::new(), 1, None, Storage::new(0, 0), 1, channels(&[]), None, 0, 0, Roster::empty(), 0);
+        state.max_users = 2;
+        let come = |name: &str, role, resume| {
+            let new = Newcomer { name: name.into(), ip: [127, 0, 0, 1].into(), level: LEVEL, account: None, role, dj: false, resume };
+            state.add_session(new, Outbox::new().0)
+        };
+        state.add_bot("music", 0);
+        let ali = come("ali", Role::Guest, None).unwrap();
+        let sara = come("sara", Role::Guest, None).expect("the bot takes no place");
+        for role in [Role::Guest, Role::Member, Role::Moderator] {
+            assert_eq!(come("omid", role, None).err(), Some("the server is full"));
+        }
+        assert_eq!(come("ali", Role::Guest, Some(ali.file_token)).expect("a lost connection").id, ali.id);
+        assert!(come("omid", Role::Guest, Some(ali.file_token)).is_err(), "somebody else");
+        let boss = come("boss", Role::Admin, None).expect("an admin");
+        state.remove_session(&sara);
+        assert!(come("omid", Role::Guest, None).is_err(), "the admin counts, too");
+        state.remove_session(&boss);
+        come("omid", Role::Guest, None).expect("there is a place again");
     }
 }

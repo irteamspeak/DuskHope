@@ -67,6 +67,11 @@ Clients ping every 3 seconds; one that sends nothing for 30 seconds (`--idle-sec
 most 256 connections, 32 from one address, may be open without having logged in. The place of someone whose
 connection broke is kept for a short while, so that they can go on where they were.
 
+`DUSKHOPE_MAX_USERS` (or `--max-users`) says how many people may be connected at the same time. Without it, or with
+`0`, there is no limit. On a full server the app says so. Admins always get in, and so does somebody whose connection
+broke a moment ago. The music bot takes no place. Until there is an admin, a full server keeps out whoever has the
+admin key, too: raise the limit or restart the server then.
+
 ## Shared files
 
 One file may be 512 MiB (`--max-file-mib`) and all of them 10 GiB (`--max-storage-mib`); further
@@ -95,6 +100,11 @@ does not look into them and stores nothing. This takes far more internet than vo
 Usually it is much less, and nothing while nobody watches or nothing on the screen changes. `0` turns it off.
 Four people can share in a channel at the same time, and 64 can watch each of them. Whoever has a slow
 connection sees fewer pictures; the others and the voice are not held up.
+
+`DUSKHOPE_VIDEO_TOTAL_KBPS` (or `--video-total-kbps`) limits what goes to all viewers of the server together. When they
+need more, those who share send less, so everybody goes on seeing something, but less sharp. One viewer counts as
+150 kbit/s at least; when there is no room for another, the app says that too many people are watching. `0`, the default,
+is no limit. Voice, files and what the server receives do not count.
 
 ## Chat history
 
