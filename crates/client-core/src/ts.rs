@@ -189,8 +189,6 @@ pub(crate) fn start(
 /// The longest message TeamSpeak 3.13 takes, in bytes. Slightly longer ones it refuses, much longer
 /// ones it ignores.
 pub const MAX_CHAT_LEN: usize = 8192;
-/// The longest poke, in characters.
-pub const MAX_POKE_LEN: usize = 100;
 const TS_PORT: u16 = 9987;
 /// How long to wait before telling the server again whether we are muted, at first and at most.
 const TELL_AGAIN: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(24));
@@ -319,6 +317,8 @@ impl Powers {
             let_speak: self.may("b_client_set_flag_talker"),
             roles: false,
             rename: false,
+            banner: false,
+            drop_pictures: false,
             groups: groups.into_iter().map(|g| Group { id: g.id.0, name: g.name.clone() }).collect(),
         }
     }
@@ -397,7 +397,7 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             cmd.write_arg("client_is_talker", &u8::from(speak));
             ("could not change who may speak", cmd)
         }
-        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::Rename(_) | Manage::People => return None,
+        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::Rename(_) | Manage::DropLook(_) | Manage::People => return None,
     })
 }
 
@@ -439,7 +439,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         }
         sorted.extend(kids); // anything the list walk missed
         for c in sorted {
-            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false), open: true, access: None, icon: c.icon.map_or(0, |i| i.0) });
+            out.push(ChannelNode { id: c.id.0 as u32, name: c.name.clone(), depth, locked: c.has_password.unwrap_or(false), open: true, icon: c.icon.map_or(0, |i| i.0), ..Default::default() });
             if depth < 8 {
                 walk(st, c.id, depth + 1, out);
             }
