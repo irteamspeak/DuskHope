@@ -1,5 +1,5 @@
-//! The first screen: who we are, the servers we know, and a box for the address of another one. Everything else
-//! about a connection is in a dialog, which opens when it is needed.
+//! The first screen: who we are, the servers we know, and a button to add another one. What a connection needs is
+//! in a dialog. At the first start there is only the question what we are called.
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use egui_phosphor::regular as icon;
@@ -7,11 +7,11 @@ use egui_phosphor::regular as icon;
 use crate::{
     bidi,
     i18n::{problem, tr, trf},
-    invite::Invite,
+    invite::{same_address, Invite},
     session_ui::NARROW,
     settings,
     store::{account_key, Profile},
-    theme::{self, Block, ACCENT, BG, CARD_HOVER, CORAL, DANGER, INK, MUTED, PANEL, PILL, SURFACE, TEXT},
+    theme::{self, Block, ACCENT, BG, CARD_HOVER, CORAL, DANGER, INK, MUTED, PANEL, SURFACE, TEXT},
     update, App,
 };
 
@@ -24,10 +24,10 @@ pub struct Home {
     pub me: String,
     /// While it is being changed.
     naming: Option<String>,
-    /// Where to go, as typed or pasted.
-    to: String,
     /// The dialog with everything about the selected connection.
     pub form: bool,
+    /// Which of its fields comes first, until it has the focus.
+    first: Option<&'static str>,
     /// We are on our way, and wait only for the saved passwords.
     go: bool,
 }
@@ -37,6 +37,12 @@ impl Home {
         Self { me: me.trim().to_string(), ..Default::default() }
     }
 
+    /// It did not work. What can be put right in the form is asked for there.
+    pub fn failed(&mut self, error: &str) {
+        self.form |= wants_form(error);
+        self.first = if wants_password(error) { Some(PASSWORD) } else { wants_account(error).then_some(ACCOUNT) };
+    }
+
     /// We are on the server: nothing that was typed is needed any more.
     pub fn arrived(&mut self) {
         *self = Self::of(&self.me);
@@ -44,6 +50,7 @@ impl Home {
 }
 
 enum Pick {
+    Add,
     Join(usize),
     Edit(usize),
 }
@@ -62,20 +69,25 @@ impl App {
         if self.panels.page.is_some() {
             return settings::show(ui, &mut self.panels, None, self.newer.get().map(String::as_str));
         }
-        let (mut pick, mut go) = (None, false);
+        let mut pick = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
             // With a keyboard on a small phone there is less room than this needs.
             egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
                 let space = egui::vec2(ui.available_width(), ui.available_height().max(330.0));
                 let (rect, _) = ui.allocate_exact_size(space, Sense::hover());
-                if space.x < NARROW { self.small_home(ui, rect, &mut pick, &mut go) } else { self.large_home(ui, rect, &mut pick, &mut go) }
+                if space.x < NARROW { self.small_home(ui, rect, &mut pick) } else { self.large_home(ui, rect, &mut pick) }
             });
         });
         // The user has something else in mind.
-        if pick.is_some() || go || (self.pending.is_none() && ui.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. })))) {
+        if pick.is_some() || (self.pending.is_none() && ui.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. })))) {
             self.returning = None;
         }
         match pick.filter(|_| !self.busy()) {
+            Some(Pick::Add) => {
+                self.finish_naming();
+                self.new_connection();
+                (self.home.form, self.home.first) = (true, Some(ADDRESS));
+            }
             Some(Pick::Join(i)) => {
                 self.select(i);
                 self.home.go = true;
@@ -86,10 +98,8 @@ impl App {
             }
             None => {}
         }
-        if go && !self.busy() {
-            self.go_to_typed(ui.ctx());
-        }
         if self.home.form && self.dialog(ui.ctx()) {
+            self.recognize();
             self.form.replaces = self.selected.map(|i| self.profiles[i].id());
             self.home.go = true;
         }
@@ -103,32 +113,33 @@ impl App {
         self.pending.is_some() || self.home.go
     }
 
-    /// Set off for what is in the box for the address.
-    fn go_to_typed(&mut self, ctx: &egui::Context) {
-        self.finish_naming();
-        if self.home.naming.as_ref().is_some_and(|n| !n.trim().is_empty()) {
-            return;
-        }
-        let to = self.home.to.trim().to_string();
-        let empty = if self.home.me.is_empty() { Some(ME) } else if to.is_empty() { Some(TO) } else { None };
-        if let Some(what) = empty {
-            self.show_missing = true;
-            return ctx.memory_mut(|m| m.request_focus(field_id(what)));
-        }
-        let invite = Invite::parse(&to);
-        let known = self.profiles.iter().position(|p| invite.as_ref().map_or_else(|| p.address.trim().eq_ignore_ascii_case(&to), |v| v.leads_to(&p.address)));
-        match (known, invite) {
-            (Some(i), invite) => {
-                self.select(i);
-                self.form.invite = invite.map(|v| Invite { address: self.form.address.clone(), ..v });
+    /// Nothing is known about us yet, so that comes before the servers.
+    fn first_start(&self) -> bool {
+        self.home.me.is_empty() && self.profiles.is_empty()
+    }
+
+    /// What the server at the address in the form calls itself, as far as we know.
+    pub(crate) fn known_as(&self) -> &str {
+        let f = &self.form;
+        let saved = self.selected.is_some_and(|i| same_address(&self.profiles[i].address, &f.address));
+        if saved || f.invite.as_ref().is_some_and(|i| i.leads_to(&f.address)) { &f.server } else { "" }
+    }
+
+    /// Somebody adds a server that is in the list already: its passwords and names are known.
+    fn recognize(&mut self) {
+        let f = &self.form;
+        let as_typed = |p: &Profile| f.nickname.trim().is_empty() || p.nickname.trim() == f.nickname.trim();
+        let known = self.profiles.iter().position(|p| same_address(&p.address, &f.address) && as_typed(p));
+        let Some(i) = known.filter(|_| self.selected.is_none()) else { return };
+        let typed = self.form.clone();
+        self.select(i);
+        for (field, typed) in [(&mut self.form.name, typed.name), (&mut self.form.password, typed.password), (&mut self.form.account, typed.account)] {
+            if !typed.trim().is_empty() {
+                *field = typed;
             }
-            (None, Some(invite)) => self.fill_in(invite),
-            (None, None) => {
-                self.new_connection();
-                self.form.address = to;
-            }
         }
-        self.home.go = true;
+        self.form.save = typed.save;
+        self.form.invite = typed.invite.map(|v| Invite { address: self.form.address.clone(), ..v });
     }
 
     /// Take the new name, if there is one. Saved connections follow, except those to an account: that belongs to
@@ -141,7 +152,9 @@ impl App {
         }
         let Some(name) = self.home.naming.as_ref().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else { return };
         self.home.naming = None;
-        let old = std::mem::replace(&mut self.home.me, name.clone());
+        self.show_missing = false;
+        let old = self.home.me.clone();
+        self.call_me(&name);
         if old == name {
             return;
         }
@@ -162,7 +175,6 @@ impl App {
             }
         }
         crate::store::save(&self.profiles);
-        self.form.nickname = self.selected.map_or(name, |i| self.profiles[i].nickname.clone());
     }
 
     fn notes(&self) -> Vec<Note> {
@@ -179,28 +191,29 @@ impl App {
         out
     }
 
-    fn large_home(&mut self, ui: &mut Ui, rect: Rect, pick: &mut Option<Pick>, go: &mut bool) {
+    fn large_home(&mut self, ui: &mut Ui, rect: Rect, pick: &mut Option<Pick>) {
         let area = rect.shrink(GAP);
         let notes = self.notes();
         let told: f32 = notes.iter().map(|n| n.height(ui, area.width()) + GAP).sum();
         let low = rect.height() < 620.0;
-        let box_h = if low { 64.0 } else { 80.0 };
-        let columns = if area.width() < 840.0 { 2 } else { 3 };
-        let card = egui::vec2((area.width() - GAP * (columns as f32 - 1.0)) / columns as f32, if low { 92.0 } else { 148.0 });
-        let rows = self.profiles.len().div_ceil(columns);
+        let high = if low { 92.0 } else { 148.0 };
+        // The button to add one stays where it is, next to the list.
+        let grid = area.width() - high - GAP;
+        let columns = if grid < 840.0 { 2 } else { 3 };
+        let card = egui::vec2((grid - GAP * (columns as f32 - 1.0)) / columns as f32, high);
+        let rows = if self.first_start() { 0 } else { self.profiles.len().div_ceil(columns).max(1) };
         let all = rows as f32 * (card.y + GAP);
-        let free = area.height() - box_h - GAP - told;
+        let free = area.height() + GAP - told;
         // Those that don't fit are scrolled.
         let list = all.min((free - (free * 0.42).max(130.0)).max(card.y + GAP));
         let mut y = area.top() + free - list;
-        self.hero(ui, Rect::from_min_max(area.min, egui::pos2(area.right(), y)), false);
-        y += GAP;
+        self.hero(ui, Rect::from_min_max(area.min, egui::pos2(area.right(), y - GAP)), false);
         for n in &notes {
             y += n.show(ui, egui::pos2(area.left(), y), area.width()) + GAP;
         }
         if rows > 0 {
-            let place = Rect::from_min_size(egui::pos2(area.left(), y), egui::vec2(area.width(), list - GAP));
-            y += list;
+            let row = Rect::from_min_size(egui::pos2(area.left(), y), egui::vec2(area.width(), list - GAP));
+            let place = row.with_max_x(row.left() + grid);
             ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
                 egui::ScrollArea::vertical().id_salt("servers").auto_shrink([false, false]).show(ui, |ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(place.width(), all - GAP), Sense::hover());
@@ -210,14 +223,18 @@ impl App {
                     }
                 });
             });
+            let alone = self.profiles.is_empty();
+            if add_button(ui, if alone { row } else { row.with_min_x(row.right() - high) }, alone) {
+                *pick = Some(Pick::Add);
+            }
         }
-        let pill = Rect::from_min_size(egui::pos2(area.left(), y), egui::vec2(area.width(), box_h));
-        ui.painter().rect_filled(pill, CornerRadius::same(PILL), PANEL);
-        *go |= self.address(ui, pill.shrink(if low { 8.0 } else { 12.0 }), BG, tr("Server address or invite link"));
     }
 
-    fn small_home(&mut self, ui: &mut Ui, rect: Rect, pick: &mut Option<Pick>, go: &mut bool) {
+    fn small_home(&mut self, ui: &mut Ui, rect: Rect, pick: &mut Option<Pick>) {
         const SIDE: f32 = 16.0;
+        if self.first_start() {
+            return self.small_start(ui, rect);
+        }
         let hero = rect.with_max_y(rect.top() + (rect.height() * 0.36).clamp(150.0, 300.0));
         self.hero(ui, hero, true);
         let sheet = rect.with_min_y(hero.bottom());
@@ -248,7 +265,29 @@ impl App {
                 }
             });
         });
-        *go |= self.address(ui, foot, PANEL, tr("Address or invite link"));
+        let add = Block { icon: Some(icon::PLUS), text: tr("Add a server"), name: tr("Add a server"), fill: TEXT, ink: INK, size: 16.0 };
+        if add.show(ui, foot, ui.scope_id().with("add")).clicked() {
+            *pick = Some(Pick::Add);
+        }
+    }
+
+    /// The first start on a small screen.
+    fn small_start(&mut self, ui: &mut Ui, rect: Rect) {
+        let mut area = rect.shrink2(egui::vec2(24.0, 20.0));
+        area.min.y = area.max.y - 56.0 * 2.0 - 12.0;
+        let title = theme::line(ui, tr("What's your name?"), theme::display(30.0), TEXT, area.width());
+        let notes = self.notes();
+        let told: f32 = notes.iter().map(|n| n.height(ui, area.width()) + GAP).sum();
+        let mut y = area.top() - title.size().y - 16.0 - told;
+        let hero = rect.with_max_y(y - 24.0);
+        self.hero(ui, hero, true);
+        ui.painter().rect_filled(rect.with_min_y(hero.bottom()), CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, BG);
+        for n in &notes {
+            y += n.show(ui, egui::pos2(area.left(), y), area.width()) + GAP;
+        }
+        ui.painter().galley(egui::pos2(area.left(), y), title, TEXT);
+        let field = area.with_max_y(area.top() + 56.0);
+        self.naming(ui, field, area.with_min_y(area.bottom() - 56.0), (PANEL, TEXT, INK));
     }
 
     /// Ourselves, and what is about the app.
@@ -264,11 +303,12 @@ impl App {
             let area = if small { rect.shrink2(egui::vec2(24.0, 16.0)) } else { Rect::from_min_max(rect.min + egui::vec2(32.0, 24.0), rect.max - egui::vec2(24.0, 32.0)) };
             let naming = self.home.naming.is_some() || self.home.me.is_empty();
             // It looks over the lower edge.
-            let wide = if small { (rect.height() * 0.66).min(188.0) } else { (rect.height() * 0.84).min(440.0) };
-            let end = area.right() - if small { 0.0 } else { (area.width() - wide - 420.0).clamp(0.0, 72.0) };
+            let first = small && self.first_start();
+            let wide = if first { (rect.height() * 0.62).min(300.0) } else if small { (rect.height() * 0.66).min(188.0) } else { (rect.height() * 0.84).min(440.0) };
+            let end = area.right() - if first { (area.width() - wide) * 0.5 } else if small { 0.0 } else { (area.width() - wide - 420.0).clamp(0.0, 72.0) };
             let face = Rect::from_min_size(egui::pos2(end - wide, rect.bottom() - wide * if small { 0.84 } else { 0.68 }), Vec2::splat(wide));
             let room = if naming && small { area.width() } else { face.left() - 16.0 - area.left() };
-            if !(naming && small) && room > 90.0 {
+            if first || (!(naming && small) && room > 90.0) {
                 theme::paint_large_face(ui, face);
             }
             let button = if small { 44.0 } else { 48.0 };
@@ -284,6 +324,12 @@ impl App {
                 newer(ui, Rect::from_min_max(egui::pos2(area.left() + 90.0, area.top()), egui::pos2(gear.left() - 8.0, gear.bottom())), v, CORAL.panel, INK);
             }
 
+            if soft(Some(icon::SLIDERS_HORIZONTAL), "", tr("Settings")).show(ui, gear, ui.scope_id().with("settings")).clicked() {
+                settings::open(ui.ctx(), &mut self.panels);
+            }
+            if first {
+                return;
+            }
             let foot = Rect::from_min_max(egui::pos2(area.left(), area.bottom() - 44.0), area.max);
             let size = if small { 44.0 } else { 76.0_f32 }.min((foot.top() - if low { area.top() } else { gear.bottom() }) * if small { 0.42 } else { 0.5 }).max(22.0);
             let above = foot.top() - size * 0.3;
@@ -291,7 +337,13 @@ impl App {
                 let size = size.min(if small { 30.0 } else { 52.0 });
                 let g = theme::line(ui, tr("What's your name?"), theme::display(size), INK, room);
                 ui.painter().galley(egui::pos2(area.left(), above - g.size().y), g, INK);
-                self.naming(ui, foot.with_max_x(foot.left() + room.min(400.0)));
+                let foot = foot.with_max_x(foot.left() + room.min(400.0));
+                let button = foot.with_min_x(foot.right() - theme::line(ui, self.naming_word(), theme::semibold(15.0), INK, room).size().x - 40.0);
+                // At the first start nothing else is to be done.
+                if self.home.naming.is_none() {
+                    ui.memory_mut(|m| m.request_focus(field_id(ME)));
+                }
+                self.naming(ui, foot.with_max_x(button.left() - 8.0), button, (Color32::WHITE, INK, Color32::WHITE));
             } else {
                 let name = &self.home.me;
                 let words = if small { vec![tr("Hi").to_string(), name.clone()] } else { vec![trf("Hi {}", &[name])] };
@@ -308,40 +360,31 @@ impl App {
                     ui.memory_mut(|m| m.request_focus(field_id(ME)));
                 }
             }
-            if soft(Some(icon::SLIDERS_HORIZONTAL), "", tr("Settings")).show(ui, gear, ui.scope_id().with("settings")).clicked() {
-                settings::open(ui.ctx(), &mut self.panels);
-            }
         });
     }
 
-    /// The box for our own name.
-    fn naming(&mut self, ui: &mut Ui, rect: Rect) {
-        let save = Block { icon: None, text: tr("Save"), name: tr("Save"), fill: INK, ink: Color32::WHITE, size: 15.0 };
-        let button = rect.with_min_x(rect.right() - save.width(ui) - 40.0);
-        let mut name = self.home.naming.take().unwrap_or_default();
-        let missing = self.show_missing && name.trim().is_empty();
-        let r = theme::pill_field(ui, rect.with_max_x(button.left() - 8.0), field_id(ME), &mut name, tr("How others see you"), Color32::WHITE, missing);
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let given_up = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.home.me.is_empty();
-        self.home.naming = (!given_up).then_some(name);
-        if save.show(ui, button, ui.scope_id().with("save name")).clicked() || enter {
-            self.finish_naming();
-        }
+    fn naming_word(&self) -> &'static str {
+        if self.home.me.is_empty() { tr("Continue") } else { tr("Save") }
     }
 
-    /// The box for the address of another server. True to go there.
-    fn address(&mut self, ui: &mut Ui, rect: Rect, fill: Color32, hint: &str) -> bool {
-        let busy = self.busy();
-        // One of the saved ones tells that itself.
-        let text = if busy && self.selected.is_none() { tr("Connecting…") } else { tr("Join") };
-        let join = Block { icon: None, text, name: text, fill: if busy { CARD_HOVER } else { TEXT }, ink: if busy { TEXT } else { INK }, size: 16.0 };
-        let button = rect.with_min_x(rect.right() - join.width(ui) - rect.height() * 1.2);
-        let missing = self.show_missing && !self.home.form && self.home.to.trim().is_empty() && !self.home.me.is_empty();
-        let r = theme::pill_field(ui, rect.with_max_x(button.left() - 10.0), field_id(TO), &mut self.home.to, hint, fill, missing);
-        if r.changed() {
-            self.error = None;
+    /// The box for our own name, and the button to take it. The colors are those of the box, the button and its text.
+    fn naming(&mut self, ui: &mut Ui, rect: Rect, button: Rect, (fill, dark, ink): (Color32, Color32, Color32)) {
+        let word = self.naming_word();
+        let save = Block { icon: None, text: word, name: word, fill: dark, ink, size: 15.0 };
+        let mut name = self.home.naming.take().unwrap_or_default();
+        let missing = self.show_missing && !self.home.form && name.trim().is_empty();
+        let r = theme::pill_field(ui, rect, field_id(ME), &mut name, tr("How others see you"), fill, missing);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let given_up = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.home.me.is_empty();
+        let empty = name.trim().is_empty();
+        self.home.naming = (!given_up).then_some(name);
+        if save.show(ui, button, ui.scope_id().with("save name")).clicked() || enter {
+            if empty {
+                self.show_missing = true;
+                ui.memory_mut(|m| m.request_focus(field_id(ME)));
+            }
+            self.finish_naming();
         }
-        join.show(ui, button, ui.scope_id().with("join")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
     }
 
     /// A saved connection. The button for all about it shows under the pointer, or always on a `small` screen, where
@@ -365,7 +408,7 @@ impl App {
             tr("Connecting…").to_string()
         } else if p.nickname.trim() != self.home.me.trim() {
             format!("{} · {}", p.nickname, p.address)
-        } else if p.name.trim().is_empty() {
+        } else if p.title() == p.address {
             String::new()
         } else {
             p.address.clone()
@@ -398,16 +441,21 @@ impl App {
 
     /// Everything about one connection. True to go there.
     fn dialog(&mut self, ctx: &egui::Context) -> bool {
-        const WIDTH: f32 = 340.0;
+        let width = (ctx.content_rect().width() - 50.0).min(360.0);
         let (mut join, mut close, mut remove) = (false, false, false);
+        // Nothing can have the focus yet in the first frame of a dialog, so this may take two.
+        self.home.first = self.home.first.filter(|f| !ctx.memory(|m| m.has_focus(field_id(f))));
+        if let Some(first) = self.home.first {
+            ctx.memory_mut(|m| m.request_focus(field_id(first)));
+        }
         let modal = egui::Modal::new(egui::Id::unique("connection")).frame(theme::menu_frame()).show(ctx, |ui| {
-            ui.set_width(WIDTH);
+            ui.set_width(width);
             let title = match self.selected {
                 Some(i) => self.profiles[i].title(),
-                None if self.form.address.trim().is_empty() => tr("New connection"),
-                None => self.form.address.trim(),
+                None if self.known_as().is_empty() => tr("Add a server"),
+                None => self.known_as(),
             };
-            let title = theme::line(ui, title, theme::semibold(22.0), TEXT, WIDTH);
+            let title = theme::line(ui, title, theme::semibold(22.0), TEXT, width);
             ui.label(title);
             let height = (ctx.content_rect().height() - 220.0).max(120.0);
             egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
@@ -417,10 +465,10 @@ impl App {
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             let busy = self.busy();
-            join |= theme::primary_button(ui, if busy { tr("Connecting…") } else { tr("Join") }, egui::vec2(WIDTH, 48.0), !busy).clicked();
+            join |= theme::primary_button(ui, if busy { tr("Connecting…") } else { tr("Join") }, egui::vec2(width, 48.0), !busy).clicked();
             ui.horizontal(|ui| {
                 let saved = self.selected.filter(|_| !busy);
-                let half = if saved.is_some() { (WIDTH - 8.0) * 0.5 } else { WIDTH };
+                let half = if saved.is_some() { (width - 8.0) * 0.5 } else { width };
                 if saved.is_some() {
                     // It takes a second click, because the password is gone with it.
                     let id = ui.scope_id().with("sure");
@@ -446,7 +494,13 @@ impl App {
             self.error = None;
             return false;
         }
-        let first_empty = [(ADDRESS, &self.form.address), (NICKNAME, &self.form.nickname)].into_iter().find(|(_, v)| v.trim().is_empty());
+        // A link is as good as an address. Not while it is being typed: it would be taken before its end.
+        let typing = ctx.memory(|m| m.has_focus(field_id(ADDRESS))) && !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+        if let Some(invite) = Invite::parse(&self.form.address).filter(|_| join || !typing) {
+            self.take_in(invite);
+        }
+        let named = [&self.form.nickname, &self.home.me].into_iter().any(|n| !n.trim().is_empty());
+        let first_empty = [(ADDRESS, !self.form.address.trim().is_empty()), (NICKNAME, named)].into_iter().find(|(_, there)| !there);
         if let (true, Some((label, _))) = (join, first_empty) {
             join = false;
             self.show_missing = true;
@@ -458,21 +512,27 @@ impl App {
     fn fields_ui(&mut self, ui: &mut Ui) -> bool {
         let busy = self.busy();
         let mut enter = false;
+        let locked = self.error.as_deref().is_some_and(wants_password);
         if let Some(e) = &self.error {
-            theme::notice(ui, icon::WARNING, &friendly(e), DANGER).on_hover_text(e);
+            let text = if locked && self.form.password.is_empty() { tr("This server needs a password.").into() } else { friendly(e) };
+            theme::notice(ui, icon::WARNING, &text, DANGER).on_hover_text(e);
         } else if self.form.invite.is_some() && !busy {
             theme::notice(ui, icon::LINK, tr("This is an invite. Press Join to go there."), ACCENT);
         }
         ui.add_enabled_ui(!busy, |ui| {
-            enter |= field(ui, ADDRESS, "example.com", &mut self.form.address, false, self.show_missing);
-            enter |= field(ui, NICKNAME, tr("How others see you"), &mut self.form.nickname, false, self.show_missing);
-            enter |= field(ui, "Server password", tr("Leave empty if there is none"), &mut self.form.password, true, false);
+            let told = self.show_missing;
+            enter |= field(ui, ADDRESS, tr("Address or invite link"), &mut self.form.address, false, true, told);
+            enter |= field(ui, PASSWORD, if locked { "" } else { tr("Leave empty if there is none") }, &mut self.form.password, true, locked, locked);
             // Only for those who have an account there.
             let wanted = self.error.as_deref().is_some_and(wants_account);
             if !self.form.account.is_empty() || wanted {
-                enter |= field(ui, ACCOUNT, tr("This name has an account there"), &mut self.form.account, true, wanted);
+                enter |= field(ui, ACCOUNT, tr("This name has an account there"), &mut self.form.account, true, true, wanted);
             }
-            enter |= field(ui, "Connection name", tr("Shown in your list"), &mut self.form.name, false, false);
+            // What is used when these stay empty is what they show.
+            let me = Some(self.home.me.as_str()).filter(|n| !n.is_empty());
+            enter |= field(ui, NICKNAME, me.unwrap_or(tr("How others see you")), &mut self.form.nickname, false, me.is_none(), told);
+            let theirs = Some(self.known_as().to_string()).filter(|n| !n.is_empty());
+            enter |= field(ui, "Server name", theirs.as_deref().unwrap_or(tr("The server's own name")), &mut self.form.name, false, false, false);
             if self.selected.is_none() {
                 ui.add_space(2.0);
                 theme::checkbox(ui, &mut self.form.save, tr("Save this connection"));
@@ -507,6 +567,37 @@ impl Note {
     }
 }
 
+/// The button for another server. When it is `alone` in its row there is room to say what servers are meant.
+fn add_button(ui: &Ui, rect: Rect, alone: bool) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with("add"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Add a server")));
+    ui.painter().rect_filled(rect, CornerRadius::same(24), if resp.hovered() { CARD_HOVER } else { PANEL });
+    // In a small window there is only room for the sign.
+    let low = rect.height().min(rect.width()) < 120.0;
+    let side = if low { 48.0 } else { 56.0 };
+    let center = if alone {
+        egui::pos2(rect.left() + 24.0 + side * 0.5, rect.center().y)
+    } else {
+        rect.center() - egui::vec2(0.0, if low { 0.0 } else { 14.0 })
+    };
+    ui.painter().circle_filled(center, side * 0.5, TEXT);
+    theme::paint_icon(ui, center, icon::PLUS, 24.0, INK);
+    if alone {
+        let x = center.x + side * 0.5 + 20.0;
+        let room = rect.right() - x - 24.0;
+        theme::paint_line(ui, egui::pos2(x, center.y - 13.0), tr("Add a server"), theme::semibold(22.0), TEXT, room);
+        theme::paint_line(ui, egui::pos2(x, center.y + 15.0), tr("Join a TeamSpeak or DuskHope server."), theme::regular(15.0), MUTED, room);
+    } else if !low {
+        let g = theme::line(ui, tr("Add a server"), theme::semibold(15.0), TEXT, rect.width() - 16.0);
+        let at = egui::pos2(center.x - g.size().x * 0.5, center.y + side * 0.5 + 12.0);
+        ui.painter().galley(at, g, TEXT);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, CornerRadius::same(24), egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
+    }
+    if low && !alone { resp.on_hover_text(tr("Add a server")).clicked() } else { resp.clicked() }
+}
+
 /// That there is a newer version, at the end of `rect`.
 fn newer(ui: &Ui, rect: Rect, version: &str, fill: Color32, ink: Color32) {
     let text = trf("Version {} is out. Download it", &[version]);
@@ -518,11 +609,15 @@ fn newer(ui: &Ui, rect: Rect, version: &str, fill: Color32, ink: Color32) {
 }
 
 const ME: &str = "me";
-const TO: &str = "to";
 const ADDRESS: &str = "Server address";
-const NICKNAME: &str = "Nickname";
+const NICKNAME: &str = "Your name";
+const PASSWORD: &str = "Server password";
 const ACCOUNT: &str = "Account password";
-const OPTIONAL: [&str; 2] = ["Server password", "Connection name"];
+
+/// Whether it was the password of the server that was missing or wrong.
+fn wants_password(error: &str) -> bool {
+    error == "server refused login: wrong password" || error.contains("ServerInvalidPassword")
+}
 
 /// Whether it was the password of our account that was missing or wrong.
 fn wants_account(error: &str) -> bool {
@@ -532,7 +627,7 @@ fn wants_account(error: &str) -> bool {
 /// Whether something in the dialog can put it right.
 pub fn wants_form(error: &str) -> bool {
     let e = error.to_lowercase();
-    wants_account(error) || ["wrong password", "serverinvalidpassword", "clientnicknameinuse", "parameterinvalidsize"].iter().any(|k| e.contains(k))
+    wants_password(error) || wants_account(error) || ["clientnicknameinuse", "parameterinvalidsize"].iter().any(|k| e.contains(k))
 }
 
 fn field_id(label: &str) -> egui::Id {
@@ -546,7 +641,6 @@ fn friendly(error: &str) -> String {
         ("ConnectFailedBanned", tr("You are banned from this server. If you just reconnected several times, wait a few minutes.")),
         ("BanFlooding", tr("Too many connection attempts. Wait a few minutes, then try again.")),
         ("ClientIsFlooding", tr("Too many connection attempts. Wait a few minutes, then try again.")),
-        ("ServerInvalidPassword", tr("Wrong server password.")),
         ("ServerMaxclientsReached", tr("This server is full.")),
         ("ClientNicknameInuse", tr("This nickname is already in use. Pick another one.")),
         ("ClientTooManyClonesConnected", tr("You are already connected to this server too many times.")),
@@ -554,6 +648,9 @@ fn friendly(error: &str) -> String {
     ];
     if let Some((_, text)) = known.iter().find(|(code, _)| error.contains(code)) {
         return text.to_string();
+    }
+    if wants_password(error) {
+        return tr("Wrong server password.").into();
     }
     if error.contains("this name belongs to an account") {
         return tr("This name has an account on this server. Enter its password, or pick another nickname.").into();
@@ -584,10 +681,11 @@ pub fn may_pass(error: &str) -> bool {
     ["not acked", "timed out", "timeout", "resolve", "lookup", "refused (os", "unreachable", "os error", "toomanyclones"].iter().any(|k| e.contains(k))
 }
 
-/// Labeled (in English) text box, which says so while it is empty but `required`. Returns true when Enter was pressed in it.
-fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, password: bool, required: bool) -> bool {
+/// Labeled (in English) text box, which says whether it is `required`, and once that was `told`, that it is empty.
+/// Returns true when Enter was pressed in it.
+fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, password: bool, required: bool, told: bool) -> bool {
     let c = theme::skin(ui);
-    let missing = required && value.trim().is_empty();
+    let missing = required && told && value.trim().is_empty();
     // Closer to its box than to the one above.
     ui.add_space(5.0);
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -598,7 +696,7 @@ fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, passw
             // Never by the color alone, and not only by what is gone once something is typed.
             if missing {
                 ui.label(RichText::new(tr("Fill this in")).size(13.0).color(c.danger));
-            } else if OPTIONAL.contains(&label) {
+            } else if !required {
                 ui.label(RichText::new(tr("Optional")).size(13.0).color(c.muted));
             }
             l
@@ -618,6 +716,44 @@ fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, passw
 #[cfg(test)]
 mod tests {
     use super::{friendly, may_pass, wants_form};
+    use crate::{invite::Invite, screens, Form};
+
+    #[test]
+    fn what_is_left_empty_is_what_we_know() {
+        let app = &mut screens::app(&Default::default());
+        app.profiles[0].server = "Raiders".into();
+        assert_eq!([0, 2].map(|i| app.profiles[i].title()), ["Night Raiders", "192.168.1.20:7878"]);
+        app.profiles[0].name.clear();
+        assert_eq!(app.profiles[0].title(), "Raiders");
+        // Ours is not written into the form, so that it follows when it changes.
+        app.select(0);
+        assert_eq!((app.form.nickname.as_str(), app.known_as()), ("", "Raiders"));
+        app.form.address = "elsewhere.example.com".into();
+        assert_eq!(app.known_as(), "", "that is another server");
+        app.profiles[1].nickname = "Boss".into();
+        app.select(1);
+        assert_eq!(app.form.nickname, "Boss");
+        // What an invite calls it is no name of our own.
+        app.fill_in(Invite { address: "new.example.com".into(), name: "New ones".into(), ..Default::default() });
+        assert_eq!((app.form.name.as_str(), app.known_as()), ("", "New ones"));
+    }
+
+    #[test]
+    fn adding_a_server_that_is_there_keeps_what_was_saved() {
+        let app = &mut screens::app(&Default::default());
+        app.passwords.insert(app.profiles[1].id(), "saved".into());
+        let mut add = |f: Form| {
+            app.new_connection();
+            app.form = f;
+            app.recognize();
+            (app.selected, app.form.password.clone(), app.form.name.clone())
+        };
+        let to = |address: &str| Form { address: address.into(), ..Default::default() };
+        assert_eq!(add(to(" Voice.example.org ")), (Some(1), "saved".into(), "Design team".into()));
+        assert_eq!(add(Form { password: "new".into(), name: "Team".into(), ..to("voice.example.org") }), (Some(1), "new".into(), "Team".into()));
+        assert_eq!(add(to("other.example.org")).0, None);
+        assert_eq!(add(Form { nickname: "Second".into(), ..to("voice.example.org") }).0, None, "that is another connection");
+    }
 
     #[test]
     fn knows_what_may_pass() {
@@ -646,7 +782,7 @@ mod tests {
     fn explains_common_errors() {
         assert!(friendly(r#"[Connect(TsProto(Timeout("Packet was not acked")))]"#).contains("did not answer"));
         assert!(friendly("Server refused connection: ServerInvalidPassword").contains("Wrong server password"));
-        assert_eq!(friendly("server refused login: wrong password"), "server refused login: wrong password");
+        assert_eq!(friendly("server refused login: wrong password"), "Wrong server password.");
         assert_eq!(friendly("server refused login: you are banned from this server for a while: spam"), "You are banned from this server for a while: spam");
     }
 }

@@ -65,6 +65,9 @@ struct Args {
     /// Extra DNS names / IPs for the self-signed certificate.
     #[arg(long)]
     tls_name: Vec<String>,
+    /// What the server is called, for people who gave it no name of their own (also DUSKHOPE_NAME).
+    #[arg(long, env = "DUSKHOPE_NAME", default_value = "", hide_default_value = true)]
+    name: String,
     /// Password required to log in (also read from DUSKHOPE_PASSWORD). If unset, one is
     /// generated, kept in --tls-dir and printed at startup.
     #[arg(long, env = "DUSKHOPE_PASSWORD", hide_env_values = true)]
@@ -128,7 +131,9 @@ async fn serve() -> anyhow::Result<()> {
     if let (false, Some(key)) = (roster.has_admin(), roster.admin_key()) {
         warn!("no admin yet. Make an account in the app, then enter this admin key there: {key}");
     }
-    let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, args.older, roster, args.video_kbps));
+    let mut state = State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, args.older, roster, args.video_kbps);
+    state.call(&args.name);
+    let state = Arc::new(state);
     state.first_status();
 
     let port = voice::spawn(state.hall.clone(), args.bind, if args.voice_workers == 0 {
