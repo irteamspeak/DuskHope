@@ -309,6 +309,7 @@ pub struct Mixer {
     pub(crate) streams: HashMap<ShareId, Stream>,
     /// Our own soundboard clips, played back locally so we hear them too.
     pub(crate) sounds: Player,
+    ceiling: Leveler,
     /// Apart from the soundboard, whose volume and "stop all" are not meant for these.
     pub(crate) cues: Player,
     /// Wants to know when somebody begins to speak.
@@ -387,6 +388,7 @@ impl Mixer {
         if self.sounds.active() || self.cues.active() {
             pcm.fill(0.0);
             self.sounds.mix_into(&mut pcm);
+            self.ceiling.cap(&mut pcm);
             self.cues.mix_into(&mut pcm);
             for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(pcm.iter()) {
                 // Like a voice in the middle.

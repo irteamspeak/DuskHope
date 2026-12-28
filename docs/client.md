@@ -83,7 +83,8 @@ Where you can't speak yourself, a notice above the chat says so, with a button t
 may let others speak see the request in the chat, and do it from the menu of the person.
 
 The app makes quiet voices louder by itself, up to 18 dB: yours before it is sent, and those of others when you hear them,
-whatever program they use. It leaves the music bot as it is.
+whatever program they use. It leaves the music bot as it is. Screams and loud sounds from a soundboard are turned down within a
+few milliseconds, to about the loudness of somebody who speaks up.
 
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
 
