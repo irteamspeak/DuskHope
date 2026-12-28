@@ -73,10 +73,14 @@ pub struct OldLine {
 /// * 8: the music bot and its DJs, see [`music`]
 /// * 9: what the server is called
 /// * 10: giving it another name
-pub const LEVEL: u8 = 10;
+/// * 11: private messages, pokes, pictures of people and of the server, how good voices sound in a channel, and
+///   the channel that idle people are moved to
+pub const LEVEL: u8 = 11;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
+/// Of what a poke says, in characters. The same as TeamSpeak's.
+pub const MAX_POKE_LEN: usize = 100;
 pub const MAX_NAME_LEN: usize = 32;
 /// Of a server's name, in characters.
 pub const MAX_SERVER_NAME_LEN: usize = 60;
@@ -138,6 +142,46 @@ pub struct Channel {
     pub open_to_us: bool,
     /// Only admins are told the details.
     pub access: Option<Access>,
+}
+
+/// Level 11. How good voices sound in a channel, and with that how much of the connection they take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Quality {
+    Low,
+    #[default]
+    Normal,
+    /// For instruments and singing.
+    High,
+}
+
+/// Level 11. What else is set up for a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setup {
+    pub channel: ChannelId,
+    pub quality: Quality,
+    /// Whoever does nothing for so many minutes is moved here. At most one channel has it.
+    pub idle: Option<u16>,
+}
+
+pub const MAX_IDLE_MINUTES: u16 = 24 * 60;
+
+/// Level 11. A picture that the server keeps: a PNG, a JPEG or a WebP.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Look {
+    /// Of the account with this name.
+    Person(String),
+    /// Of the server.
+    Banner,
+}
+
+impl Look {
+    /// In bytes.
+    pub fn max_size(&self) -> u64 {
+        match self {
+            Self::Person(_) => 100 << 10,
+            Self::Banner => 400 << 10,
+        }
+    }
 }
 
 /// Level 4. A channel, and the one it is in. Those inside follow it, before the next one beside it.
@@ -285,6 +329,16 @@ pub enum ClientMsg {
     SetDj { account: String, on: bool },
     /// Level 10. What the server is called from now on, as an admin.
     Rename(String),
+    // The rest is level 11.
+    /// [`ClientMsg::PutChannel`] with everything else about it.
+    SetUp { id: Option<ChannelId>, name: String, access: Access, parent: Option<ChannelId>, quality: Quality, idle: Option<u16> },
+    /// To one person. The server passes it on, and does not keep it.
+    Private { to: UserId, text: String },
+    /// Get somebody's attention.
+    Poke { user: UserId, text: String },
+    /// Take a picture away: ours, as a moderator also of those below, and as an admin the server's. A new one comes
+    /// with [`FileReq::SetLook`].
+    DropLook(Look),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,6 +423,16 @@ pub enum ServerMsg {
     SongsFound { text: String, songs: Result<Vec<music::Wanted>, String> },
     /// Level 9, after the welcome where the server has a name, and whenever it gets another.
     Name(String),
+    // The rest is level 11.
+    /// After every [`ServerMsg::Tree`], for the channels where something is not as usual.
+    SetUps(Vec<Setup>),
+    /// To both of them. `with` is the other one, who is called `name`, and `from` is who wrote it.
+    Private { with: UserId, name: String, from: UserId, text: String, ts_ms: u64 },
+    Poked { from: UserId, name: String, text: String },
+    /// After the welcome: the accounts with a picture, and which one that is, and the same for the server.
+    Looks { people: Vec<(String, String)>, banner: Option<String> },
+    /// There is another picture now, or none.
+    LookChanged { what: Look, picture: Option<String> },
 }
 
 /// Smaller ones don't get better by packing.
@@ -401,6 +465,10 @@ impl ServerMsg {
 pub enum FileReq {
     Upload { token: [u8; 16], name: String, size: u64 },
     Download { token: [u8; 16], id: FileId },
+    // The rest is level 11.
+    /// Our own picture, or as an admin that of the server. It is sent like an upload.
+    SetLook { token: [u8; 16], what: Look, size: u64 },
+    GetLook { token: [u8; 16], what: Look },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

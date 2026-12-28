@@ -173,6 +173,37 @@ pub async fn handle(state: Arc<State>, mut sock: Conn, req: FileReq) -> anyhow::
             state.publish_file(&user, info);
             reply(&mut sock, FileResp::Ok { size }).await
         }
+        FileReq::SetLook { token, what, size } => {
+            let Some(user) = state.auth_token(&token) else {
+                return reply(&mut sock, FileResp::Err("unauthorized".into())).await;
+            };
+            if size == 0 || size > what.max_size() {
+                return reply(&mut sock, FileResp::Err("the picture is too large".into())).await;
+            }
+            if let Err(why) = state.may_set_look(&user, &what) {
+                return reply(&mut sock, FileResp::Err(why.into())).await;
+            }
+            reply(&mut sock, FileResp::Ok { size }).await?;
+            let mut picture = vec![0; size as usize];
+            tokio::time::timeout(IDLE, sock.read_exact(&mut picture)).await??;
+            let answer = match state.set_look(&user, &what, &picture) {
+                Ok(()) => FileResp::Ok { size },
+                Err(why) => FileResp::Err(why.into()),
+            };
+            reply(&mut sock, answer).await
+        }
+        FileReq::GetLook { token, what } => {
+            if state.auth_token(&token).is_none() {
+                return reply(&mut sock, FileResp::Err("unauthorized".into())).await;
+            }
+            let Some(picture) = state.roster.look(&what).and_then(|name| state.album.get(&name)) else {
+                return reply(&mut sock, FileResp::Err("no such file".into())).await;
+            };
+            reply(&mut sock, FileResp::Ok { size: picture.len() as u64 }).await?;
+            sock.write_all(&picture).await?;
+            sock.flush().await?;
+            Ok(())
+        }
         FileReq::Download { token, id } => {
             let Some(user) = state.auth_token(&token) else {
                 return reply(&mut sock, FileResp::Err("unauthorized".into())).await;

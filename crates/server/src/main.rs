@@ -10,6 +10,7 @@ mod fetch;
 mod files;
 mod history;
 mod limits;
+mod looks;
 mod music;
 mod roster;
 mod state;
@@ -156,6 +157,17 @@ async fn serve() -> anyhow::Result<()> {
         Some(key) => Some(music::spawn(state.clone(), port, &args.tls_dir, key)?),
         None => None,
     };
+
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(10));
+            loop {
+                tick.tick().await;
+                state.move_idle(std::time::Instant::now());
+            }
+        });
+    }
 
     let listener = TcpListener::bind(args.bind).await?;
     info!("listening on {} (tcp+udp)", args.bind);
@@ -397,6 +409,15 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 session.tx.send(ServerMsg::Error("you are sending too fast".into()));
                 continue;
             }
+            // These also come without anybody being there.
+            let by_itself = match &msg {
+                ClientMsg::Ping(_) | ClientMsg::Away(Some(_)) => true,
+                ClientMsg::Muted(muted) => *session.muted.read() == *muted,
+                _ => false,
+            };
+            if !by_itself {
+                session.touch();
+            }
             match msg {
                 ClientMsg::Join { channel } => state.move_user(&session, channel),
                 ClientMsg::Chat { text } => {
@@ -418,9 +439,19 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 ClientMsg::UseKey(key) => {
                     session.tx.send(ServerMsg::KeyUsed(state.use_key(&session, &key)));
                 }
-                ClientMsg::AddChannel { name, access } => state.put_channel(&session, None, &name, access, None),
-                ClientMsg::EditChannel { id, name, access } => state.put_channel(&session, Some(id), &name, access, None),
-                ClientMsg::PutChannel { id, name, access, parent } => state.put_channel(&session, id, &name, access, Some(parent)),
+                ClientMsg::AddChannel { name, access } => state.put_channel(&session, None, &name, access, None, None),
+                ClientMsg::EditChannel { id, name, access } => state.put_channel(&session, Some(id), &name, access, None, None),
+                ClientMsg::PutChannel { id, name, access, parent } => state.put_channel(&session, id, &name, access, Some(parent), None),
+                ClientMsg::SetUp { id, name, access, parent, quality, idle } => state.put_channel(&session, id, &name, access, Some(parent), Some((quality, idle))),
+                ClientMsg::Private { to, text } => {
+                    if text.len() > MAX_CHAT_LEN {
+                        session.tx.send(ServerMsg::Error(format!("message not sent: longer than {MAX_CHAT_LEN} bytes")));
+                    } else if !text.trim().is_empty() {
+                        state.private(&session, to, text);
+                    }
+                }
+                ClientMsg::Poke { user, text } => state.poke(&session, user, &text),
+                ClientMsg::DropLook(what) => state.drop_look(&session, &what),
                 ClientMsg::DropChannel(id) => state.drop_channel(&session, id),
                 ClientMsg::Move { user, channel } => state.move_other(&session, user, channel),
                 ClientMsg::Kick { user, reason } => state.remove(&session, user, &reason, None),

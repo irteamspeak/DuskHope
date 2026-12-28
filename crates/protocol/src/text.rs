@@ -30,6 +30,13 @@ pub fn fold(text: &str) -> String {
     text.chars().flat_map(letters).collect()
 }
 
+/// Names that look the same are the same.
+pub fn same_name(name: &str) -> String {
+    let invisible = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let name: String = name.chars().filter(|c| !invisible(*c)).collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 /// What is looked for: every word, in any order.
 #[derive(Default)]
 pub struct Query {

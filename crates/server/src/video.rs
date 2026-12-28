@@ -182,6 +182,11 @@ impl Shares {
         comes_back || self.all.lock().values().map(|s| s.viewers.lock().len()).sum::<usize>() < most
     }
 
+    /// Whether somebody shares something, or watches.
+    pub fn busy(&self, user: UserId) -> bool {
+        self.all.lock().values().any(|s| s.info.user == user || s.viewers.lock().contains_key(&user))
+    }
+
     pub fn next_id(&self) -> ShareId {
         self.next.fetch_add(1, Ordering::Relaxed)
     }

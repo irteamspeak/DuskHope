@@ -79,6 +79,9 @@ uploads are refused. The newest 1000 files are listed at login, also after a res
 files directory (`/data/files` in Docker) says what they are. Whoever shared a file can delete it in the app, and so
 can moderators and admins. That frees the space, and so does deleting the channel.
 
+The pictures of accounts and the banner are not among them. They are in `looks` in `--tls-dir`, small (100 KiB, a banner
+400 KiB), and may take 64 MiB together.
+
 Files from before version 0.4.0 are not in the list, but still count. Delete those by hand and restart to free the space.
 
 ## Music

@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Mutex};
 
-use duskhope_client_core::{clean_name, FileInfo};
+use duskhope_client_core::{clean_name, FileInfo, Look};
 use eframe::egui;
 
 /// What the user chose.
@@ -12,6 +12,8 @@ pub enum Chosen {
     /// Download it to there. [`Place::done`] has to follow.
     Save(FileInfo, Place),
     Sounds(Vec<PathBuf>),
+    /// To be the one of somebody or something on this server.
+    Picture(Look, PathBuf),
 }
 
 pub struct Place {
@@ -85,6 +87,12 @@ mod ask {
             dialog.pick_files().map(Chosen::Sounds).into_iter().collect()
         });
     }
+    pub fn picture(ctx: &egui::Context, what: Look) {
+        ask(ctx, move || {
+            let dialog = rfd::FileDialog::new().add_filter("PNG, JPEG, WebP, GIF", &["png", "jpg", "jpeg", "webp", "gif"]);
+            dialog.pick_file().map(|path| Chosen::Picture(what, path)).into_iter().collect()
+        });
+    }
     /// The copy the picker made is no longer needed.
     pub fn sent(_: PathBuf) {}
     /// The connection the files were for is gone.
@@ -103,6 +111,7 @@ mod ask {
         Upload,
         Save(FileInfo),
         Sounds,
+        Picture(Look),
     }
 
     static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
@@ -132,6 +141,11 @@ mod ask {
             android::open_files(true);
         }
     }
+    pub fn picture(_: &egui::Context, what: Look) {
+        if ask(Asked::Picture(what)) {
+            android::open_files(false);
+        }
+    }
     pub fn sent(copy: PathBuf) {
         let _ = std::fs::remove_file(copy);
     }
@@ -149,6 +163,10 @@ mod ask {
             (Some(Asked::Upload), Some(path)) => Chosen::Upload(path.into()),
             (Some(Asked::Save(file)), Some(address)) => Chosen::Save(file, Place { path: what.next().unwrap_or_default().into(), address }),
             (Some(Asked::Sounds), Some(path)) => Chosen::Sounds([path].into_iter().chain(what).map(Into::into).collect()),
+            (Some(Asked::Picture(look)), Some(path)) => {
+                what.for_each(|more| sent(more.into()));
+                Chosen::Picture(look, path.into())
+            }
             _ => return,
         };
         CHOSEN.lock().unwrap().push(chosen);

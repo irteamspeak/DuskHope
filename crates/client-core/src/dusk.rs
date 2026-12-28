@@ -21,7 +21,7 @@ use duskhope_protocol::{
     encode_frame, encode_login,
     video::{VideoReq, VideoResp},
     voice::{Ears, FromServer, VoiceCipher, MAX_PACKET},
-    ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId, DEFAULT_PORT,
+    ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, Look, ServerMsg, UserId, DEFAULT_PORT,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -303,7 +303,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 pub fn node(c: duskhope_protocol::Channel) -> ChannelNode {
-    ChannelNode { id: c.id, name: c.name, depth: 0, locked: c.closed, open: c.open_to_us, access: c.access, icon: 0 }
+    ChannelNode { id: c.id, name: c.name, depth: 0, locked: c.closed, open: c.open_to_us, access: c.access, ..Default::default() }
 }
 
 /// Every channel with how deep it is.
@@ -416,6 +416,31 @@ impl Door {
 
     pub async fn download(&self, from: Place, id: FileId, dest: &Path, limit: u64, report: &mut Report) -> Result<(), String> {
         let (mut sock, size) = self.files(from, FileReq::Download { token: from.file_token, id }).await?;
+        if size > limit {
+            return Err(transfer::TOO_LARGE.into());
+        }
+        transfer::receive(&mut sock, dest, size, report).await
+    }
+}
+
+/// Pictures of people and of the server, the same way.
+impl Door {
+    pub async fn set_look(&self, to: Place, what: Look, picture: &[u8]) -> Result<(), String> {
+        let (mut sock, _) = self.files(to, FileReq::SetLook { token: to.file_token, what, size: picture.len() as u64 }).await?;
+        let sent = async {
+            sock.write_all(picture).await?;
+            sock.flush().await?;
+            read_msg::<FileResp>(&mut sock).await
+        };
+        match tokio::time::timeout(Duration::from_secs(30), sent).await {
+            Ok(Ok(FileResp::Ok { .. })) => Ok(()),
+            Ok(Ok(FileResp::Err(e))) => Err(e),
+            _ => Err(transfer::LOST.into()),
+        }
+    }
+
+    pub async fn look(&self, from: Place, what: Look, dest: &Path, limit: u64, report: &mut Report) -> Result<(), String> {
+        let (mut sock, size) = self.files(from, FileReq::GetLook { token: from.file_token, what }).await?;
         if size > limit {
             return Err(transfer::TOO_LARGE.into());
         }
@@ -546,6 +571,7 @@ impl Line {
             // Only the next keep-alive would tell the server where our voice comes from now.
             entered.voice.send(1, &[], 0, &mut Vec::new());
             self.shared.video_kbps.store(0, Ordering::Relaxed);
+            self.shared.quality.lock().clear();
             (rd, wr, heard) = (entered.rd, entered.wr, entered.heard);
 
             let Welcome { user, channels, mut users, files, .. } = entered.welcome;
@@ -724,6 +750,14 @@ impl Line {
                 Event::Facts(crate::Facts { version, platform: String::new(), up, room: None, welcome: String::new() })
             }
             ServerMsg::Name(name) => Event::ServerName(name),
+            ServerMsg::SetUps(all) => {
+                *self.shared.quality.lock() = all.iter().map(|s| (s.channel, s.quality)).collect();
+                Event::SetUps(all)
+            }
+            ServerMsg::Private { with, name, from, text, ts_ms } => Event::Private { with, name, from, text, ts_ms },
+            ServerMsg::Poked { from, name, text } => Event::Poked { from, name, text },
+            ServerMsg::Looks { people, banner } => Event::Looks { people, banner },
+            ServerMsg::LookChanged { what, picture } => Event::LookChanged { what: what.into(), picture },
             ServerMsg::Removed { by, reason, banned } => Event::Removed { by, reason, banned },
         })
     }

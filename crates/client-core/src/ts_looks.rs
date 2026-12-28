@@ -48,17 +48,44 @@ impl Looks {
 /// A picture that a server may have.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Look {
-    /// Of the person with this `uid`.
+    /// Of the person with this `uid`, or the account with this name on DuskHope.
     Person(String),
+    /// Of a TeamSpeak server.
     Icon(u32),
+    /// Of a DuskHope server, about itself.
+    Banner,
+}
+
+impl From<duskhope_protocol::Look> for Look {
+    fn from(l: duskhope_protocol::Look) -> Self {
+        match l {
+            duskhope_protocol::Look::Person(name) => Self::Person(name),
+            duskhope_protocol::Look::Banner => Self::Banner,
+        }
+    }
 }
 
 impl Look {
+    pub(crate) fn on_dusk(&self) -> Option<duskhope_protocol::Look> {
+        match self {
+            Self::Person(name) => Some(duskhope_protocol::Look::Person(name.clone())),
+            Self::Banner => Some(duskhope_protocol::Look::Banner),
+            Self::Icon(_) => None,
+        }
+    }
+
+    /// The most bytes that a DuskHope server takes.
+    pub fn max_size(&self) -> u64 {
+        self.on_dusk().map_or(0, |l| l.max_size())
+    }
+
     fn path(&self) -> String {
         match self {
             // The bytes of the identity with the letters from a to p as digits.
             Self::Person(uid) => format!("/avatar_{}", uid.chars().filter_map(|c| c.to_digit(16)).map(|d| (b'a' + d as u8) as char).collect::<String>()),
             Self::Icon(id) => format!("/icon_{id}"),
+            // TeamSpeak's is on some website.
+            Self::Banner => String::new(),
         }
     }
 }
@@ -96,10 +123,39 @@ impl Client {
     /// Get a picture, if it is not larger than `limit`. It waits until nothing else is to be sent or received, so
     /// ask for one after the other.
     pub fn download_look(&self, what: &Look, dest: PathBuf, limit: u64, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
-        let (report, rx) = Report::new(String::new(), false, 0, Arc::new(wake));
+        let (mut report, rx) = Report::new(String::new(), false, 0, Arc::new(wake));
         match &self.net {
+            Net::Ts(_) if *what == Look::Banner => report.end(Err("no such file".into())),
             Net::Ts(tx) => drop(tx.send(ts::TsCmd::Files(ts_files::Ask::Look { path: what.path(), dest, limit, report }))),
-            Net::Dusk(_) => report.end(Err("no such file".into())),
+            Net::Dusk(n) => match what.on_dusk().filter(|_| self.supports_looks()) {
+                Some(what) => {
+                    let (door, place) = (n.door.clone(), *n.place.lock());
+                    n.rt.spawn(async move {
+                        let result = door.look(place, what, &dest, limit, &mut report).await;
+                        report.end(result);
+                    });
+                }
+                None => report.end(Err("no such file".into())),
+            },
+        }
+        rx
+    }
+
+    /// Give a DuskHope server another picture of us, or as an admin of itself. `make` may take its time.
+    pub fn set_look(&self, what: &Look, make: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
+        let (report, rx) = Report::new(String::new(), true, 0, Arc::new(wake));
+        match (&self.net, what.on_dusk()) {
+            (Net::Dusk(n), Some(what)) if self.supports_looks() => {
+                let (door, place) = (n.door.clone(), *n.place.lock());
+                n.rt.spawn(async move {
+                    let made = tokio::task::spawn_blocking(make).await.unwrap_or_else(|_| Err("the picture could not be read".into()));
+                    report.end(match made {
+                        Ok(picture) => door.set_look(place, what, &picture).await,
+                        Err(e) => Err(e),
+                    });
+                });
+            }
+            _ => report.end(Err("this server takes no pictures".into())),
         }
         rx
     }

@@ -168,7 +168,19 @@ notification shows that you are connected. Swiping the app away ends the call.
   moderators, or only to the people you choose. The first one is always open, because everyone starts there.
   Channels can be inside others, up to four deep: pick **Inside of** when you edit one, or *Add a channel inside*.
   Everyone may enter a channel that is open to them, whatever it is inside of. Deleting one deletes those inside it.
-- **The server's name**: click it, then *Rename the server*. From 0.8.5 on, on both sides.
+- **The server's name**: click it, then *Rename the server*. From 0.9.0 on, on both sides.
+- **Pictures**: click your own face, then *Choose a picture*. You need an account for that. The app cuts out the middle,
+  makes it small, and leaves out everything else that was in the file, like the place where a photo was taken. Admins choose
+  a banner for the server after a click on its name: it is three times as wide as it is high. Moderators can take away
+  the pictures of others.
+- **Private messages and pokes**: click a person. The server passes them on and does not keep them, so they are gone once
+  you disconnect. They are encrypted on their way, but whoever runs the server could read them there.
+- **Sound quality** of a channel, when you edit it: *Low* takes half the data, *High* is for singing and instruments. It is
+  how everybody in the channel sends their voice, if their app is new enough. On a slow connection the app still takes less.
+- **Idle people**: one channel can be the place for those who do nothing. Edit it, turn on *Move them to this channel*, and
+  choose after how long. Talking, writing, sharing and watching a screen all count as doing something, and so
+  does a microphone that is always open. It can't be the first channel, and people who may not enter it stay where they are.
+- Pictures, private messages, pokes, sound quality and idle people need 0.9.0 or newer, on both sides.
 - **Move, kick and ban**: click a person. *Members and bans*, under *Account*, is where bans are lifted.
 
 When the connection breaks, or you go from Wi-Fi to mobile data, the app connects again by itself and you

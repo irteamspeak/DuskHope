@@ -3,12 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use duskhope_client_core::{ChannelId, ChannelNode, Manage, Muted, Rights, Role, ServerKind, ShareInfo, UserId, UserInfo};
+use duskhope_client_core::{ChannelId, ChannelNode, Look, Manage, Muted, Rights, Role, ServerKind, ShareInfo, UserId, UserInfo};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
 use crate::{
     faces::Faces,
+    files,
     i18n::{tr, trf},
     manage,
     pictures::Source,
@@ -647,7 +648,7 @@ fn face(ui: &mut Ui, see: &See, u: &UserInfo, cell: Rect, side: f32, away_text: 
     // The first ones start where the name of the channel does.
     let at = Rect::from_min_size(cell.min, Vec2::splat(side));
     let said = see.said(u);
-    let menu = !me || s.client.supports_away() || u.uid.is_some();
+    let menu = !me || s.client.supports_away() || s.client.supports_looks() || u.uid.is_some();
     let resp = ui.interact(cell.with_max_x(at.right()), ui.scope_id().with(("user", u.id)), if menu { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(if menu { egui::Role::Button } else { egui::Role::Label }, true, &said));
     if menu {
@@ -778,10 +779,11 @@ fn channel_popup(ui: &mut Ui, see: &See, ch: &ChannelNode, who: &[&UserInfo], bu
 
 fn their_menu(ui: &mut Ui, see: &See, u: &UserInfo, loud: f32, acts: &mut Acts) {
     let s = see.s;
-    let person = person_menu(ui, u, loud, s.client.supports_private(), &s.faces);
     // DJs tell it where to go in the panel, and nobody else does.
     let bot = s.player.bot() == Some(u.id);
-    let powers = if bot { manage::Powers::default() } else { manage::Powers::over(s.client.kind, see.rights, see.role, u, s.player.there()) };
+    let person = person_menu(ui, u, loud, s.client.supports_private() && !bot, &s.faces);
+    let mut powers = if bot { manage::Powers::default() } else { manage::Powers::over(s.client.kind, see.rights, see.role, u, s.player.there()) };
+    powers.picture &= s.faces.has(u.uid.as_deref());
     if manage::person(ui, u, &powers, see.rights, &mut acts.manage, &mut acts.ask) {
         ui.close();
     }
@@ -803,8 +805,29 @@ fn my_menu(ui: &mut Ui, see: &See, u: &UserInfo, away_text: &mut String, acts: &
             ui.close();
         }
     }
+    if see.s.client.supports_looks() {
+        my_picture(ui, see, u, acts);
+    }
     if see.s.client.supports_away() {
         acts.away = away_menu(ui, u.away.is_some(), away_text);
+    }
+}
+
+/// Ours on a DuskHope server, which only accounts have.
+fn my_picture(ui: &mut Ui, see: &See, u: &UserInfo, acts: &mut Acts) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    if u.role == Role::Guest {
+        ui.add(egui::Label::new(RichText::new(tr("Make an account to have a picture.")).size(12.5).color(NIGHT.muted)).wrap());
+        return;
+    }
+    let button = |ui: &mut Ui, symbol, text| ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, NIGHT.text))).clicked();
+    let what = Look::Person(u.name.clone());
+    if button(ui, icon::IMAGE, tr("Choose a picture")) {
+        files::picture(ui.ctx(), what);
+        ui.close();
+    } else if see.s.faces.has(u.uid.as_deref()) && button(ui, icon::TRASH, tr("Remove the picture")) {
+        acts.manage.push(Manage::DropLook(what));
+        ui.close();
     }
 }
 

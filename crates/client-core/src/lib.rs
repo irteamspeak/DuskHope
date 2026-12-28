@@ -5,6 +5,8 @@ mod clean;
 mod dusk;
 #[cfg(test)]
 mod files_e2e;
+#[cfg(test)]
+mod dusk_people_e2e;
 mod level;
 mod link;
 mod mixer;
@@ -55,7 +57,7 @@ mod video_e2e;
 
 pub use audio::{automatic, system_device, devices, AUTOMATIC, SYSTEM, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
-pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
+pub use ts::{prove_identity, saved_identity, Proof};
 pub use ts_link::{clean_name, shared_files};
 pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
@@ -66,6 +68,7 @@ pub use video::phone;
 pub use video::{cameras, previews, sound_possible, sources, CAMERAS, Share, ShareStatus, Source, SourceKind};
 
 use std::{
+    collections::HashMap,
     net::{SocketAddr, ToSocketAddrs},
     path::PathBuf,
     sync::{
@@ -91,7 +94,7 @@ use tokio::{
 pub use duskhope_protocol::{
     text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
     music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
-    MAX_REASON_LEN, MAX_SECRET_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
+    Quality, Setup, MAX_POKE_LEN, MAX_REASON_LEN, MAX_SECRET_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -108,11 +111,11 @@ pub struct UserInfo {
     pub dj: bool,
     /// Ids of their server groups on TeamSpeak.
     pub groups: Vec<u64>,
-    /// Their TeamSpeak identity: the same whenever they come, whatever their name.
+    /// Their TeamSpeak identity: the same whenever they come, whatever their name. On DuskHope it is up to the app.
     pub uid: Option<String>,
     /// The other signs of TeamSpeak.
     pub status: Status,
-    /// On TeamSpeak: changes with their picture, and is empty if they have none.
+    /// Changes with their picture, and is empty if they have none. With `uid`.
     pub avatar: String,
     pub channel_group: u64,
     /// The number of an icon of their own, or 0.
@@ -143,6 +146,10 @@ pub struct ChannelNode {
     pub access: Option<Access>,
     /// The number of its icon on TeamSpeak, or 0.
     pub icon: u32,
+    /// How good voices sound, on DuskHope. Comes with [`Event::SetUps`].
+    pub quality: Quality,
+    /// Whoever does nothing for so many minutes is moved here, on DuskHope. Comes with it, too.
+    pub idle: Option<u16>,
 }
 
 /// A server group on TeamSpeak.
@@ -171,6 +178,9 @@ pub struct Rights {
     pub roles: bool,
     /// Give the server another name (DuskHope).
     pub rename: bool,
+    /// Give it a picture, and take away those of others (DuskHope).
+    pub banner: bool,
+    pub drop_pictures: bool,
     /// Those that we may give and take (TeamSpeak).
     pub groups: Vec<Group>,
 }
@@ -185,6 +195,9 @@ pub struct ChannelWish {
     pub password: Option<String>,
     /// The channel that it is in. On TeamSpeak only for a new one.
     pub parent: Option<ChannelId>,
+    /// DuskHope, see [`ChannelNode`].
+    pub quality: Quality,
+    pub idle: Option<u16>,
 }
 
 /// Something only some people may do. If the server refuses, an [`Event::ServerError`] says so.
@@ -215,6 +228,8 @@ pub enum Manage {
     DropAccount(String),
     /// Give the server another name.
     Rename(String),
+    /// Ours, that of somebody below, or that of the server. A new one comes with [`Client::set_look`].
+    DropLook(Look),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +317,12 @@ pub enum Event {
     NoFiles(String),
     /// The channels as they are now (DuskHope; on TeamSpeak it is part of the [`Event::Snapshot`]).
     Channels(Vec<ChannelNode>),
+    /// Follows it where a server knows of this: the channels in which something is not as usual.
+    SetUps(Vec<Setup>),
+    /// After connecting to a DuskHope server: the accounts with a picture, and which one that is, and the same for
+    /// the server.
+    Looks { people: Vec<(String, String)>, banner: Option<String> },
+    LookChanged { what: Look, picture: Option<String> },
     UserRole { user: UserId, role: Role },
     UserDj { user: UserId, dj: bool },
     /// With [`Event::People`], on servers with a music bot.
@@ -392,6 +413,8 @@ struct Shared {
     stop: AtomicBool,
     /// Where we are on a DuskHope server.
     channel: AtomicU32,
+    /// How good voices sound, where that is not as usual.
+    quality: Mutex<HashMap<ChannelId, Quality>>,
     /// What sharing may take on this server, in kbit/s. 0 if it can't be done.
     video_kbps: AtomicU32,
     /// Soundboard clips going out with our voice.
@@ -469,6 +492,7 @@ fn new_shared() -> Arc<Shared> {
         looks: Mutex::default(),
         stop: AtomicBool::new(false),
         channel: AtomicU32::new(0),
+        quality: Mutex::default(),
         video_kbps: AtomicU32::new(0),
         sounds: Mutex::default(),
         audio: Mutex::default(),
@@ -494,6 +518,11 @@ impl Shared {
         if self.udp_ok.swap(ok, Ordering::Relaxed) != ok {
             self.look();
         }
+    }
+
+    /// In our channel.
+    fn quality(&self) -> Quality {
+        self.quality.lock().get(&self.channel.load(Ordering::Relaxed)).copied().unwrap_or_default()
     }
 
     fn muted_now(&self) -> Muted {
@@ -800,20 +829,32 @@ impl Client {
 
     /// Whether people can write to each other here, and poke each other.
     pub fn supports_private(&self) -> bool {
-        self.kind == ServerKind::TeamSpeak
+        match &self.net {
+            Net::Dusk(_) => self.supports_looks(),
+            Net::Ts(_) => true,
+        }
+    }
+
+    /// Whether people and the server can have pictures, and channels a quality and idle people.
+    pub fn supports_looks(&self) -> bool {
+        matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 11)
     }
 
     /// Write to one person. Comes back as [`Event::Private`] once the server has taken it.
     pub fn send_private(&self, to: UserId, text: String) {
-        if let Net::Ts(tx) = &self.net {
-            let _ = tx.send(ts::TsCmd::Private { to, text });
+        match &self.net {
+            Net::Dusk(n) if self.supports_private() => drop(n.ctrl.send(ClientMsg::Private { to, text })),
+            Net::Dusk(_) => {}
+            Net::Ts(tx) => drop(tx.send(ts::TsCmd::Private { to, text })),
         }
     }
 
     /// Get somebody's attention, with at most [`MAX_POKE_LEN`] characters.
     pub fn poke(&self, user: UserId, text: String) {
-        if let Net::Ts(tx) = &self.net {
-            let _ = tx.send(ts::TsCmd::Poke { to: user, text });
+        match &self.net {
+            Net::Dusk(n) if self.supports_private() => drop(n.ctrl.send(ClientMsg::Poke { user, text })),
+            Net::Dusk(_) => {}
+            Net::Ts(tx) => drop(tx.send(ts::TsCmd::Poke { to: user, text })),
         }
     }
 
@@ -889,7 +930,7 @@ impl Client {
                 let role = *self.shared.role.lock();
                 let rename = role == Role::Admin && n.level.load(Ordering::Relaxed) >= 10;
                 let (admin, staff) = (role == Role::Admin, role >= Role::Moderator);
-                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, rename, ..Default::default() }
+                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, rename, banner: admin && self.supports_looks(), drop_pictures: staff && self.supports_looks(), ..Default::default() }
             }
             Net::Ts(_) => self.shared.rights.lock().clone(),
         }
@@ -903,7 +944,10 @@ impl Client {
                 return;
             }
         };
+        let set_up = |id, w: ChannelWish| ClientMsg::SetUp { id, name: w.name, access: w.access, parent: w.parent, quality: w.quality, idle: w.idle };
         let _ = n.ctrl.send(match what {
+            Manage::AddChannel(w) if self.supports_looks() => set_up(None, w),
+            Manage::EditChannel(id, w) if self.supports_looks() => set_up(Some(id), w),
             Manage::AddChannel(w) if self.supports_changes() => ClientMsg::PutChannel { id: None, name: w.name, access: w.access, parent: w.parent },
             Manage::EditChannel(id, w) if self.supports_changes() => ClientMsg::PutChannel { id: Some(id), name: w.name, access: w.access, parent: w.parent },
             Manage::AddChannel(w) => ClientMsg::AddChannel { name: w.name, access: w.access },
@@ -920,6 +964,10 @@ impl Client {
             Manage::People => ClientMsg::People,
             Manage::Rename(_) if !self.rights().rename => return,
             Manage::Rename(name) => ClientMsg::Rename(name),
+            Manage::DropLook(what) => match what.on_dusk() {
+                Some(what) if self.supports_looks() => ClientMsg::DropLook(what),
+                _ => return,
+            },
             Manage::Group { .. } | Manage::LiftBan(_) | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,
         });
     }
@@ -1092,7 +1140,7 @@ impl Client {
         self.mixer.lock().speaking()
     }
     /// How loud we hear people (0..4). Those who are not in it are at 1.
-    pub fn set_volumes(&self, volumes: std::collections::HashMap<UserId, f32>) {
+    pub fn set_volumes(&self, volumes: HashMap<UserId, f32>) {
         self.mixer.lock().volumes = volumes.into_iter().map(|(u, v)| (u, v.clamp(0.0, 4.0))).collect();
     }
     pub fn set_audio(&self, settings: AudioSettings) {
@@ -1101,7 +1149,7 @@ impl Client {
         self.shared.look_at_devices();
     }
     /// From which side we hear people: -1 is left, 1 is right. Those who are not in it are in the middle.
-    pub fn set_places(&self, places: std::collections::HashMap<UserId, f32>) {
+    pub fn set_places(&self, places: HashMap<UserId, f32>) {
         self.mixer.lock().places = places;
     }
 
@@ -1268,11 +1316,21 @@ async fn read_msg<T: serde::de::DeserializeOwned>(rd: &mut (impl AsyncReadExt + 
 }
 
 const FRAME: Duration = Duration::from_millis(20);
-const VOICE_BITRATE: i32 = 32_000;
-const SOUND_BITRATE: i32 = 96_000;
-/// When every frame is sent twice.
-const TWICE_BITRATE: i32 = 24_000;
-const TWICE_SOUND_BITRATE: i32 = 64_000;
+/// Bits per second of voices and sounds, and with `twice` when every frame is sent twice.
+fn bitrate(sound: bool, quality: Quality, twice: bool) -> i32 {
+    match (sound, quality, twice) {
+        (false, Quality::Low, false) => 16_000,
+        (false, Quality::Low, true) => 12_000,
+        (false, Quality::Normal, false) => 32_000,
+        (false, Quality::Normal, true) => 24_000,
+        (false, Quality::High, false) => 80_000,
+        (false, Quality::High, true) => 48_000,
+        (true, Quality::Low, false) => 32_000,
+        (true, Quality::Low, true) => 24_000,
+        (true, _, false) => 96_000,
+        (true, _, true) => 64_000,
+    }
+}
 /// Of the light version. The headers of its packets take 3 kbit/s more, those of all others 17.
 const LIGHT_BITRATE: i32 = 6_000;
 /// The most bytes in one of its frames. What is hard to encode would take twice of what it should otherwise.
@@ -1334,9 +1392,8 @@ fn encoder(kind: Kind) -> audiopus::coder::Encoder {
     let app = if kind == Kind::Sound { Application::Audio } else { Application::Voip };
     let mut enc = Encoder::new(SampleRate::Hz48000, Channels::Mono, app).expect("opus encoder");
     let bitrate = match kind {
-        Kind::Voice => VOICE_BITRATE,
-        Kind::Sound => SOUND_BITRATE,
         Kind::Light => LIGHT_BITRATE,
+        _ => bitrate(kind == Kind::Sound, Quality::Normal, false),
     };
     let _ = enc.set_bitrate(Bitrate::BitsPerSecond(bitrate));
     match kind {
@@ -1364,30 +1421,25 @@ struct Coder {
     enc: Option<audiopus::coder::Encoder>,
     /// The tick of the last frame.
     last: u64,
-    twice: bool,
+    /// What it is set to.
+    way: (Quality, bool),
     buf: [u8; 480], // TeamSpeak packets hold 487
 }
 
 impl Coder {
     fn new(kind: Kind) -> Self {
-        Self { kind, enc: None, last: 0, twice: false, buf: [0; 480] }
+        Self { kind, enc: None, last: 0, way: (Quality::Normal, false), buf: [0; 480] }
     }
 
-    fn encode(&mut self, seq: u64, frame: &[f32], twice: bool) -> Option<&[u8]> {
+    fn encode(&mut self, seq: u64, frame: &[f32], way: (Quality, bool)) -> Option<&[u8]> {
         use audiopus::{coder::GenericCtl, Bitrate};
         let enc = self.enc.get_or_insert_with(|| encoder(self.kind));
         if self.last != 0 && seq - self.last > 100 {
             let _ = enc.reset_state(); // what it last heard is long gone
         }
         self.last = seq;
-        if self.kind != Kind::Light && std::mem::replace(&mut self.twice, twice) != twice {
-            let bitrate = match (self.kind == Kind::Sound, twice) {
-                (false, false) => VOICE_BITRATE,
-                (false, true) => TWICE_BITRATE,
-                (true, false) => SOUND_BITRATE,
-                (true, true) => TWICE_SOUND_BITRATE,
-            };
-            let _ = enc.set_bitrate(Bitrate::BitsPerSecond(bitrate));
+        if self.kind != Kind::Light && std::mem::replace(&mut self.way, way) != way {
+            let _ = enc.set_bitrate(Bitrate::BitsPerSecond(bitrate(self.kind == Kind::Sound, way.0, way.1)));
         }
         let most = if self.kind == Kind::Light { LIGHT_MOST } else { self.buf.len() };
         let n = enc.encode_float(frame, &mut self.buf[..most]).ok()?;
@@ -1482,8 +1534,8 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
             seq += 1;
             let wanted = sink.wanted();
             let coder = if playing { &mut sounds } else { &mut voice };
-            let normal = if wanted.normal { coder.encode(seq, &frame, wanted.twice) } else { None };
-            let light = if wanted.light { light.encode(seq, &frame, false) } else { None };
+            let normal = if wanted.normal { coder.encode(seq, &frame, (sh.quality(), wanted.twice)) } else { None };
+            let light = if wanted.light { light.encode(seq, &frame, (Quality::Normal, false)) } else { None };
             sink.send(seq, normal, light);
         } else if have_mic {
             seq += 1; // silent tick keeps receivers able to tell loss from silence

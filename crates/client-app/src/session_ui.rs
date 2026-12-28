@@ -153,6 +153,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Upd
             Chosen::Upload(path) => s.upload(path, wake),
             Chosen::Save(file, to) => s.download(file, to, wake),
             Chosen::Sounds(paths) => panels.sounds.add(paths),
+            Chosen::Picture(what, path) => s.set_picture(&what, path, wake),
         }
     }
     drop_files(&ctx, s, panels);
@@ -262,6 +263,14 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates,
 
     let foot = r.with_min_y(r.bottom() - ROUND);
     let mut top = r.top() + 62.0;
+    // The channels need the room more.
+    if s.banner.is_some() && r.height() >= 520.0 {
+        let place = Rect::from_min_size(Pos2::new(r.left(), top), egui::vec2(r.width(), (r.width() / 3.0).round()));
+        if server_info::banner(ui, s, place) {
+            s.ask(Question::Server);
+        }
+        top = place.bottom() + GAP;
+    }
     if s.view.finding {
         find_field(ui, s, Rect::from_min_size(Pos2::new(r.left(), top), egui::vec2(r.width(), 44.0)));
         top += 52.0;

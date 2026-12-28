@@ -1,8 +1,8 @@
-//! Pictures of people and icons of groups on TeamSpeak servers. Only what is on screen is loaded, one after
+//! Pictures of people, and on TeamSpeak servers icons of groups. Only what is on screen is loaded, one after
 //! the other, and kept on disk. What can't be had is just not there: everybody still has their bars.
 //!
 //! They are files that strangers chose: they are decoded within limits, and somebody's picture is only shown
-//! for their identity, never for their name, which anybody can take.
+//! for their identity, never for their name, which anybody can take. On DuskHope that is the name of an account.
 
 use std::{
     cell::RefCell,
@@ -87,8 +87,10 @@ struct Reader {
 
 #[derive(Default)]
 struct Inner {
-    /// The server's identity; DuskHope servers have none, and no pictures.
+    /// The server's identity. A DuskHope server gets one once it says which pictures it has.
     server: Option<String>,
+    /// `known` is all there is.
+    complete: bool,
     looks: Arc<Looks>,
     /// Who has which picture, also of those who left.
     known: HashMap<String, String>,
@@ -305,6 +307,7 @@ impl Inner {
         match self.known.get(uid) {
             Some(hash) if hash.is_empty() => None,
             Some(hash) => Some(Key::Person { uid: uid.into(), hash: hash.clone() }),
+            None if self.complete => None,
             None => Some(Key::Last(uid.into())),
         }
     }
@@ -376,11 +379,30 @@ impl Faces {
     /// Who is here, with which picture.
     pub fn note(&self, users: &HashMap<UserId, UserInfo>) {
         let mut inner = self.0.borrow_mut();
+        if inner.complete {
+            return;
+        }
         for u in users.values() {
             if let Some(uid) = u.uid.as_ref().filter(|uid| inner.known.get(*uid) != Some(&u.avatar)) {
                 inner.known.insert(uid.clone(), u.avatar.clone());
             }
         }
+    }
+
+    /// The accounts of a DuskHope server that have a picture, and which one.
+    pub fn accounts(&self, server: String, people: impl Iterator<Item = (String, String)>) {
+        let mut inner = self.0.borrow_mut();
+        inner.server.get_or_insert(server);
+        (inner.complete, inner.known) = (true, people.collect());
+    }
+
+    pub fn changed(&self, uid: String, hash: Option<String>) {
+        self.0.borrow_mut().known.insert(uid, hash.unwrap_or_default());
+    }
+
+    /// Whether they have one for certain.
+    pub fn has(&self, uid: Option<&str>) -> bool {
+        uid.is_some_and(|uid| self.0.borrow().known.get(uid).is_some_and(|hash| !hash.is_empty()))
     }
 
     /// Another try after the connection was made again.
@@ -698,5 +720,12 @@ mod tests {
         assert_eq!((key("ab"), key("cd"), key("ef")), (Some(person("ab", "h1")), None, Some(Key::Last("ef".into()))));
         faces.note(&[user(1, "ab", "h2")].into());
         assert_eq!(key("ab"), Some(person("ab", "h2")));
+
+        // DuskHope tells of everybody.
+        faces.accounts("s".into(), [("ali".to_string(), "h3".to_string())].into_iter());
+        faces.note(&[user(1, "ali", "")].into());
+        assert_eq!((key("ali"), key("ab")), (Some(person("ali", "h3")), None));
+        faces.changed("ali".into(), None);
+        assert!(key("ali").is_none() && !faces.has(Some("ali")) && !faces.has(None));
     }
 }
