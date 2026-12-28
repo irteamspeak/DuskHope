@@ -21,7 +21,7 @@ use duskhope_protocol::{
     encode_frame, encode_login,
     video::{VideoReq, VideoResp},
     voice::{Ears, FromServer, VoiceCipher, MAX_PACKET},
-    ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId,
+    ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, ServerMsg, UserId, DEFAULT_PORT,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -34,7 +34,7 @@ use tokio_rustls::client::TlsStream;
 use crate::{
     link::{Link, Packer},
     mixer::Mixer,
-    now_us, read_msg,
+    now_us, read_msg, split_address, srv,
     transfer::{self, Report},
     video::NoWay,
     ChannelNode, Event, Shared, UserInfo, VoiceSink, VoiceWanted, Welcome,
@@ -138,10 +138,34 @@ impl AsyncWrite for Wire {
     }
 }
 
+/// The domain's record of where its server is.
+const RECORD: &str = "_duskhope._tcp";
+
+/// Where the server at this address is. An address without a port can have an SRV record that says it, and
+/// is at the usual port otherwise.
+pub async fn servers(address: &str) -> anyhow::Result<Vec<SocketAddr>> {
+    if let Some(found) = srv::find(RECORD, address, Duration::from_secs(3)).await {
+        return Ok(found);
+    }
+    let at = split_address(address, DEFAULT_PORT).context("bad server address")?;
+    let found: Vec<_> = tokio::net::lookup_host(at).await.context("server address did not resolve")?.take(4).collect();
+    anyhow::ensure!(!found.is_empty(), "server address did not resolve");
+    Ok(found)
+}
+
+/// Whether the domain has such a record, which says that a DuskHope server is meant.
+pub fn has_record(address: &str, patience: Duration) -> bool {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+    let found = rt.block_on(srv::find(RECORD, address, patience)).is_some();
+    // A DNS lookup may still be running, on a thread that can't be stopped.
+    rt.shutdown_background();
+    found
+}
+
 /// How to get in.
 pub struct Door {
-    pub host: String,
-    pub port: u16,
+    /// As typed.
+    pub address: String,
     pub connector: tokio_rustls::TlsConnector,
     pub server_name: rustls::pki_types::ServerName<'static>,
     pub name: String,
@@ -295,12 +319,11 @@ fn tree(all: Vec<duskhope_protocol::Branch>) -> Vec<ChannelNode> {
 }
 
 impl Door {
-    /// `slow`: little got through the last time.
-    pub async fn enter(&self, resume: Option<[u8; 16]>, slow: bool) -> anyhow::Result<Entered> {
-        let at = tokio::net::lookup_host((self.host.as_str(), self.port)).await.context("server address did not resolve")?;
+    /// `at`: where the server is, see [`servers`]. `slow`: little got through the last time.
+    pub async fn enter(&self, at: Vec<SocketAddr>, resume: Option<[u8; 16]>, slow: bool) -> anyhow::Result<Entered> {
         let mut sock = Err(anyhow::anyhow!("server address did not resolve"));
         let mut started = Instant::now();
-        for to in at.take(4) {
+        for to in at {
             started = Instant::now();
             sock = match tokio::time::timeout(CONNECT, TcpStream::connect(to)).await {
                 Ok(Ok(s)) => Ok(s),
@@ -556,7 +579,9 @@ impl Line {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).clamp(Duration::from_millis(500), Duration::from_secs(5));
             let token = self.place.lock().file_token;
-            match self.door.enter(Some(token), slow).await {
+            // It may have moved to another port.
+            let entered = async { self.door.enter(servers(&self.door.address).await?, Some(token), slow).await };
+            match entered.await {
                 Err(e) if worth_another_try(&e) && started.elapsed() < PATIENCE => tracing::info!("not back yet: {e:#}"),
                 result => return result,
             }

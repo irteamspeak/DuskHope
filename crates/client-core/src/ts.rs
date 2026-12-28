@@ -535,47 +535,10 @@ pub fn prove_identity(text: &str) -> Proof {
     Proof { key: public.to_short(), signature: identity.key().clone().sign(text.as_bytes()), uid: public.get_uid() }
 }
 
-/// The host to ask for an SRV record, or `None` when the address already says where to go
-/// (an IP, an explicit port) or is not a domain (TeamSpeak nicknames, localhost).
-fn srv_host(address: &str) -> Option<&str> {
-    let host = address.trim().trim_end_matches('.');
-    let domain = host.contains('.') && !host.contains(':') && host.parse::<std::net::IpAddr>().is_err();
-    domain.then_some(host)
-}
-
-/// Where the domain's `_ts3._udp` SRV record points. Hosting providers use it to put each server
-/// on its own port. `tsclientlib` looks it up too, but drops records with weight 0 (the usual
-/// value) and then tries the default port, so do it here first.
+/// Where the domain's SRV record points. `tsclientlib` looks it up too, but drops records with weight 0
+/// (the usual value) and then tries the default port, so do it here first.
 async fn srv_address(address: &str) -> Option<SocketAddr> {
-    use hickory_resolver::{
-        config::{ResolverConfig, ResolverOpts, CLOUDFLARE},
-        net::runtime::TokioRuntimeProvider,
-        proto::rr::RData,
-        system_conf::read_system_conf,
-        TokioResolver,
-    };
-    let host = srv_host(address)?;
-    let (mut config, options) =
-        read_system_conf().unwrap_or_else(|_| (ResolverConfig::udp_and_tcp(&CLOUDFLARE), ResolverOpts::default()));
-    // Windows lists unreachable site-local (fec0::/10) DNS servers.
-    config.name_servers.retain(|ns| !matches!(ns.ip, std::net::IpAddr::V6(ip) if ip.segments()[0] & 0xffc0 == 0xfec0));
-    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
-    *builder.options_mut() = options;
-    let resolver = builder.build().ok()?;
-    let query = resolver.srv_lookup(format!("_ts3._udp.{host}."));
-    let answer = tokio::time::timeout(Duration::from_secs(8), query).await.ok()?.ok()?;
-    let best = answer
-        .answers()
-        .iter()
-        .filter_map(|r| match &r.data {
-            RData::SRV(srv) => Some(srv),
-            _ => None,
-        })
-        // Lowest priority value first, then the heaviest.
-        .min_by_key(|srv| (srv.priority, std::cmp::Reverse(srv.weight)))?;
-    let found = tokio::net::lookup_host((best.target.to_ascii().as_str(), best.port)).await.ok()?.next();
-    tracing::info!("SRV record of {host}: {found:?}");
-    found
+    crate::srv::find("_ts3._udp", address, Duration::from_secs(8)).await?.into_iter().next()
 }
 
 /// Whether a TeamSpeak server answers there. It gets the first packet of every connection, which
@@ -1088,7 +1051,7 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{dj_name, software, srv_host};
+    use super::{dj_name, software};
 
     /// The panel's `clientSoftware` reads this format.
     #[test]
@@ -1123,13 +1086,5 @@ mod tests {
         assert_eq!(hardware_id(&a), hardware_id(&a));
         assert_ne!(hardware_id(&a), hardware_id(&b));
         assert_eq!(hardware_id(&a).split(',').map(str::len).collect::<Vec<_>>(), [32, 32]);
-    }
-
-    #[test]
-    fn srv_lookup_only_for_plain_domains() {
-        assert_eq!(srv_host(" ts.example.com "), Some("ts.example.com"));
-        for direct in ["ts.example.com:9001", "10.0.0.1", "10.0.0.1:9987", "::1", "[::1]:9987", "localhost", "nickname"] {
-            assert_eq!(srv_host(direct), None, "{direct}");
-        }
     }
 }

@@ -186,7 +186,8 @@ play when the site can't be reached. Sounds removed from the site are deleted on
 
 The client can also join a **TeamSpeak 3** server: enter its address like any other, and the client finds
 out which kind it is. When TeamSpeak and DuskHope run on the same machine, the plain address means
-TeamSpeak, so add DuskHope's port (`host:7878`) for the other one. Channels (with sub-channels), users, channel
+TeamSpeak, so add DuskHope's port (`host:7878`) for the other one, or give the domain
+[a record](server.md#an-address-without-a-port) that says it is DuskHope. Channels (with sub-channels), users, channel
 chat, voice and files work. It uses the unofficial
 [`tsclientlib`](https://github.com/ReSpeak/tsclientlib) implementation, so a TeamSpeak update could
 break it.
