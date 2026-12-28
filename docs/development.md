@@ -5,7 +5,8 @@
 | crate | role |
 |---|---|
 | `crates/protocol` | wire formats: control frames (postcard), AEAD-encrypted UDP voice packets |
-| `crates/server` | tokio server: SFU-style voice relay (no decode/mix), channels, chat, file transfer |
+| `crates/server` | tokio server: SFU-style voice relay (no decode/mix), channels, chat, file transfer, music bot |
+| `crates/audio` | resampling and limiting, for the music bot and the client |
 | `crates/client-core` | UI-free engine: cpal audio, Opus, jitter buffer, stereo mixer (3D hook), networking |
 | `crates/client-app` | egui client: Windows, Linux, macOS, Android |
 | `bench` | load generator and script behind the README's comparison, see [bench](../bench/README.md) |
@@ -31,6 +32,11 @@
 * Receiver: per-speaker jitter buffer that follows how unevenly packets arrive (40 to 400 ms, `Jitter` in
   `client-core/src/mixer.rs`), FEC/PLC on loss, constant-power stereo pan
   per speaker (`Client::set_spatial`) as the hook for 3D audio.
+* The music bot (`server/src/music.rs`) is a session without a connection, on a thread of its own, so to everybody else
+  it is somebody who speaks. A song is decoded by the server's own program, started again as another process
+  (`decode.rs`), which hands back sound. `fetch.rs` gets links and checks the address it really connects to, also after
+  a redirect. Only servers with a key from VoiceTeam have the bot (`fetch::Home`); a debug build takes another address
+  for that from `DUSKHOPE_MUSIC_HOME`. DJ is not a `Role`: those are in an order, and older clients would not know a new one.
 * Files use a separate TCP connection per transfer so they never stall voice or chat.
 * So does a shared screen, one for whoever shares and one for each viewer (`client-core/src/video`,
   `server/src/video.rs`). It is H.264, read by OpenH264 on the CPU, and made by it or by the graphics card
@@ -106,7 +112,8 @@ publishing, start it by hand: Actions → ci → Run workflow. For a version, wh
 1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge to `main`.
 2. `git tag v0.1.0 && git push origin v0.1.0`. CI builds every platform and publishes the release.
    Before that it publishes the server as `ghcr.io/irteamspeak/duskhope-server`, with the version as its tag.
-   VoiceTeam looks for new releases by itself and gives new servers that image, if it starts.
+   VoiceTeam looks for new releases by itself and gives new servers that image, if it starts. The package
+   is private, so its nodes need a token to download it.
    If GitHub has no Mac free, the macOS app is added later: CI tries again for about an hour, and after that
    "Re-run failed jobs" does it.
 

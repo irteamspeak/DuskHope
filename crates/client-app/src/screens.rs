@@ -35,6 +35,8 @@ fn port() -> u16 {
     if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 27_932 } else { 27_931 }
 }
 const ZOOM: f32 = 2.0;
+/// How far in the arrows in our own buttons are, for microphones and speakers.
+const DEVICES: [f32; 2] = [715.0, 807.0];
 const PHONE: Vec2 = Vec2::new(390.0, 844.0);
 
 struct Server(Child);
@@ -411,6 +413,12 @@ fn screens() {
         screen.save(&drawn, &name("login-keyboard"));
         app.session = Some(session(10, 24));
         shot(&mut screen, app, "session", None);
+        app.panels.devices.pretend();
+        for (x, name) in DEVICES.into_iter().zip(["microphones", "speakers"]) {
+            screen.click(app, egui::pos2(if fa { 1080.0 - x } else { x }, 62.0));
+            shot(&mut screen, app, name, None);
+            screen.click(app, egui::pos2(540.0, 600.0));
+        }
         {
             let c = &app.session.as_ref().unwrap().client;
             c.set_muted(true);
@@ -467,6 +475,31 @@ fn screens() {
         screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 496.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
         app.panels.dock = None;
         app.session.as_mut().unwrap().client.kind = ServerKind::Dusk;
+        app.panels.dock = Some(Dock::Music);
+        {
+            let s = app.session.as_mut().unwrap();
+            let channel = s.my_channel();
+            s.users.insert(4999, UserInfo { id: 4999, name: "Music Bot".into(), channel, ..Default::default() });
+            s.player.told(None);
+            shot(&mut screen, app, "music-off", None);
+        }
+        for (tab, dj, n) in [(0, false, "music-listen"), (0, true, "music"), (1, true, "music-add"), (2, true, "music-lists")] {
+            let s = app.session.as_mut().unwrap();
+            let (me, channel) = (s.me, s.my_channel());
+            s.users.get_mut(&me).unwrap().dj = dj;
+            s.player.pretend(4999, channel, tab);
+            shot(&mut screen, app, n, (tab < 2).then_some(egui::pos2(if fa { 150.0 } else { 930.0 }, 560.0)));
+        }
+        {
+            let s = app.session.as_mut().unwrap();
+            let channel = s.my_channel();
+            s.player.pretend(4999, channel, 0);
+        }
+        // As large as the window is at first.
+        shot(&mut Screen::new(egui::vec2(1200.0, 700.0)), app, "side-music", None);
+        shot(&mut Screen::new(PHONE), app, "phone-music", None);
+        app.panels.dock = None;
+        app.session.as_mut().unwrap().users.remove(&4999);
         channels(&mut screen, app, &shot);
         if fa {
             continue;

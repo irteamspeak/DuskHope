@@ -41,7 +41,7 @@ pub const NARROW: f32 = 600.0;
 /// Below this the one for a call is, too.
 const PHONE: f32 = 720.0;
 /// From here on a docked panel fits beside the chat. Below, it takes its place.
-const ALL_THREE: f32 = 1400.0;
+const ALL_THREE: f32 = 1180.0;
 const DOCK: f32 = 340.0;
 /// Between the parts of the screen, and around them.
 const GAP: f32 = 12.0;
@@ -111,7 +111,7 @@ pub fn dock_header(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
     ui.add_space(2.0);
 }
 
-fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
+fn dock(ui: &mut Ui, s: &mut Session, panels: &mut Panels, dock: Dock) {
     // The screen around it has none.
     ui.spacing_mut().item_spacing = Vec2::splat(8.0);
     let close = match dock {
@@ -123,6 +123,7 @@ fn dock(ui: &mut Ui, s: &Session, panels: &mut Panels, dock: Dock) {
             Some(Ask::Close) => true,
             None => false,
         },
+        Dock::Music if s.client.kind == ServerKind::Dusk => crate::player::ui(ui, s, &mut panels.settings),
         Dock::Music => {
             let names = |id| s.channels.iter().find(|c| c.id == id).map_or_else(String::new, |c| c.name.clone());
             let channel = s.my_channel();
@@ -171,9 +172,13 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Upd
     let screen = &mut part(ui, "connected", all);
     NIGHT.wear(screen);
     screen.spacing_mut().item_spacing = Vec2::ZERO;
-    // The music bot belongs to TeamSpeak servers.
-    let open = panels.dock.filter(|d| *d != Dock::Music || s.client.kind == ServerKind::TeamSpeak);
+    let open = panels.dock.filter(|d| *d != Dock::Music || has_music(s));
     if all.width() < PHONE { phone(screen, s, panels, updates, open, all) } else { window(screen, s, panels, updates, open, all) }
+}
+
+/// Whether there can be a music bot: that of VoiceTeam on TeamSpeak, or the server's own.
+fn has_music(s: &Session) -> bool {
+    s.client.kind == ServerKind::TeamSpeak || s.player.there()
 }
 
 /// A part of the screen, which is not to be drawn outside of.
@@ -280,13 +285,15 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates,
     if s.client.kind == ServerKind::TeamSpeak {
         let b = grey(icon::KEY, tr("Admin key"), false).show(ui, place(), ui.scope_id().with("key"));
         people = crate::key::button(ui, &b, &s.client, &mut s.key);
-        let on = panels.dock == Some(Dock::Music);
-        if grey(icon::MUSIC_NOTES, tr("Music bot"), on).show(ui, place(), ui.scope_id().with("music")).clicked() {
-            panels.dock = (!on).then_some(Dock::Music);
-        }
     } else if let Some(me) = s.users.get(&s.me).filter(|_| s.client.supports_accounts()) {
         let b = grey(icon::USER, tr("Account"), false).show(ui, place(), ui.scope_id().with("account"));
         people = manage::account_button(ui, &b, &s.client, me, &mut s.account, &mut s.key);
+    }
+    if has_music(s) {
+        let on = panels.dock == Some(Dock::Music);
+        if grey(icon::MUSIC_NOTES, tr("Music"), on).show(ui, place(), ui.scope_id().with("music")).clicked() {
+            panels.dock = (!on).then_some(Dock::Music);
+        }
     }
     let on = panels.dock == Some(Dock::Sounds);
     let sounds = Block { text: tr("Sounds"), name: tr("Soundboard"), ..grey(icon::CONFETTI, "", on) };
@@ -349,7 +356,7 @@ fn ours(ui: &mut Ui, s: &mut Session, panels: &mut Panels, main: Rect, docked: b
     let ui = &mut part(ui, "ours", whole);
     CORAL.wear(ui);
     our_title(ui, s, panels, row, size);
-    let leave = tools.show(ui, s, buttons);
+    let leave = tools.show(ui, s, panels, buttons);
     if let Some(r) = hold {
         voice_ui::push_to_talk(ui, s, r);
     }
@@ -431,20 +438,20 @@ fn phone(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, o
         }
         end = newer(ui, panels, updates, foot.with_max_y(end));
         let mut place = foot;
-        let mut round = || {
-            let r = place.with_min_x(place.right() - BUTTON);
+        let mut next = |wide: f32| {
+            let r = place.with_min_x(place.right() - wide);
             place.max.x = r.left() - 8.0;
             r
         };
-        let r = round();
+        let r = next(BUTTON);
         let n = unread(s) + s.not_read();
         let text = if n > 0 { format!("{} · {}", tr("Chat"), trf("{} new", &[&n.to_string()])) } else { tr("Chat").to_string() };
         let b = Block { icon: Some(icon::CHAT_CIRCLE), text: "", name: &text, fill: PANEL, ink: TEXT, size: 15.0 };
         chat |= b.show(ui, r, ui.scope_id().with("chat")).clicked();
         badge(ui, r.right_top() + egui::vec2(-7.0, 8.0), n);
-        let r = round();
-        voice_ui::Do::Deafen.show(ui, s, r);
-        voice_ui::Do::Mute.show(ui, s, place);
+        let r = next(BUTTON + voice_ui::arrow(BUTTON));
+        voice_ui::Do::Deafen.show(ui, s, panels, r);
+        voice_ui::Do::Mute.show(ui, s, panels, place);
 
         let list = &mut part(ui, "list", Rect::from_min_max(sheet.min, Pos2::new(sheet.right(), end)));
         list.add_space(12.0);
@@ -480,7 +487,7 @@ fn inside_top(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Do
         ui.ctx().request_repaint();
     }
     let words = [tr("Mute"), tr("Unmute")].map(|text| Block { icon: Some(icon::MICROPHONE), text, name: "", fill: INK, ink: INK, size: 15.5 }.width(ui));
-    let wide = words[0].max(words[1]) + 36.0;
+    let wide = words[0].max(words[1]) + 36.0 + voice_ui::arrow(TALL);
     let mute = Rect::from_center_size(Pos2::new(r.right() - wide * 0.5, y), egui::vec2(wide, TALL));
     // Whoever has to hold a button needs it here, too.
     let mute = if voice_ui::holds(s) && !s.client.muted() {
@@ -488,7 +495,7 @@ fn inside_top(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Do
         voice_ui::push_to_talk(ui, s, hold);
         hold
     } else {
-        voice_ui::Do::Mute.show(ui, s, mute);
+        voice_ui::Do::Mute.show(ui, s, panels, mute);
         mute
     };
     let (x, room) = (back.right() + 12.0, mute.left() - back.right() - 24.0);
@@ -520,7 +527,7 @@ fn more_menu(ui: &mut Ui, s: &mut Session, panels: &mut Panels, button: &Respons
     if button.clicked() {
         ui.data_mut(|d| d.remove::<bool>(me_id));
     }
-    let teamspeak = s.client.kind == ServerKind::TeamSpeak;
+    let (teamspeak, music) = (s.client.kind == ServerKind::TeamSpeak, has_music(s));
     let (mut picked, mut people) = (None, false);
     let popup = egui::Popup::menu(button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).width(340.0).frame(theme::menu_frame());
     let open = popup.show(|ui| {
@@ -550,8 +557,8 @@ fn more_menu(ui: &mut Ui, s: &mut Session, panels: &mut Panels, button: &Respons
             })
             .collect();
         all.push((icon::CONFETTI, tr("Soundboard"), More::Dock(Dock::Sounds)));
-        if teamspeak {
-            all.push((icon::MUSIC_NOTES, tr("Music bot"), More::Dock(Dock::Music)));
+        if music {
+            all.push((icon::MUSIC_NOTES, tr("Music"), More::Dock(Dock::Music)));
         }
         all.push((icon::MAGNIFYING_GLASS, tr("Find a channel or person"), More::Find));
         all.push((icon::USER_PLUS, tr("Copy an invite link to this channel"), More::Invite));

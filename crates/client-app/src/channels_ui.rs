@@ -205,6 +205,16 @@ impl See<'_> {
         if self.muted(u).microphone { Voice::Off } else if self.speaking.contains(&u.id) { Voice::Talking } else { Voice::Quiet }
     }
 
+    fn face(&self, ui: &Ui, r: Rect, u: &UserInfo) {
+        if self.s.player.bot() != Some(u.id) {
+            return self.s.faces.avatar(ui, r, u.uid.as_deref(), &u.name, self.voice(u));
+        }
+        // The music bot has none.
+        let ink = if self.speaking.contains(&u.id) { theme::ACCENT } else { Color32::WHITE };
+        ui.painter().circle_filled(r.center(), r.width() * 0.5, INK);
+        theme::paint_icon(ui, r.center(), icon::MUSIC_NOTES, r.width() * 0.46, ink);
+    }
+
     /// Somebody in words.
     fn said(&self, u: &UserInfo) -> String {
         let mut said = u.name.clone();
@@ -221,7 +231,8 @@ impl See<'_> {
 pub fn talkers(s: &Session) -> Vec<&str> {
     let ours = s.my_channel();
     let mut ids = s.client.speaking();
-    ids.retain(|id| *id != s.me);
+    // Music is not talk.
+    ids.retain(|id| *id != s.me && Some(*id) != s.player.bot());
     if s.client.transmitting() && !signs::silent(s) {
         ids.push(s.me);
     }
@@ -242,6 +253,16 @@ fn draw(ui: &mut Ui, s: &mut Session, settings: &mut Settings, add: impl FnOnce(
     add(ui, &See { s, rights: &rights, role: s.my_role(), speaking, query: Query::new(&s.view.find), ours: s.my_channel() }, &mut away_text, &mut acts);
     s.away_text = away_text;
     act(ui.ctx(), s, settings, acts)
+}
+
+/// How loud we hear somebody. `done`: it is to be kept.
+pub fn set_volume(s: &mut Session, settings: &mut Settings, name: &str, volume: f32, done: bool) {
+    s.set_volume(name, volume);
+    if done {
+        settings.volumes.insert(s.address.clone(), s.volumes.clone());
+        settings.volumes.retain(|_, v| !v.is_empty());
+        settings.save();
+    }
 }
 
 fn act(ctx: &egui::Context, s: &mut Session, settings: &mut Settings, acts: Acts) -> bool {
@@ -275,12 +296,7 @@ fn act(ctx: &egui::Context, s: &mut Session, settings: &mut Settings, acts: Acts
         s.video.watch(ctx, &s.client, info);
     }
     if let Some((name, v, done)) = acts.volume {
-        s.set_volume(&name, v);
-        if done {
-            settings.volumes.insert(s.address.clone(), s.volumes.clone());
-            settings.volumes.retain(|_, v| !v.is_empty());
-            settings.save();
-        }
+        set_volume(s, settings, &name, v, done);
     }
     match acts.away {
         Some(true) => s.go_away(),
@@ -641,7 +657,7 @@ fn face(ui: &mut Ui, see: &See, u: &UserInfo, cell: Rect, side: f32, away_text: 
             ui.painter().circle_stroke(at.center(), side * 0.5 + 3.0, egui::Stroke::new(2.0, c.text));
         }
     }
-    s.faces.avatar(ui, at, u.uid.as_deref(), &u.name, see.voice(u));
+    see.face(ui, at, u);
     // What the face can't say.
     let pictured = s.faces.large(ui.ctx(), u.uid.as_deref()).is_some();
     let spot = side * 0.5 * 0.74;
@@ -659,7 +675,7 @@ fn face(ui: &mut Ui, see: &See, u: &UserInfo, cell: Rect, side: f32, away_text: 
         }
     }
     let y = cell.bottom() - 9.0;
-    let role = manage::role_icon(u.role);
+    let role = manage::mark(u);
     let room = cell.width() - 8.0 - if role.is_some() { 18.0 } else { 0.0 };
     let g = theme::line(ui, &u.name, theme::semibold(if side < 70.0 { 13.5 } else { 15.0 }), c.text, room);
     // Below the middle of the face, unless that is too far to the left.
@@ -734,10 +750,10 @@ fn channel_popup(ui: &mut Ui, see: &See, ch: &ChannelNode, who: &[&UserInfo], bu
                         ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), NIGHT.card);
                     }
                     let y = r.center().y;
-                    see.s.faces.avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 19.0, y), Vec2::splat(26.0)), u.uid.as_deref(), &u.name, see.voice(u));
+                    see.face(ui, Rect::from_center_size(Pos2::new(r.left() + 19.0, y), Vec2::splat(26.0)), u);
                     let x = r.left() + 40.0;
                     let mut right = signs::paint(ui, Pos2::new(r.right() - 10.0, y), r.right() - 10.0 - x, u, see.muted(u), see.s.volume(&u.name));
-                    if let Some(symbol) = manage::role_icon(u.role) {
+                    if let Some(symbol) = manage::mark(u) {
                         theme::paint_icon(ui, Pos2::new(right - 7.0, y), symbol, 14.0, NIGHT.muted);
                         right -= 20.0;
                     }
@@ -763,7 +779,9 @@ fn channel_popup(ui: &mut Ui, see: &See, ch: &ChannelNode, who: &[&UserInfo], bu
 fn their_menu(ui: &mut Ui, see: &See, u: &UserInfo, loud: f32, acts: &mut Acts) {
     let s = see.s;
     let person = person_menu(ui, u, loud, s.client.supports_private(), &s.faces);
-    let powers = manage::Powers::over(s.client.kind, see.rights, see.role, u);
+    // DJs tell it where to go in the panel, and nobody else does.
+    let bot = s.player.bot() == Some(u.id);
+    let powers = if bot { manage::Powers::default() } else { manage::Powers::over(s.client.kind, see.rights, see.role, u, s.player.there()) };
     if manage::person(ui, u, &powers, see.rights, &mut acts.manage, &mut acts.ask) {
         ui.close();
     }

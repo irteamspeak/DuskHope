@@ -24,6 +24,9 @@ struct Account {
     /// Argon2id, as a PHC string.
     secret: String,
     role: Role,
+    /// Tells the music bot what to do.
+    #[serde(default)]
+    dj: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -156,10 +159,10 @@ impl Roster {
     }
 
     /// The account with that name, as it is written, and the hash of its password.
-    pub fn account(&self, name: &str) -> Option<(String, String, Role)> {
+    pub fn account(&self, name: &str) -> Option<(String, String, Role, bool)> {
         let name = fold(name);
         let saved = self.inner.lock();
-        saved.accounts.iter().find(|a| fold(&a.name) == name).map(|a| (a.name.clone(), a.secret.clone(), a.role))
+        saved.accounts.iter().find(|a| fold(&a.name) == name).map(|a| (a.name.clone(), a.secret.clone(), a.role, a.dj))
     }
 
     pub fn add_account(&self, name: &str, secret: String) -> Result<(), &'static str> {
@@ -170,7 +173,7 @@ impl Roster {
         if saved.accounts.len() >= MAX_ACCOUNTS {
             return Err("this server takes no more accounts");
         }
-        saved.accounts.push(Account { name: name.into(), secret, role: Role::Member });
+        saved.accounts.push(Account { name: name.into(), secret, role: Role::Member, dj: false });
         self.save(&saved);
         Ok(())
     }
@@ -189,6 +192,14 @@ impl Roster {
 
     pub fn set_role(&self, name: &str, role: Role) -> bool {
         self.change(name, |a| a.role = role)
+    }
+
+    pub fn set_dj(&self, name: &str, dj: bool) -> bool {
+        self.change(name, |a| a.dj = dj)
+    }
+
+    pub fn djs(&self) -> Vec<String> {
+        self.inner.lock().accounts.iter().filter(|a| a.dj).map(|a| a.name.clone()).collect()
     }
 
     pub fn drop_account(&self, name: &str) -> bool {
@@ -330,11 +341,14 @@ mod tests {
         let key = r.admin_key().unwrap();
         r.add_account("Ali", "hash".into()).unwrap();
         assert!(r.add_account("ali ", "x".into()).is_err());
-        assert!(r.set_role("Ali", Role::Admin));
+        assert!(r.set_role("Ali", Role::Admin) && r.set_dj("Ali", true) && !r.set_dj("Sara", true));
         r.set_rooms(&[Room { id: 7, name: "Staff".into(), access: Access::Only(vec!["Ali".into()]), parent: None }]);
         let r = Roster::load(&dir).unwrap();
         assert_eq!(r.admin_key().unwrap(), key);
-        assert_eq!(r.account("ALI").unwrap(), ("Ali".into(), "hash".into(), Role::Admin));
+        assert_eq!(r.account("ALI").unwrap(), ("Ali".into(), "hash".into(), Role::Admin, true));
+        assert_eq!(r.djs(), ["Ali"]);
+        // From before there were any.
+        assert!(!serde_json::from_str::<Account>(r#"{"name":"a","secret":"b","role":"Member"}"#).unwrap().dj);
         assert!(r.has_admin() && r.rooms()[0].id == 7);
         #[cfg(unix)]
         for file in ["roster.json", "admin-key"] {

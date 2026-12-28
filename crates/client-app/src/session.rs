@@ -210,6 +210,7 @@ pub struct Session {
     /// The message that we asked the server to show us.
     looking_for: Option<LineId>,
     pub search: crate::search::Search,
+    pub player: crate::player::Player,
     pub pictures: Pictures,
     pub faces: Faces,
     pub video: crate::video_ui::Video,
@@ -280,6 +281,7 @@ impl Session {
             past: None,
             looking_for: None,
             search: Default::default(),
+            player: Default::default(),
             pictures: Pictures::default(),
             video: Default::default(),
             view: Default::default(),
@@ -605,6 +607,7 @@ impl Session {
                 self.client.cue(Cue::Entered);
                 self.faces.reconnected();
                 self.video.reconnected();
+                self.player.reset();
                 self.system(self.my_channel(), tr("Connected again").into());
             }
             Event::UserJoined(u) => {
@@ -768,6 +771,15 @@ impl Session {
             Event::Files(files) => (self.files, self.no_files) = (files, None),
             Event::NoFiles(why) => (self.files, self.no_files) = (Vec::new(), Some(why)),
             Event::Channels(channels) => self.channels = channels,
+            Event::UserDj { user, dj } => {
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.dj = dj;
+                }
+            }
+            Event::Djs(all) => self.player.djs = all,
+            Event::Music(m) => self.player.told(m),
+            Event::MusicShelf(shelf) => self.player.shelf(shelf),
+            Event::SongsFound { text, songs } => self.player.found(&text, songs),
             Event::UserRole { user, role } => {
                 if let Some(u) = self.users.get_mut(&user) {
                     u.role = role;

@@ -13,11 +13,13 @@ pointer, have its address, name, passwords and *Remove*. For another server, typ
 
 While connected, the channels are on the left and yours is large and orange, with everybody in it: closed eyes are a
 muted microphone, a dark face with an open mouth is talking. A click on another channel goes there, and its three dots
-show who is in it. At the bottom left are the soundboard, your account or the admin key, and the settings.
+show who is in it. The arrow in the mute button lists every microphone, the one in the headphones button every speaker,
+and a click on one switches to it. At the bottom left are the soundboard, the music, your account or the admin key, and
+the settings.
 
 On a phone your channel is on top and the others are below it. The round button at the bottom right opens the chat and
-counts what is new. The three dots at the top have everything else: camera, sharing, sounds, invite link, account and
-settings.
+counts what is new. The three dots at the top have everything else: camera, sharing, sounds, music, invite link,
+account and settings.
 
 ## Settings
 
@@ -152,6 +154,8 @@ notification shows that you are connected. Swiping the app away ends the call.
   also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
   their own role or above. The first admin is made with the server's admin key, see
   [server.md](server.md#accounts-and-roles).
+- **DJ**: whoever has an account can also be a DJ, whatever their role. Admins choose them in the menu of a person or
+  under *Members and bans*, also themselves. Only DJs control the [music](#music).
 - **Channels**: right click one, or press its three dots; yours has them next to its large name. A channel is open to everyone, to members, to
   moderators, or only to the people you choose. The first one is always open, because everyone starts there.
   Channels can be inside others, up to four deep: pick **Inside of** when you edit one, or *Add a channel inside*.
@@ -299,7 +303,26 @@ the download page instead:
 On a Mac the system may ask for the microphone and the screen again after an update, because the app has no
 certificate from Apple.
 
-## Music bot
+## Music
+
+DuskHope servers hosted by [VoiceTeam](https://voiceteam.ir) on a plan with music have a bot of their own. The button
+with the music notes opens its panel, which everyone can look at: what plays, what comes next, and a volume that is only
+for you.
+
+DJs also get the controls: play, pause, back, next, a place in the song, shuffle, and repeat of the queue or of one
+song. A click on a song in the queue plays it, and its handle or arrows move it. *Add songs* takes
+
+- the audio files that were shared in the chat (MP3, M4A, AAC, FLAC, Ogg Vorbis and WAV),
+- a direct HTTPS link to such a file,
+- and what the search finds by name.
+
+A click puts a song at the end, and its play button plays it at once. *Playlists* keeps the queue under a name on the
+server, for all its DJs. The bot plays in one channel at a time; *Bring the bot here* moves it to yours. It waits
+while nobody is there to listen, and leaves after 20 minutes without music.
+
+People with an app from before 0.8.1 hear the bot like anybody else, but have no panel.
+
+## Music bot on TeamSpeak servers
 
 On TeamSpeak servers hosted by [VoiceTeam](https://voiceteam.ir), the music notes button opens the
 bot's controls: search, play in your channel, queue, pause, next and stop. Drag a waiting song by its handle to
