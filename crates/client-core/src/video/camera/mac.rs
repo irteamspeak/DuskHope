@@ -1,9 +1,9 @@
-//! Cameras of a Mac, with AVFoundation. One is on only while somebody watches.
+//! Cameras of a Mac, with AVFoundation.
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{mpsc::sync_channel, Arc},
-    time::{Duration, Instant},
+    sync::mpsc::sync_channel,
+    time::Instant,
 };
 
 use block2::RcBlock;
@@ -21,22 +21,14 @@ use objc2_core_video::{
     CVPixelBufferUnlockBaseAddress,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
-use parking_lot::{Condvar, Mutex};
 
-use super::{
+use super::{failed, Slot, FAILED, UNPLUGGED};
+use crate::video::{
     picture::Image,
     screen::{Capture, Source, SourceKind},
 };
 
-const FAILED: &str = "the camera can't be used";
 const DENIED: &str = "allow DuskHope to use the camera in the System Settings";
-/// Some take a while to wake up.
-const PATIENCE: Duration = Duration::from_secs(5);
-
-fn failed(e: impl std::fmt::Display) -> String {
-    tracing::warn!("camera: {e}");
-    FAILED.into()
-}
 
 fn devices() -> Vec<Retained<AVCaptureDevice>> {
     // The newer name of the second is not known before macOS 14, and stands for the same.
@@ -74,14 +66,6 @@ pub fn ask() -> Result<(), String> {
     if rx.recv().map_err(failed)? { Ok(()) } else { Err(DENIED.into()) }
 }
 
-#[derive(Default)]
-struct Last {
-    image: Image,
-    fresh: bool,
-}
-
-type Slot = Arc<(Mutex<Last>, Condvar)>;
-
 define_class!(
     // SAFETY: NSObject has no rules for subclasses, and this one has no Drop.
     #[unsafe(super(NSObject))]
@@ -96,12 +80,7 @@ define_class!(
         fn output(&self, _: &AVCaptureOutput, sample: &CMSampleBuffer, _: &AVCaptureConnection) {
             // SAFETY: the sample stays until we return.
             let Some(picture) = (unsafe { sample.image_buffer() }) else { return };
-            let (last, news) = &**self.ivars();
-            let mut last = last.lock();
-            if copy(&picture, &mut last.image) {
-                last.fresh = true;
-                news.notify_all();
-            }
+            self.ivars().put(|image| copy(&picture, image));
         }
     }
 );
@@ -137,7 +116,7 @@ struct Camera {
 }
 
 pub fn open(source: &Source) -> Result<Box<dyn Capture>, String> {
-    let device = devices().into_iter().find(|d| id(d) == source.id).ok_or("the camera is not there any more")?;
+    let device = devices().into_iter().find(|d| id(d) == source.id).ok_or(UNPLUGGED)?;
     // SAFETY: plain calls into the framework with objects that live long enough.
     unsafe {
         let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device).map_err(|e| failed(e.localizedDescription()))?;
@@ -174,19 +153,7 @@ pub fn open(source: &Source) -> Result<Box<dyn Capture>, String> {
 
 impl Capture for Camera {
     fn grab(&mut self, image: &mut Image) -> Result<bool, String> {
-        let (last, news) = &*self.slot;
-        let mut last = last.lock();
-        if last.image.width == 0 && !last.fresh {
-            news.wait_for(&mut last, PATIENCE);
-        }
-        if !std::mem::take(&mut last.fresh) {
-            // Unplugged, or another app has taken it.
-            return if self.came.elapsed() > PATIENCE { Err(failed("no pictures")) } else { Ok(false) };
-        }
-        self.came = Instant::now();
-        // The old one takes the next picture.
-        std::mem::swap(image, &mut last.image);
-        Ok(true)
+        self.slot.take(&mut self.came, image)
     }
 }
 
@@ -218,15 +185,5 @@ mod tests {
         assert!(copy(&buffer, &mut image));
         assert_eq!((image.width, image.height, image.bgra.len()), (35, 3, 35 * 3 * 4));
         assert!(image.bgra.iter().enumerate().all(|(i, b)| usize::from(*b) == i / 140 * 50 + i % 4));
-    }
-
-    #[test]
-    #[ignore = "turns this computer's camera on, which has to be allowed"]
-    fn sees_through_this_camera() {
-        let camera = &all()[0];
-        ask().unwrap();
-        let (mut image, mut on) = (Image::default(), open(camera).unwrap());
-        assert!(on.grab(&mut image).unwrap());
-        println!("{}: {}×{}", camera.name, image.width, image.height);
     }
 }

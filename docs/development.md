@@ -141,7 +141,7 @@ has to download the next version by hand once.
 
 ## Roadmap
 
-1. Video: the camera, encoding on the graphics card on Linux (VAAPI), and the sound of a phone that shares its screen.
+1. Video: the camera of a phone, encoding on the graphics card on Linux (VAAPI), and the sound of a phone that shares its screen.
 2. An iPhone app.
 3. `recvmmsg`/io_uring server path.
 

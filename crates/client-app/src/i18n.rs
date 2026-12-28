@@ -148,6 +148,7 @@ const PROBLEMS: &[(&str, &str)] = &[
     ("the screen is not there any more", "این صفحه دیگر وصل نیست"),
     ("allow DuskHope to use the camera in the System Settings", "در تنظیمات سیستم به DuskHope اجازهٔ استفاده از دوربین بده"),
     ("the camera can't be used", "دوربین در دسترس نیست"),
+    ("another app is using the camera", "برنامهٔ دیگری دارد از دوربین استفاده می‌کند"),
     ("the camera is not there any more", "دوربین دیگر وصل نیست"),
     ("allow DuskHope to record the screen in the System Settings, then start it again", "در تنظیمات سیستم به DuskHope اجازهٔ ضبط صفحه بده و دوباره بازش کن"),
     ("no direct connection to them is possible", "اتصال مستقیم به آن‌ها ممکن نیست"),
