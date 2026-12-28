@@ -16,10 +16,10 @@ use crate::{
     invite::Invite,
     manage::{AccountForm, ChannelForm},
     message::{self, Quote},
-    pictures::{Pictures, Source},
+    pictures::{self, Pictures, Source},
     store::Volumes,
 };
-use duskhope_client_core::{shared_files, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, OldLine, Reaction, Role, ServerKind, Transfer, UserId, UserInfo};
+use duskhope_client_core::{shared_files, text, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, Look, OldLine, Reaction, Role, ServerKind, Setup, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -29,7 +29,8 @@ pub const SAVED: Duration = Duration::from_secs(5);
 pub struct ChatLine {
     pub id: u64,
     pub from: String,
-    /// The TeamSpeak identity of who wrote it, if that is certain: anybody can take a name.
+    /// The TeamSpeak identity of who wrote it, if that is certain: anybody can take a name. On DuskHope the name as
+    /// accounts have it.
     pub uid: Option<String>,
     /// Without marks; `spans` tells what they did.
     pub text: String,
@@ -215,6 +216,12 @@ pub struct Session {
     pub player: crate::player::Player,
     pub pictures: Pictures,
     pub faces: Faces,
+    /// Which picture the server has, if any.
+    pub banner: Option<String>,
+    /// Pictures of ours that are on their way to it.
+    setting: Vec<Receiver<Transfer>>,
+    /// The channels in which something is not as usual.
+    setups: Vec<Setup>,
     pub video: crate::video_ui::Video,
     pub view: crate::channels_ui::View,
     pub facts: Option<Facts>,
@@ -289,6 +296,9 @@ impl Session {
             search: Default::default(),
             player: Default::default(),
             pictures: Pictures::default(),
+            banner: None,
+            setting: Vec::new(),
+            setups: Vec::new(),
             video: Default::default(),
             view: Default::default(),
             facts: None,
@@ -314,7 +324,36 @@ impl Session {
             s.chat.insert(channel, lines);
         }
         s.apply_volumes();
+        s.identify();
         s
+    }
+
+    /// On DuskHope the name of an account is who somebody is. Guests may be anybody.
+    fn identify(&mut self) {
+        if self.client.kind != ServerKind::Dusk {
+            return;
+        }
+        for u in self.users.values_mut() {
+            u.uid = (u.role != Role::Guest).then(|| text::same_name(&u.name));
+        }
+        for t in &mut self.talks {
+            match t.user {
+                Some(id) => t.uid = self.users.get(&id).and_then(|u| u.uid.clone()).or(t.uid.take()),
+                None if t.uid.is_some() => t.user = self.users.values().find(|u| u.uid == t.uid).map(|u| u.id),
+                None => {}
+            }
+        }
+    }
+
+    /// Have this picture as ours, or as that of the server.
+    pub fn set_picture(&mut self, what: &Look, path: PathBuf, wake: impl Fn() + Send + Sync + 'static) {
+        let (banner, limit) = (*what == Look::Banner, what.max_size());
+        let make = move || {
+            let made = pictures::for_server(&path, banner, limit);
+            files::sent(path);
+            made
+        };
+        self.setting.push(self.client.set_look(what, make, wake));
     }
 
     fn save_line(&mut self, place: Option<Place>, from: &str, uid: &Option<String>, text: &str, ts_ms: u64) {
@@ -543,6 +582,9 @@ impl Session {
     fn numbered(&mut self, line: ChatLine) -> ChatLine {
         self.next_line += 1;
         let mut line = ChatLine { id: self.next_line, ..line };
+        if self.client.kind == ServerKind::Dusk && !line.system {
+            line.uid = Some(text::same_name(&line.from));
+        }
         // Anybody can write a link to a file on some other server.
         if let Some(file) = line.file.take_if(|f| !self.client.has_file(f)) {
             line.more.clear();
@@ -583,6 +625,17 @@ impl Session {
                 (m.now.finished, m.now.error, m.ended) = (true, upd.error, Some(Instant::now()));
             }
         }
+        let mut failed = Vec::new();
+        self.setting.retain(|rx| {
+            let end = rx.try_iter().find(|t| t.finished);
+            end.is_none_or(|t| {
+                failed.extend(t.error);
+                false
+            })
+        });
+        for e in failed {
+            self.system(self.my_channel(), trf("The picture was not changed: {}", &[&problem(&e)]));
+        }
         // What we sent shows up in the chat. A download is mentioned for a moment, which Android does
         // itself, and failures stay until dismissed.
         let mention = |m: &Moving| !m.now.upload && !cfg!(target_os = "android") && m.ended.is_some_and(|at| at.elapsed() < SAVED);
@@ -611,7 +664,10 @@ impl Session {
             Event::Reconnected => {
                 // The server lists everyone again: not news.
                 self.started = Instant::now();
-                self.talks.iter_mut().for_each(|t| t.user = None);
+                // A DuskHope server may let us go on as if nothing was: the snapshot tells who is still there.
+                if self.client.kind == ServerKind::TeamSpeak {
+                    self.talks.iter_mut().for_each(|t| t.user = None);
+                }
                 self.client.cue(Cue::Entered);
                 self.faces.reconnected();
                 self.video.reconnected();
@@ -625,8 +681,10 @@ impl Session {
                     self.news.push(News::Joined { name: u.name.clone() });
                 }
                 self.users.insert(u.id, u);
+                self.identify();
             }
             Event::UserLeft(id) => {
+                self.talks.iter_mut().filter(|t| t.user == Some(id)).for_each(|t| t.user = None);
                 if let Some(u) = self.users.remove(&id) {
                     if u.channel == self.my_channel() {
                         self.client.cue(Cue::Left);
@@ -778,7 +836,21 @@ impl Session {
             }
             Event::Files(files) => (self.files, self.no_files) = (files, None),
             Event::NoFiles(why) => (self.files, self.no_files) = (Vec::new(), Some(why)),
-            Event::Channels(channels) => self.channels = channels,
+            Event::Channels(channels) => {
+                self.channels = channels;
+                self.set_up();
+            }
+            Event::SetUps(all) => {
+                self.setups = all;
+                self.set_up();
+            }
+            Event::Looks { people, banner } => {
+                self.faces.accounts(format!("dusk {}", self.address), people.into_iter().map(|(name, hash)| (text::same_name(&name), hash)));
+                self.new_banner(banner);
+            }
+            Event::LookChanged { what: Look::Person(name), picture } => self.faces.changed(text::same_name(&name), picture),
+            Event::LookChanged { what: Look::Banner, picture } => self.new_banner(picture),
+            Event::LookChanged { .. } => {}
             Event::UserDj { user, dj } => {
                 if let Some(u) = self.users.get_mut(&user) {
                     u.dj = dj;
@@ -792,6 +864,7 @@ impl Session {
                 if let Some(u) = self.users.get_mut(&user) {
                     u.role = role;
                 }
+                self.identify();
             }
             Event::SecretSet(r) => {
                 let r = r.map_err(|e| problem(&e));
@@ -818,6 +891,20 @@ impl Session {
                 self.named = Some(name);
             }
             Event::ShareStarted(_) | Event::ShareEnded(_) => crate::video_ui::news(&mut self.video, &ev),
+        }
+    }
+
+    fn new_banner(&mut self, banner: Option<String>) {
+        if let Some(hash) = &banner {
+            self.pictures.ask(Source::Banner(hash.clone()));
+        }
+        self.banner = banner;
+    }
+
+    fn set_up(&mut self) {
+        for c in &mut self.channels {
+            let setup = self.setups.iter().find(|s| s.channel == c.id);
+            (c.quality, c.idle) = setup.map_or_else(Default::default, |s| (s.quality, s.idle));
         }
     }
 
@@ -850,7 +937,12 @@ impl Session {
             }
         }
         notes.extend(crate::signs::notes(&self.users, &new, self.me, self.client.rights().let_speak));
+        let dusk = self.client.kind == ServerKind::Dusk;
         for t in &mut self.talks {
+            // After a restart somebody else may have the number.
+            if dusk && t.user.is_some_and(|id| new.get(&id).is_none_or(|u| u.name != t.name)) {
+                t.user = None;
+            }
             // Some, like the server's bots, never show up in the list.
             if t.user.is_some_and(|id| self.users.contains_key(&id) && !new.contains_key(&id)) {
                 t.user = None;
@@ -862,6 +954,8 @@ impl Session {
         self.faces.note(&new);
         self.users = new;
         self.channels = channels;
+        self.identify();
+        self.set_up();
         for (ch, text) in notes {
             self.system(ch, text);
         }

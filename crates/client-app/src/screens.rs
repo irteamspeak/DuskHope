@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{AccountInfo, ChannelNode, Client, Clip, Facts, ServerKind, Muted, Reaction, Role, UserInfo};
+use duskhope_client_core::{AccountInfo, ChannelNode, Client, Clip, Facts, Look, ServerKind, Muted, Reaction, Role, UserInfo};
 use eframe::egui::{self, epaint::Primitive, Color32, Context, Event, Pos2, Rect, TextureId, Vec2};
 
 use crate::{
@@ -35,6 +35,10 @@ fn port() -> u16 {
     if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 27_932 } else { 27_931 }
 }
 const ZOOM: f32 = 2.0;
+/// Whether `SCREENS_ONLY` leaves it out.
+fn wanted(name: &str) -> bool {
+    std::env::var("SCREENS_ONLY").map_or(true, |only| only.split(',').any(|o| o == name))
+}
 /// How far in the arrows in our own buttons are, for microphones and speakers.
 const DEVICES: [f32; 2] = [715.0, 807.0];
 const PHONE: Vec2 = Vec2::new(390.0, 844.0);
@@ -102,7 +106,11 @@ pub fn app(ctx: &Context) -> App {
 
 /// A busy server: `people` in its channels, and `lines` of chat in ours.
 fn session(people: u32, lines: u64) -> Session {
-    let client = Client::connect(&format!("127.0.0.1:{}", port()), "Amir", "", None, || {}).unwrap();
+    session_at(port(), people, lines)
+}
+
+fn session_at(port: u16, people: u32, lines: u64) -> Session {
+    let client = Client::connect(&format!("127.0.0.1:{port}"), "Amir", "", None, || {}).unwrap();
     let mut s = Session::new(client, "Night Raiders".into(), "raiders.example.com".into(), "Amir".into(), Default::default(), None);
     // What the server says at the beginning, so that it does not replace the rest later.
     let end = Instant::now() + Duration::from_secs(5);
@@ -365,7 +373,7 @@ fn screens() {
         let mut screen = Screen::new(desk);
         let app = &mut app(&screen.ctx);
         let shot = |screen: &mut Screen, app: &mut App, n: &str, pointer: Option<Pos2>| {
-            if std::env::var("SCREENS_ONLY").is_ok_and(|only| !only.split(',').any(|o| o == n)) {
+            if !wanted(n) {
                 return;
             }
             let drawn = screen.settle(app, pointer);
@@ -650,6 +658,86 @@ fn screens() {
         shot(&mut screen, app, "crowd", None);
         shot(&mut phone, app, "phone-crowd", None);
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Our picture and that of the server, from files to the screen, and what else came with them.
+#[test]
+#[ignore = "opens audio devices"]
+fn screens_with_pictures() {
+    let fa = std::env::var("SCREENS_IN").as_deref() == Ok("fa");
+    let dir = std::env::temp_dir().join(format!("duskhope-pictures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+    std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
+    let port = port() + 4;
+    let _server = server(&dir, port, &["--open"]);
+    if fa { Lang::Persian } else { Lang::English }.set();
+    let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
+    let app = &mut app(&screen.ctx);
+    let shot = |screen: &mut Screen, app: &mut App, n: &str| {
+        if wanted(n) {
+            let drawn = screen.settle(app, None);
+            screen.save(&drawn, &if fa { format!("fa-{n}") } else { n.to_string() });
+        }
+    };
+    app.session = Some(session_at(port, 10, 24));
+    let wait = |screen: &mut Screen, app: &mut App, what: &str, done: &dyn Fn(&Session) -> bool| {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !done(app.session.as_ref().unwrap()) {
+            assert!(Instant::now() < end, "timed out: {what}");
+            app.session.as_mut().unwrap().pump();
+            screen.frame(app, Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mine = |s: &Session| s.users[&s.me].clone();
+    app.session.as_ref().unwrap().client.set_secret("correct horse".into());
+    wait(&mut screen, app, "account", &|s| mine(s).role == Role::Member);
+    app.session.as_ref().unwrap().client.use_privilege_key(std::fs::read_to_string(dir.join("admin-key")).unwrap().trim().into());
+    wait(&mut screen, app, "admin", &|s| s.client.rights().banner && s.my_role() == Role::Admin);
+    let picture = |name: &str, w: u32, h: u32| {
+        let path = dir.join(name);
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 200 / h) as u8, if (x / 40 + y / 40) % 2 == 0 { 200 } else { 90 }])).save(&path).unwrap();
+        path
+    };
+    let s = app.session.as_mut().unwrap();
+    s.set_picture(&Look::Person("Amir".into()), picture("me.png", 500, 700), || {});
+    wait(&mut screen, app, "our picture", &|s| s.faces.has(mine(s).uid.as_deref()));
+    // The server takes one every 5 seconds.
+    std::thread::sleep(Duration::from_secs(5));
+    app.session.as_mut().unwrap().set_picture(&Look::Banner, picture("banner.png", 1500, 600), || {});
+    wait(&mut screen, app, "the banner", &|s| s.banner.is_some());
+    wait(&mut screen, app, "our face", &|s| s.faces.large(&Context::default(), mine(s).uid.as_deref()).is_some());
+    std::thread::sleep(Duration::from_millis(500));
+    shot(&mut screen, app, "looks");
+    let me = Pos2::new(if fa { 1080.0 - 372.0 } else { 372.0 }, 160.0);
+    screen.click(app, me);
+    shot(&mut screen, app, "looks-me");
+    screen.click(app, egui::pos2(600.0, 90.0));
+    let mut phone = Screen::new(PHONE);
+    app.session.as_mut().unwrap().ask(Question::Server);
+    shot(&mut screen, app, "looks-server");
+    shot(&mut phone, app, "looks-phone-server");
+    let mut small = Screen::new(egui::vec2(760.0, 480.0));
+    for start in [true, false] {
+        let s = app.session.as_mut().unwrap();
+        s.channels[1].idle = Some(15);
+        let form = crate::manage::ChannelForm::of(&s.channels[usize::from(!start)], &s.channels, start);
+        crate::manage::start(s, Question::Channel(form));
+        shot(&mut screen, app, if start { "looks-start" } else { "looks-channel" });
+    }
+    shot(&mut phone, app, "looks-phone-channel");
+    shot(&mut small, app, "looks-small-channel");
+    let s = app.session.as_mut().unwrap();
+    s.ask = None;
+    let line = |from: &str, text: &str, id| ChatLine { id, uid: Some(from.to_lowercase()), ..ChatLine::new(from.into(), text, chrono::Local::now().timestamp_millis() as u64, false) };
+    s.talks[0].lines = vec![line("Navid", "Can you help me with the second gate?", 1), line("Amir", "Sure, give me five minutes", 2)];
+    s.open_talk(0);
+    shot(&mut screen, app, "looks-private");
+    app.session.as_ref().unwrap().client.manage(duskhope_client_core::Manage::DropLook(Look::Banner));
+    wait(&mut screen, app, "no banner", &|s| s.banner.is_none());
+    app.session = None;
     let _ = std::fs::remove_dir_all(dir);
 }
 

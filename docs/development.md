@@ -50,6 +50,9 @@
   this, so it was worked out with a real server. `Hub::may_watch` lets in only DuskHope: before that changes, it has
   to be tried with TeamSpeak's own app, which others saw crash from H.264 Constrained Baseline and from senders
   that are not made with libwebrtc.
+* Pictures of accounts and the banner are named by their hash (`server/src/looks.rs`), so an app loads each only once.
+  The app makes them small before it sends them (`pictures::for_server`); the server only looks at the size and the first
+  bytes. On DuskHope a picture belongs to the name of an account, on TeamSpeak to an identity (`client-app/src/faces.rs`).
 * Messages of the protocol are only ever added at the end, and sent only to those whose `LEVEL` knows them, so
   older clients and servers go on working with newer ones.
 

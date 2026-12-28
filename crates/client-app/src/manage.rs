@@ -2,7 +2,7 @@
 //! out; on TeamSpeak we don't always know, and the server refuses.
 
 use duskhope_client_core::{
-    Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Manage, Rights, Role, ServerKind, UserInfo, MAX_DEPTH, MAX_NAME_LEN,
+    Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Look, Manage, Quality, Rights, Role, ServerKind, UserInfo, MAX_DEPTH, MAX_NAME_LEN,
     MAX_REASON_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN,
 };
 use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, RichText, Sense, Ui};
@@ -59,13 +59,15 @@ pub struct Powers {
     role: bool,
     /// Make them a DJ.
     dj: bool,
+    /// Take their picture away.
+    pub picture: bool,
 }
 
 impl Powers {
     pub fn over(kind: ServerKind, rights: &Rights, mine: Role, user: &UserInfo, music: bool) -> Self {
         let below = kind == ServerKind::TeamSpeak || mine.over(user.role);
         let role = rights.roles && user.role != Role::Guest;
-        Self { people: rights.people && below, ban: rights.ban && below, role, dj: role && music }
+        Self { people: rights.people && below, ban: rights.ban && below, role, dj: role && music, picture: rights.drop_pictures && below }
     }
 }
 
@@ -92,6 +94,10 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
     }
     if powers.ban {
         button(ui, icon::PROHIBIT, tr("Ban"), DANGER, Question::Ban { user: u.id, minutes: Some(60) });
+    }
+    if powers.picture && ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(icon::IMAGE_BROKEN, tr("Remove their picture"), 13.5, DANGER))).clicked() {
+        out.push(Manage::DropLook(Look::Person(u.name.clone())));
+        done = true;
     }
     if powers.role {
         theme::section(ui, tr("Role"));
@@ -141,24 +147,27 @@ pub struct ChannelForm {
     password: String,
     /// Everyone starts here, so it has to stay open.
     start: bool,
+    quality: Quality,
+    /// Whoever does nothing for so many minutes is moved here.
+    idle: Option<u16>,
 }
 
 impl ChannelForm {
     pub fn new(parent: Option<ChannelId>) -> Self {
-        Self { id: None, parent, access: Access::Everyone, names: Vec::new(), locked: false, change: true, password: String::new(), start: false }
+        Self { id: None, parent, access: Access::Everyone, names: Vec::new(), locked: false, change: true, password: String::new(), start: false, quality: Quality::Normal, idle: None }
     }
 
-    fn of(c: &ChannelNode, all: &[ChannelNode], start: bool) -> Self {
+    pub fn of(c: &ChannelNode, all: &[ChannelNode], start: bool) -> Self {
         let access = c.access.clone().unwrap_or_default();
         let names = if let Access::Only(names) = &access { names.clone() } else { Vec::new() };
-        Self { id: Some(c.id), parent: parent_of(all, c.id), access, names, locked: c.locked, change: false, start, ..Self::new(None) }
+        Self { id: Some(c.id), parent: parent_of(all, c.id), access, names, locked: c.locked, change: false, start, quality: c.quality, idle: c.idle, ..Self::new(None) }
     }
 
     fn wish(self, name: &str) -> Manage {
         let access = if let Access::Only(_) = self.access { Access::Only(self.names) } else { self.access };
         // For a new channel, no password is no password to set.
         let password = Some(self.password).filter(|p| self.change && (self.id.is_some() || !p.is_empty()));
-        let wish = ChannelWish { name: name.trim().to_string(), access, password, parent: self.parent };
+        let wish = ChannelWish { name: name.trim().to_string(), access, password, parent: self.parent, quality: self.quality, idle: self.idle.filter(|_| !self.start) };
         match self.id {
             Some(id) => Manage::EditChannel(id, wish),
             None => Manage::AddChannel(wish),
@@ -195,6 +204,35 @@ fn parent(ui: &mut Ui, form: &mut ChannelForm, all: &[ChannelNode]) {
             ui.selectable_value(&mut form.parent, Some(c.id), name(c));
         }
     });
+}
+
+/// How a channel sounds, and whether it is where those go who do nothing.
+fn set_up(ui: &mut Ui, form: &mut ChannelForm) {
+    theme::section(ui, tr("Sound quality"));
+    theme::segmented(ui, &mut form.quality, &[(Quality::Low, tr("Low")), (Quality::Normal, tr("Normal")), (Quality::High, tr("High"))]);
+    let hint = match form.quality {
+        Quality::Low => tr("Voices take half the data. For slow connections."),
+        Quality::Normal => tr("Clear voices, right for most channels."),
+        Quality::High => tr("The best voices, also for singing and instruments. They take more than twice the data."),
+    };
+    ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(MUTED)).wrap());
+    if form.start {
+        return;
+    }
+    theme::section(ui, tr("Idle people"));
+    let mut on = form.idle.is_some();
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_fill = BG;
+        if theme::checkbox(ui, &mut on, tr("Move them to this channel")).changed() {
+            form.idle = on.then_some(15);
+        }
+    });
+    if let Some(minutes) = &mut form.idle {
+        let texts = [5, 15, 30, 60].map(|m: u16| (m, trf("{} min", &[&m.to_string()])));
+        theme::segmented(ui, minutes, &texts.each_ref().map(|(m, text)| (*m, text.as_str())));
+        let hint = tr("Whoever does not talk, write, share or watch for so long. Only one channel can do this.");
+        ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(MUTED)).wrap());
+    }
 }
 
 /// The menu of a channel.
@@ -361,10 +399,16 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 shorten(&mut ask.input, MAX_NAME_LEN);
                 if s.client.kind == ServerKind::Dusk {
                     let accounts = s.people.as_ref().map_or(&[][..], |(a, _)| a);
-                    accessible(ui, form, accounts);
-                    if s.client.supports_changes() && !form.start {
-                        parent(ui, form, &s.channels);
-                    }
+                    let room = (ctx.content_rect().height() - 230.0).max(120.0);
+                    egui::ScrollArea::vertical().id_salt("channel").max_height(room).show(ui, |ui| {
+                        accessible(ui, form, accounts);
+                        if s.client.supports_changes() && !form.start {
+                            parent(ui, form, &s.channels);
+                        }
+                        if s.client.supports_looks() {
+                            set_up(ui, form);
+                        }
+                    });
                 } else {
                     if form.id.is_some() {
                         ui.visuals_mut().widgets.inactive.bg_fill = BG;
@@ -728,11 +772,13 @@ mod tests {
         let user = |role| UserInfo { role, ..Default::default() };
         let staff = Rights { people: true, ban: true, ..Default::default() };
         let over = |rights: &Rights, mine, theirs| Powers::over(ServerKind::Dusk, rights, mine, &user(theirs), true);
-        assert_eq!(over(&staff, Role::Moderator, Role::Member), Powers { people: true, ban: true, role: false, dj: false });
+        assert_eq!(over(&staff, Role::Moderator, Role::Member), Powers { people: true, ban: true, role: false, ..Default::default() });
         assert_eq!(over(&staff, Role::Moderator, Role::Moderator), Powers::default());
         assert_eq!(over(&Rights::default(), Role::Member, Role::Guest), Powers::default());
         let admin = Rights { roles: true, ..staff.clone() };
-        assert_eq!(over(&admin, Role::Admin, Role::Admin), Powers { people: false, ban: false, role: true, dj: true });
+        assert_eq!(over(&admin, Role::Admin, Role::Admin), Powers { people: false, ban: false, role: true, dj: true, picture: false });
+        let pictures = Rights { drop_pictures: true, ..staff.clone() };
+        assert!(over(&pictures, Role::Moderator, Role::Member).picture && !over(&pictures, Role::Moderator, Role::Admin).picture);
         assert!(!over(&admin, Role::Admin, Role::Guest).role, "without an account there is no role");
         // TeamSpeak has no such roles; its server decides.
         assert!(Powers::over(ServerKind::TeamSpeak, &staff, Role::Guest, &user(Role::Guest), false).ban);
@@ -750,6 +796,9 @@ mod tests {
         assert_eq!(edit(ChannelForm { change: true, ..ChannelForm::of(&old, &[], false) }).password.as_deref(), Some(""), "takes the password away");
         let new = edit(ChannelForm::new(Some(3)));
         assert_eq!((new.password, new.parent, new.access), (None, Some(3), Access::Everyone));
+        let afk = ChannelNode { id: 5, quality: Quality::High, idle: Some(30), ..Default::default() };
+        let ways = [false, true].map(|start| edit(ChannelForm::of(&afk, &[], start))).map(|w| (w.quality, w.idle));
+        assert_eq!(ways, [(Quality::High, Some(30)), (Quality::High, None)]);
         assert_eq!(edit(ChannelForm { password: "x".into(), ..ChannelForm::new(None) }).password.as_deref(), Some("x"));
     }
 }

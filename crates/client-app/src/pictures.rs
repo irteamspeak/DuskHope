@@ -29,6 +29,8 @@ pub enum Source {
     Link(String),
     /// Somebody's own, which is on this device.
     Kept(PathBuf),
+    /// That of the DuskHope server, which changes with this.
+    Banner(String),
 }
 
 enum State {
@@ -149,6 +151,19 @@ impl Pictures {
                 let path = path.clone();
                 Box::new(move || Ok(std::fs::read(&path)?))
             }
+            (Source::Banner(_), _) => {
+                let path = folder().join(format!("{}-banner", std::process::id()));
+                let _ = std::fs::create_dir_all(folder());
+                let what = duskhope_client_core::Look::Banner;
+                let progress = client.download_look(&what, path.clone(), what.max_size(), || {});
+                Box::new(move || {
+                    let end = progress.iter().find(|t| t.finished);
+                    let bytes = std::fs::read(&path);
+                    let _ = std::fs::remove_file(&path);
+                    anyhow::ensure!(end.is_some_and(|t| t.error.is_none()), "download failed");
+                    Ok(bytes?)
+                })
+            }
             (Source::File(_), None) => return,
         };
         std::thread::spawn(move || {
@@ -197,6 +212,36 @@ pub fn decode_within(bytes: &[u8], side: u32) -> anyhow::Result<ColorImage> {
     Ok(ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw()))
 }
 
+/// What a server gets of a picture that the user chose: a square of a person, or a banner three times as wide as it is
+/// high. Without anything else that was in the file, like the place where it was taken.
+pub fn for_server(path: &std::path::Path, banner: bool, limit: u64) -> Result<Vec<u8>, String> {
+    const TOO_LARGE: &str = "the picture is too large";
+    let unread = |_| "the picture could not be read".to_string();
+    if std::fs::metadata(path).map_err(unread)?.len() > MAX_BYTES {
+        return Err(TOO_LARGE.into());
+    }
+    let picture = decode(&std::fs::read(path).map_err(unread)?).map_err(|_| "this is not a picture")?;
+    let [w, h] = picture.resolution().map(|s| s as u32);
+    // What can be seen through is on the dark of the app.
+    let raw = picture.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b()].map(|v| v.saturating_add((255 - c.a()) / 8))).collect();
+    let whole = image::RgbImage::from_raw(w, h, raw).filter(|_| w > 0 && h > 0).ok_or("this is not a picture")?;
+    let (most, times) = if banner { (960, 3) } else { (256, 1) };
+    let high = h.min(w / times).max(1);
+    let wide = w.min(high * times);
+    let mut cut = image::imageops::crop_imm(&whole, (w - wide) / 2, (h - high) / 2, wide, high).to_image();
+    if wide > most {
+        cut = image::imageops::resize(&cut, most, most / times, image::imageops::FilterType::Lanczos3);
+    }
+    for quality in [88, 75, 60, 40] {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&cut).map_err(|_| TOO_LARGE)?;
+        if out.len() as u64 <= limit {
+            return Ok(out);
+        }
+    }
+    Err(TOO_LARGE.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +250,31 @@ mod tests {
     fn knows_pictures_by_their_name() {
         assert!(["a.png", "عکس.JPG", "https://x.com/a.webp?w=1#b"].into_iter().all(is_picture));
         assert!(!["png", "a.svg", "a.png.exe", "https://x.com/?a.png", ""].into_iter().any(is_picture));
+    }
+
+    #[test]
+    fn a_server_gets_a_small_part() {
+        let dir = std::env::temp_dir().join(format!("duskhope-for-server-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        let made = |w, h, banner, limit| {
+            // Noise, which takes the most room.
+            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7919 ^ y * 104_729) as u8, (x * y) as u8, (x ^ y) as u8])).save(&path).unwrap();
+            for_server(&path, banner, limit).map(|jpeg| {
+                assert!(jpeg.starts_with(b"\xFF\xD8\xFF") && jpeg.len() as u64 <= limit);
+                decode(&jpeg).unwrap().resolution()
+            })
+        };
+        assert_eq!(made(800, 500, false, 100 << 10), Ok([256, 256]));
+        assert_eq!(made(90, 120, false, 100 << 10), Ok([90, 90]));
+        assert_eq!(made(1200, 900, true, 400 << 10), Ok([960, 320]));
+        assert_eq!(made(300, 20, true, 400 << 10), Ok([60, 20]));
+        assert_eq!(made(1, 1, true, 400 << 10), Ok([1, 1]));
+        assert!(made(800, 800, false, 100).unwrap_err().contains("too large"));
+        std::fs::write(&path, "no picture").unwrap();
+        assert!(for_server(&path, false, 1 << 20).unwrap_err().contains("not a picture"));
+        assert!(for_server(&dir.join("none"), false, 1 << 20).unwrap_err().contains("could not be read"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

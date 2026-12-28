@@ -2,18 +2,20 @@
 
 use std::time::Duration;
 
-use duskhope_client_core::{ServerKind, TlsTrust, MAX_SERVER_NAME_LEN};
-use eframe::egui::{self, RichText, Ui};
+use duskhope_client_core::{Look, Manage, ServerKind, TlsTrust, MAX_SERVER_NAME_LEN};
+use eframe::egui::{self, Rect, RichText, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
 use crate::{
-    format,
+    files, format,
     i18n::{tr, trf},
     invite,
+    pictures::{self, Source},
     session::Session,
     theme::{self, GREEN, MUTED, SUBTLE, TEXT},
 };
 
+/// On a phone it is as wide as there is room.
 const WIDTH: f32 = 380.0;
 const LABEL: f32 = 120.0;
 
@@ -39,13 +41,18 @@ fn video(kind: ServerKind, kbps: u32) -> String {
     }
 }
 
+fn width(ctx: &egui::Context) -> f32 {
+    WIDTH.min(ctx.content_rect().width() - 56.0)
+}
+
 fn row(ui: &mut Ui, label: &str, value: &str, copy: bool) {
+    let wide = width(ui.ctx());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (r, _) = ui.allocate_exact_size(egui::vec2(LABEL, 16.0), egui::Sense::hover());
         theme::paint_line(ui, r.left_center(), label, theme::regular(13.0), MUTED, LABEL);
         ui.scope(|ui| {
-            ui.set_max_width(WIDTH - LABEL - 8.0 - if copy { 36.0 } else { 0.0 });
+            ui.set_max_width(wide - LABEL - 8.0 - if copy { 36.0 } else { 0.0 });
             ui.add(egui::Label::new(RichText::new(value).size(13.0).color(TEXT)).wrap().selectable(true));
         });
         if copy {
@@ -64,6 +71,25 @@ fn row(ui: &mut Ui, label: &str, value: &str, copy: bool) {
     });
 }
 
+/// The part of a picture that fills a place.
+fn part(picture: Vec2, place: Vec2) -> Rect {
+    let by = (place.x / picture.x.max(1.0)).max(place.y / picture.y.max(1.0));
+    Rect::from_center_size(egui::pos2(0.5, 0.5), place / (picture * by))
+}
+
+/// The server's picture, once it is here. Returns whether it was clicked.
+pub fn banner(ui: &mut Ui, s: &mut Session, r: Rect) -> bool {
+    let Some(source) = s.banner.clone().map(Source::Banner) else { return false };
+    let round = egui::CornerRadius::same(theme::ROUND);
+    ui.painter().rect_filled(r, round, theme::skin(ui).panel);
+    s.pictures.poll(ui.ctx());
+    let pictures::Look::Ready(texture) = s.pictures.look(ui.ctx(), &s.client, &source, None) else { return false };
+    egui::Image::new(texture).uv(part(texture.resolution_vec2(), r.size())).corner_radius(round).paint_at(ui, r);
+    let resp = ui.interact(r, ui.scope_id().with("banner"), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("The server's picture")));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// What to do next.
 #[derive(PartialEq, Debug)]
 pub enum Then {
@@ -72,14 +98,24 @@ pub enum Then {
     Rename,
 }
 
-pub fn dialog(ctx: &egui::Context, s: &Session) -> Then {
+pub fn dialog(ctx: &egui::Context, s: &mut Session) -> Then {
     let (mut close, mut rename) = (false, false);
+    let wide = width(ctx);
     let modal = egui::Modal::new(egui::Id::unique("server")).frame(theme::menu_frame()).show(ctx, |ui| {
-        ui.set_width(WIDTH);
+        ui.set_width(wide);
         ui.spacing_mut().item_spacing.y = 10.0;
-        let title = theme::line(ui, &s.title, theme::semibold(18.0), TEXT, WIDTH);
+        let title = theme::line(ui, &s.title, theme::semibold(18.0), TEXT, wide);
         ui.label(title);
-        let height = (ctx.content_rect().height() - 220.0).max(120.0);
+        let rights = s.client.rights();
+        let mut taken = 220.0;
+        if s.banner.is_some() {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(wide, (wide / 3.0).round()), egui::Sense::hover());
+            banner(ui, s, r);
+            taken += r.height() + 10.0;
+        }
+        taken += if rights.banner { 50.0 } else { 0.0 };
+        let s = &*s;
+        let height = (ctx.content_rect().height() - taken).max(120.0);
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             let facts = s.facts.as_ref();
             let own = invite::clean(&s.server_name, MAX_SERVER_NAME_LEN);
@@ -124,11 +160,29 @@ pub fn dialog(ctx: &egui::Context, s: &Session) -> Then {
                 row(ui, tr("Welcome message"), welcome.trim(), false);
             }
         });
-        if s.client.rights().rename {
-            let text = theme::with_icon(icon::PENCIL_SIMPLE, tr("Rename the server"), 14.0, TEXT);
-            rename = ui.add_sized([WIDTH, 40.0], egui::Button::new(text)).clicked();
+        if rights.banner {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let there = s.banner.is_some();
+                let size = [if there { (wide - 8.0) * 0.5 } else { wide }, 40.0];
+                let mut button = |symbol, text| {
+                    // Side by side on a phone there is only room for the words.
+                    let text: egui::WidgetText = if there && wide < WIDTH { RichText::new(text).color(TEXT).into() } else { theme::with_icon(symbol, text, 14.0, TEXT).into() };
+                    ui.add_sized(size, egui::Button::new(text)).clicked()
+                };
+                if button(icon::IMAGE, tr("Choose a banner")) {
+                    files::picture(ctx, Look::Banner);
+                }
+                if there && button(icon::TRASH, tr("Remove the banner")) {
+                    s.client.manage(Manage::DropLook(Look::Banner));
+                }
+            });
         }
-        close = ui.add_sized([WIDTH, 40.0], egui::Button::new(tr("Close"))).clicked();
+        if rights.rename {
+            let text = theme::with_icon(icon::PENCIL_SIMPLE, tr("Rename the server"), 14.0, TEXT);
+            rename = ui.add_sized([wide, 40.0], egui::Button::new(text)).clicked();
+        }
+        close = ui.add_sized([wide, 40.0], egui::Button::new(tr("Close"))).clicked();
     });
     match (rename, close || modal.should_close()) {
         (true, _) => Then::Rename,
@@ -140,6 +194,15 @@ pub fn dialog(ctx: &egui::Context, s: &Session) -> Then {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_banner_fills_its_place() {
+        let of = |w, h| part(egui::vec2(w, h), egui::vec2(300.0, 100.0));
+        for (picture, seen) in [((960.0, 320.0), (1.0, 1.0)), ((100.0, 100.0), (1.0, 1.0 / 3.0)), ((600.0, 100.0), (0.5, 1.0))] {
+            let r = of(picture.0, picture.1);
+            assert!((r.size() - egui::vec2(seen.0, seen.1)).length() < 1e-4 && (r.center() - egui::pos2(0.5, 0.5)).length() < 1e-4, "{r:?}");
+        }
+    }
 
     #[test]
     fn says_how_long_and_why_not() {
