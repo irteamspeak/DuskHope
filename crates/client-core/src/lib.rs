@@ -89,7 +89,7 @@ use tokio::{
 pub use duskhope_protocol::{
     text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
     music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
-    MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN,
+    MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]

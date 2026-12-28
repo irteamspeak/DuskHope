@@ -559,6 +559,12 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
         v.widgets.inactive.corner_radius = CornerRadius::same(2);
         ui.spacing_mut().interact_size.y = 24.0;
         let (from, to) = (*range.start(), *range.end());
+        // egui calls it a change when it brings a value to a step by itself. So that `changed()` means somebody
+        // moved it, that happens before.
+        if step > 0.0 {
+            let step = step as f32;
+            *value = (from + ((*value - from) / step).round() * step).clamp(from, to);
+        }
         let r = ui.add(egui::Slider::new(&mut *value, range).step_by(step).show_value(false));
         // Its handle has the color of the rail. Ours lies on top, in the same place.
         let round = r.rect.height() / 2.5;
@@ -766,6 +772,25 @@ pub fn section(ui: &mut Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slider_changes_only_when_somebody_changes_it() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for (whole, step) in [(200.0, 5.0), (100.0, 0.0), (200.0, 0.0), (257.0, 1.0)] {
+                // Volumes are kept as a part of one, which is not always exact.
+                for i in 0..=400 {
+                    let mut value = (whole * i as f32 / 400.0) / 100.0 * 100.0;
+                    let before = value;
+                    ui.push_id((i, whole as u32, step as u32), |ui| {
+                        assert!(!slider(ui, &mut value, 0.0..=whole, step).changed(), "{before} became {value} in steps of {step}");
+                    });
+                }
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     /// egui follows the system, and has a second set of colors for a light one.
     #[test]
