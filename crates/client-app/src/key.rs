@@ -1,11 +1,14 @@
-//! Redeeming a TeamSpeak privilege ("admin") key. The key is a secret: it only lives in the text
-//! box until it is sent, and is never logged or stored.
+//! Redeeming an admin key ("privilege key" on TeamSpeak). The key is a secret: it only lives in the text box
+//! and until the server has answered, and is never logged or stored.
+//!
+//! On our own servers the role belongs to an account. Whoever has none gets one with the key, with a password that
+//! nobody has to think of.
 
-use duskhope_client_core::Client;
+use duskhope_client_core::{Client, NO_ACCOUNT};
 use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{problem, tr, trf};
 use crate::theme::{self, DANGER, GREEN, MUTED, TEXT};
 
 #[derive(Default)]
@@ -13,6 +16,8 @@ pub struct KeyForm {
     input: String,
     waiting: bool,
     answer: Option<Result<(), String>>,
+    /// Sent, and not answered for good yet.
+    sent: Option<String>,
     /// Put the cursor in the box, so that pasting works at once.
     focus: bool,
     /// The identity that gets the group is not on disk. Looked up when the popup opens.
@@ -20,9 +25,31 @@ pub struct KeyForm {
 }
 
 impl KeyForm {
-    pub fn answer(&mut self, r: Result<(), String>) {
-        self.waiting = false;
-        self.answer = Some(r);
+    /// What the server says about the key. Returns the password of the account to make, if it wants one first.
+    pub fn answer(&mut self, r: Result<(), String>) -> Option<String> {
+        if self.sent.is_some() && r.as_ref().is_err_and(|e| e == NO_ACCOUNT) {
+            return Some(format!("{:032x}", rand::random::<u128>()));
+        }
+        self.done(r.map_err(|e| problem(&e)));
+        None
+    }
+
+    fn done(&mut self, r: Result<(), String>) {
+        (self.waiting, self.sent, self.answer) = (false, None, Some(r));
+    }
+
+    /// That account is there, or not. Returns the key to try again.
+    pub fn account(&mut self, r: Result<(), String>) -> Option<String> {
+        let key = self.sent.clone();
+        if let Err(e) = r {
+            self.done(Err(e));
+            return None;
+        }
+        key
+    }
+
+    pub fn accepted(&self) -> bool {
+        self.answer == Some(Ok(()))
     }
 
     /// The popup with the box opens.
@@ -81,7 +108,9 @@ pub fn entry(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
     let ready = !key.is_empty() && !form.waiting;
     let clicked = theme::primary_button(ui, if form.waiting { tr("Waiting for the server…") } else { tr("Use key") }, egui::vec2(ui.available_width(), 40.0), ready).clicked();
     if ready && (clicked || enter) {
-        client.use_privilege_key(key.to_string());
+        let key = key.to_string();
+        client.use_privilege_key(key.clone());
+        form.sent = Some(key);
         form.forget(ui);
         form.answer = None;
         form.waiting = true;
@@ -110,4 +139,27 @@ pub fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) -> bool {
         ui.close();
     }
     bans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn makes_an_account_only_for_whoever_needs_one() {
+        let sent = || KeyForm { sent: Some("key".into()), waiting: true, ..Default::default() };
+        let mut f = sent();
+        assert_eq!(f.answer(Err("wrong".into())), None);
+        assert!(!f.waiting && f.sent.is_none() && f.answer.is_some());
+        let mut f = sent();
+        let secret = f.answer(Err(NO_ACCOUNT.into())).unwrap();
+        assert!(secret.len() == 32 && f.waiting && f.answer.is_none(), "goes on by itself");
+        assert_eq!(f.account(Ok(())).as_deref(), Some("key"));
+        f.answer(Ok(()));
+        assert!(f.accepted() && f.sent.is_none() && !f.waiting);
+        // Somebody else has the name.
+        let mut f = sent();
+        assert!(f.answer(Err(NO_ACCOUNT.into())).is_some() && f.account(Err("taken".into())).is_none());
+        assert!(!f.waiting && f.sent.is_none() && !f.accepted());
+    }
 }

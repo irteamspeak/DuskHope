@@ -540,6 +540,10 @@ pub struct AccountForm {
     pub answer: Option<Result<(), String>>,
     /// Sent, but the server has not agreed yet.
     pub sent: Option<String>,
+    /// The password is not theirs, but one that came with the admin key.
+    pub made: bool,
+    /// This connection is not saved, and neither is the password.
+    pub unsaved: bool,
 }
 
 impl AccountForm {
@@ -547,8 +551,18 @@ impl AccountForm {
     pub fn answer(&mut self, r: Result<(), String>) -> Option<String> {
         self.waiting = false;
         let sent = self.sent.take().filter(|_| r.is_ok());
-        self.answer = Some(r);
+        if self.made {
+            // The key says how it went.
+            self.made = r.is_ok();
+        } else {
+            self.answer = Some(r);
+        }
         sent
+    }
+
+    /// Our own password is on its way, for whoever only has the admin key.
+    pub fn make(&mut self, secret: String) {
+        (self.sent, self.made, self.waiting, self.answer) = (Some(secret), true, true, None);
     }
 }
 
@@ -624,17 +638,30 @@ pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountFo
     if ready && (clicked || enter) {
         let secret = std::mem::take(&mut form.input);
         client.set_secret(secret.clone());
-        (form.sent, form.waiting, form.answer) = (Some(secret), true, None);
+        (form.sent, form.made, form.waiting, form.answer) = (Some(secret), false, true, None);
     }
     match &form.answer {
         Some(Ok(())) => ui.label(RichText::new(tr("Saved. You will need this password with your name.")).color(GREEN)),
         Some(Err(e)) => ui.add(egui::Label::new(RichText::new(e).color(DANGER)).wrap()),
         None => ui.response(),
     };
-    if !guest && me.role != Role::Admin {
+    if me.role != Role::Admin {
         ui.add_space(4.0);
         ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
+        if guest {
+            ui.add(egui::Label::new(RichText::new(tr("Is this your server? Paste its key, and you are its admin. You need no password for that.")).size(12.5).color(MUTED)).wrap());
+        }
         key::entry(ui, client, key);
+    } else if key.accepted() {
+        ui.label(RichText::new(tr("Key accepted.")).color(GREEN));
+    }
+    if form.made && !guest {
+        let (text, color) = if form.unsaved {
+            (tr("This connection is not saved. Choose a password above, or you can't come back as admin."), DANGER)
+        } else {
+            (tr("This device keeps the password of your new account. Choose your own above to use it on others, too."), MUTED)
+        };
+        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
     }
     let mut people = false;
     if me.role >= Role::Moderator {

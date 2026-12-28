@@ -108,7 +108,7 @@ impl Player {
             Ask::Repeat(r) => m.repeat = *r,
             Ask::Shuffle(on) => m.shuffle = *on,
             Ask::Seek { ms } => (m.at_ms, self.since) = (*ms, Some(Instant::now())),
-            Ask::Pause(true) if m.phase == Phase::Playing => (m.phase, m.at_ms) = (Phase::Paused, (at * 1000.0) as u32),
+            Ask::Pause(true) if matches!(m.phase, Phase::Playing | Phase::Loading | Phase::Alone) => (m.phase, m.at_ms) = (Phase::Paused, (at * 1000.0) as u32),
             _ => {}
         }
     }
@@ -642,6 +642,177 @@ mod tests {
         assert!(p.at() > 5.01);
         p.expect(&Ask::Pause(true));
         assert!(p.at() > 5.01 && p.music.unwrap().phase == Phase::Paused, "it stays where it was");
+    }
+
+    #[test]
+    fn a_song_moves_only_when_somebody_moves_it() {
+        use egui::{pos2, vec2, Event, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut p = player(Phase::Playing);
+        let frame = |p: &mut Player, events: Vec<Event>| {
+            let mut asks = Vec::new();
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 60.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let song = p.music.as_ref().unwrap().songs[0].clone();
+                time(ui, p, Some(&song), Phase::Playing, true, &mut asks);
+            });
+            out.textures_delta.clear();
+            asks
+        };
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(3));
+            assert_eq!(frame(&mut p, vec![]), [], "nobody touched it");
+        }
+        let y = 20.0;
+        let button = |x, pressed| Event::PointerButton { pos: pos2(x, y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut asks = frame(&mut p, vec![Event::PointerMoved(pos2(100.0, y))]);
+        asks.extend(frame(&mut p, vec![button(100.0, true)]));
+        for x in [120.0, 140.0, 150.0] {
+            asks.extend(frame(&mut p, vec![Event::PointerMoved(pos2(x, y))]));
+        }
+        assert_eq!(asks, [], "not before it is let go");
+        asks.extend(frame(&mut p, vec![button(150.0, false)]));
+        asks.extend(frame(&mut p, vec![]));
+        assert!(matches!(asks[..], [Ask::Seek { ms: 45_000..=55_000 }]), "{asks:?}");
+    }
+
+    /// What the owner of a new server does first, with the real screens at a real server. Needs the server binary (`cargo build -p duskhope-server`
+    /// first), and opens audio devices like the app, but plays nothing on them.
+    #[test]
+    #[ignore]
+    fn whoever_has_the_key_is_admin_and_plays_songs() {
+        use duskhope_client_core::{Client, Event};
+        use egui::{pos2, vec2, RawInput};
+        use std::io::{Read, Write};
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                _ = self.0.kill();
+                _ = self.0.wait();
+            }
+        }
+        // Stands in for VoiceTeam, which says that this server has music.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let home = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut s in l.incoming().flatten() {
+            _ = s.read(&mut [0; 2048]);
+            _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+        });
+        let dir = std::env::temp_dir().join(format!("duskhope-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+        let at = "127.0.0.1:27933";
+        let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/duskhope-server");
+        let mut server = std::process::Command::new(bin);
+        server.env("DUSKHOPE_MUSIC_HOME", home).args(["--music-key", "good", "--open", "--bind", at]).arg("--files-dir").arg(dir.join("f")).arg("--tls-dir").arg(dir.join("tls"));
+        let _server = Server(server.spawn().expect("server binary"));
+        while std::net::TcpStream::connect(at).is_err() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // What the server really does, seen by somebody else.
+        let guest = Client::connect(at, "Sara", "", None, || {}).unwrap();
+        let mut truth: Option<Music> = None;
+        let mut s = Session::new(Client::connect(at, "Amir", "", None, || {}).unwrap(), "Test".into(), at.into(), "Amir".into(), Default::default(), None);
+        let mut settings = Settings::default();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut labels: std::collections::HashMap<egui::accesskit::NodeId, (String, Pos2)> = Default::default();
+        // For so long, as fast as a screen would, and with a click on what has this name. First our account is on the
+        // screen, and then the music.
+        enum Do<'a> {
+            Nothing,
+            Click(&'a str),
+            Paste(String),
+        }
+        let mut run = |s: &mut Session, truth: &mut Option<Music>, secs: f32, what: Do| {
+            let end = Instant::now() + Duration::from_secs_f32(secs);
+            let mut events = match what {
+                Do::Nothing => vec![],
+                Do::Click(name) => {
+                    let pos = labels.values().find(|l| l.0 == name).unwrap_or_else(|| panic!("no {name} in {labels:?}")).1;
+                    [true, false].map(|pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]).into()
+                }
+                // The box has the cursor after a moment.
+                Do::Paste(text) => vec![vec![], vec![], vec![egui::Event::Paste(text)]],
+            };
+            events.reverse();
+            while Instant::now() < end {
+                s.pump();
+                for e in guest.poll_events() {
+                    if let Event::Music(m) = e {
+                        *truth = m;
+                    }
+                }
+                if let Some(bot) = s.player.bot() {
+                    s.client.set_volumes([(bot, 0.0)].into());
+                }
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340.0, 700.0))), events: events.pop().unwrap_or_default(), ..Default::default() };
+                let me = s.users[&s.me].clone();
+                let mut out = ctx.run_ui(input, |u| {
+                    if me.dj {
+                        super::ui(u, s, &mut settings);
+                    } else {
+                        crate::manage::account(u, &s.client, &me, &mut s.account, &mut s.key);
+                    }
+                });
+                out.textures_delta.clear();
+                labels.clear();
+                for (id, node) in out.platform_output.accesskit_update.iter().flat_map(|u| &u.nodes) {
+                    if let (Some(name), Some(b)) = (node.label(), node.bounds()) {
+                        labels.insert(*id, (name.to_string(), pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0)));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        };
+        // A guest with nothing but the key.
+        run(&mut s, &mut truth, 1.0, Do::Nothing);
+        s.key.opened(true);
+        run(&mut s, &mut truth, 0.3, Do::Paste("not the key".into()));
+        run(&mut s, &mut truth, 1.0, Do::Click(tr("Use key")));
+        assert!(!s.key.accepted() && s.new_secret.is_none() && s.users[&s.me].role == Role::Guest, "no account for a wrong key");
+        s.key.opened(true);
+        let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+        run(&mut s, &mut truth, 0.3, Do::Paste(key));
+        run(&mut s, &mut truth, 2.0, Do::Click(tr("Use key")));
+        assert!(s.key.accepted() && s.users[&s.me].role == Role::Admin);
+        let secret = s.new_secret.take().expect("a password to keep");
+        s.client.manage(Manage::SetDj { account: "Amir".into(), on: true });
+        // A minute of silence.
+        let bytes = 60 * 16_000u32;
+        let mut wav = [b"RIFF", &(36 + bytes).to_le_bytes()[..], b"WAVEfmt \x10\0\0\0\x01\0\x01\0", &8000u32.to_le_bytes(), &16_000u32.to_le_bytes(), b"\x02\0\x10\0data", &bytes.to_le_bytes()].concat();
+        wav.resize(44 + bytes as usize, 0);
+        std::fs::write(dir.join("song.wav"), wav).unwrap();
+        let _sent = s.client.upload_file(dir.join("song.wav"), || {});
+        run(&mut s, &mut truth, 4.0, Do::Nothing);
+        s.client.music(Ask::Add { songs: vec![Wanted { title: "Song".into(), artist: String::new(), secs: None, source: Source::File(1) }], now: false });
+        run(&mut s, &mut truth, 5.0, Do::Nothing);
+
+        let refused = |s: &Session| s.chat.values().flatten().filter(|l| l.system && l.text.contains("too fast")).count();
+        eprintln!("refused by the server: {}, at {:.1} s by our clock", refused(&s), s.player.at());
+        run(&mut s, &mut truth, 1.0, Do::Click(tr("Pause")));
+        let m = truth.clone().unwrap();
+        eprintln!("after Pause the server says {:?} at {} ms", m.phase, m.at_ms);
+        run(&mut s, &mut truth, 1.0, Do::Click(if m.phase == Phase::Paused { tr("Play") } else { tr("Pause") }));
+        let then = truth.clone().unwrap();
+        eprintln!("after Play it says {:?} at {} ms", then.phase, then.at_ms);
+        drop(s);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(Client::connect(at, "Amir", "", None, || {}).is_err(), "the name is taken");
+        let back = Client::connect(at, "Amir", "", Some(secret.as_str()), || {}).expect("the password that was made");
+        let me = back.welcome.user;
+        let end = Instant::now() + Duration::from_secs(5);
+        while !back.poll_events().any(|e| matches!(e, Event::UserRole { user, role: Role::Admin } if user == me)) {
+            assert!(Instant::now() < end, "still the admin");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(back);
+        _ = std::fs::remove_dir_all(&dir);
+        assert!(m.phase == Phase::Paused && (4000..6000).contains(&m.at_ms), "{m:?}");
+        assert!(then.phase == Phase::Playing && then.at_ms >= m.at_ms, "{then:?}");
     }
 
     #[test]

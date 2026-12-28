@@ -8,6 +8,9 @@ Linux, with Docker. The [README](../README.md#run-a-server) has the install and 
 and `DUSKHOPE_PASSWORD`. After editing it, run `docker compose up -d`. Shared files and the server
 certificate live in a Docker volume and survive updates.
 
+`DUSKHOPE_NAME` (or `--name`) is what the server is called in the app, for people who gave it no name of their own.
+Without it they see its address.
+
 Without Docker: `cargo run --release -p duskhope-server`. `--help` lists every option. The server runs
 one UDP socket per CPU core (`SO_REUSEPORT`).
 
@@ -37,7 +40,7 @@ Argon2id hashes in `roster.json` in `--tls-dir` (`/data/tls` in Docker), togethe
 channels. Keep that directory when you move the server.
 
 Until there is an admin, the server prints an **admin key** at startup and keeps it in the file `admin-key`
-in the same directory. Make an account in the app, then enter the key under *Account*. It works once.
+in the same directory. Enter it in the app under *Account*: that also makes an account for your name, if you have none. It works once.
 
 - After an admin has changed the channels in the app, `roster.json` decides, not `DUSKHOPE_CHANNELS`.
 - A ban holds for the account, if there is one, and for the internet address. So it also keeps out others

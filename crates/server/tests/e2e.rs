@@ -440,6 +440,28 @@ fn status_file_counts_connected_users() {
 }
 
 #[test]
+fn a_server_tells_its_name_to_those_who_know_what_that_is() {
+    let (port, dir) = (27_949, temp("name"));
+    let _server = serve(port, &dir, &["--open", "--name", " Night\u{7} Raiders "]);
+    let heard = |level: u8| {
+        let mut tcp = tls_connect(port);
+        tcp.write_all(&encode_frame(&(Hello::Control { name: "ali".into(), password: String::new() }, level, Login::default())).unwrap()).unwrap();
+        tcp.write_all(&encode_frame(&ClientMsg::Ping(7)).unwrap()).unwrap();
+        let mut name = None;
+        loop {
+            match read_msg(&mut tcp) {
+                ServerMsg::Name(n) => name = Some(n),
+                ServerMsg::Pong(7) => return name,
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(heard(duskhope_protocol::LEVEL).as_deref(), Some("Night Raiders"));
+    assert_eq!(heard(8), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn files_reach_people_in_other_channels_and_long_messages_are_answered() {
     let (port, dir) = (27_884, temp("share"));
     let _server = serve(port, &dir, &["--open"]);
@@ -624,7 +646,8 @@ fn accounts_keep_their_name_and_the_admin_key_works_once() {
     let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
     let (mut ali, ali_id, _) = enter(port, "Ali", &Login::default()).unwrap();
     let (mut sara, _, _) = enter(port, "sara", &Login::default()).unwrap();
-    assert!(use_key(&mut ali, &key).is_err(), "a guest has nothing to give the role to");
+    assert!(use_key(&mut ali, "wrong").unwrap_err().contains("did not accept"), "nobody makes an account for this one");
+    assert_eq!(use_key(&mut ali, &key).unwrap_err(), duskhope_protocol::NO_ACCOUNT, "a guest has nothing to give the role to");
     say(&mut ali, ClientMsg::SetSecret("short".into()));
     assert!(next(&mut ali, |m| if let ServerMsg::SecretSet(r) = m { Some(r) } else { None }).is_err());
     register(&mut ali, "correct horse");
@@ -1267,6 +1290,14 @@ fn voiceteam() -> String {
     home
 }
 
+/// What it does after this, which is not one of the answers to what was asked before.
+fn bot_now(s: &mut Tls, ask: Ask) -> Music {
+    say(s, ClientMsg::Ping(99));
+    next(s, |m| matches!(m, ServerMsg::Pong(99)).then_some(()));
+    say(s, ClientMsg::Music(ask));
+    bot(s, |_| true)
+}
+
 #[test]
 fn the_bot_plays_what_djs_want_and_everybody_hears_it() {
     let (port, dir) = (27_901, temp("music"));
@@ -1354,6 +1385,17 @@ fn the_bot_plays_what_djs_want_and_everybody_hears_it() {
         error(&mut boss);
     }
 
+    // It can be stopped before it has begun, and then waits.
+    let two = bot_now(&mut boss, Ask::Shuffle(false)).songs[2].id;
+    ask(&mut boss, Ask::Play(two));
+    ask(&mut boss, Ask::Pause(true));
+    bot(&mut boss, |m| m.now == Some(two) && m.phase == Phase::Paused);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(bot_now(&mut boss, Ask::Shuffle(false)).phase, Phase::Paused);
+    ask(&mut boss, Ask::Pause(false));
+    bot(&mut boss, |m| m.phase == Phase::Playing);
+
+    breathe();
     // Moving it is for DJs, and it goes on in the other channel.
     let games = 1;
     say(&mut boss, ClientMsg::Join { channel: games });

@@ -13,7 +13,7 @@ use duskhope_protocol::{
     music::{Music, Phase, Shelf},
     video::{ShareInfo, VideoKind},
     voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
-    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
+    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN, MAX_SERVER_NAME_LEN,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
@@ -285,6 +285,8 @@ pub struct State {
     pub files_dir: PathBuf,
     pub max_file_bytes: u64,
     pub password: Option<String>,
+    /// What the server is called. Empty: nothing.
+    name: String,
     pub storage: Storage,
     pub logins: LoginGuard,
     status_file: Option<PathBuf>,
@@ -319,6 +321,7 @@ impl State {
             files_dir,
             max_file_bytes,
             password,
+            name: String::new(),
             storage,
             logins: LoginGuard::default(),
             status_file,
@@ -326,6 +329,10 @@ impl State {
             music: Mutex::default(),
             shelf: Mutex::default(),
         }
+    }
+
+    pub fn call(&mut self, name: &str) {
+        self.name = name.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_SERVER_NAME_LEN).collect();
     }
 
     /// At the start nobody is here.
@@ -446,6 +453,9 @@ impl State {
         }
         if level >= 6 {
             s.tx.send(ServerMsg::About { version: env!("CARGO_PKG_VERSION").into(), up_secs: self.started.elapsed().as_secs() });
+        }
+        if level >= 9 && !self.name.is_empty() {
+            s.tx.send(ServerMsg::Name(self.name.clone()));
         }
         if level >= 8 && self.shelf.lock().is_some() {
             for u in t.sessions.values().filter(|u| u.dj()) {
@@ -880,13 +890,14 @@ impl State {
     }
 
     pub fn use_key(&self, s: &Session, key: &str) -> Result<(), String> {
-        let Some(account) = s.account() else { return Err("make an account first".into()) };
         let correct = self.roster.admin_key().is_some_and(|k| crate::ct_eq(k.as_bytes(), key.trim().as_bytes()));
         match self.logins.attempt(s.ip, correct, std::time::Instant::now()) {
             Login::Ok => {}
             Login::Wrong => return Err("The server did not accept this key: it is wrong or has already been used.".into()),
             Login::Blocked => return Err("too many wrong passwords, try again in a minute".into()),
         }
+        // Said last, so that nobody makes one for a key that is wrong.
+        let Some(account) = s.account() else { return Err(duskhope_protocol::NO_ACCOUNT.into()) };
         self.roster.new_admin_key().map_err(|e| e.to_string())?;
         tracing::info!("{account} is an admin now");
         self.roster.set_role(&account, Role::Admin);

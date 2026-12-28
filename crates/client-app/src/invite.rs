@@ -39,7 +39,7 @@ pub fn take() -> Option<Invite> {
 }
 
 /// Text from a link is written by somebody else.
-fn clean(text: &str, max: usize) -> String {
+pub fn clean(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
 }
 
@@ -58,6 +58,16 @@ fn encode(text: &str) -> String {
     text.bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-._~:[]".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
         .collect()
+}
+
+/// Whether both are the same, as somebody may have typed them.
+pub fn same_address(a: &str, b: &str) -> bool {
+    let plain = |a: &str| {
+        let a = a.trim().to_lowercase();
+        // TeamSpeak's usual port, which links have and people leave out.
+        a.strip_suffix(":9987").map(str::to_string).unwrap_or(a)
+    };
+    plain(a) == plain(b)
 }
 
 impl Invite {
@@ -95,12 +105,7 @@ impl Invite {
 
     /// Whether that is the address of a server, as somebody may have typed it.
     pub fn leads_to(&self, address: &str) -> bool {
-        let plain = |a: &str| {
-            let a = a.trim().to_lowercase();
-            // TeamSpeak's usual port, which links have and people leave out.
-            a.strip_suffix(":9987").map(str::to_string).unwrap_or(a)
-        };
-        plain(&self.address) == plain(address)
+        same_address(&self.address, address)
     }
 
     pub fn link(&self) -> String {

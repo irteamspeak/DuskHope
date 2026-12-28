@@ -216,6 +216,8 @@ pub struct Session {
     pub video: crate::video_ui::Video,
     pub view: crate::channels_ui::View,
     pub facts: Option<Facts>,
+    /// What the server says it is called, until it is taken.
+    pub named: Option<String>,
     /// Shown large.
     pub viewing: Option<(Source, Option<FileInfo>)>,
     /// What to say about being away.
@@ -286,6 +288,7 @@ impl Session {
             video: Default::default(),
             view: Default::default(),
             facts: None,
+            named: None,
             viewing: None,
             away_text: String::new(),
             muted_before: None,
@@ -785,13 +788,27 @@ impl Session {
                     u.role = role;
                 }
             }
-            Event::SecretSet(r) => self.new_secret = self.account.answer(r.map_err(|e| problem(&e))),
+            Event::SecretSet(r) => {
+                let r = r.map_err(|e| problem(&e));
+                if self.account.made {
+                    if let Some(key) = self.key.account(r.clone()) {
+                        self.client.use_privilege_key(key);
+                    }
+                }
+                self.new_secret = self.account.answer(r);
+            }
             Event::People { accounts, bans } => self.people = Some((accounts, bans)),
             Event::Bans(r) => self.bans.listed(r),
             Event::BanLifted(r) => self.bans.lifted(r),
-            Event::PrivilegeKey(r) => self.key.answer(r.map_err(|e| problem(&e))),
+            Event::PrivilegeKey(r) => {
+                if let Some(secret) = self.key.answer(r) {
+                    self.client.set_secret(secret.clone());
+                    self.account.make(secret);
+                }
+            }
             Event::Transfer(_) => {}
             Event::Facts(f) => self.facts = Some(f),
+            Event::ServerName(name) => self.named = Some(name),
             Event::ShareStarted(_) | Event::ShareEnded(_) => crate::video_ui::news(&mut self.video, &ev),
         }
     }

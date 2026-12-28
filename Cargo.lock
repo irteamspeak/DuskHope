@@ -1877,11 +1877,11 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duskhope-audio"
-version = "0.8.1"
+version = "0.8.3"
 
 [[package]]
 name = "duskhope-client-app"
-version = "0.8.1"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1901,6 +1901,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "notify-rust",
+ "rand 0.10.5",
  "rfd",
  "serde",
  "serde_json",
@@ -1918,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-client-core"
-version = "0.8.1"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1975,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-protocol"
-version = "0.8.1"
+version = "0.8.3"
 dependencies = [
  "aes 0.9.4",
  "ccm",
@@ -1988,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-server"
-version = "0.8.1"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "argon2",
