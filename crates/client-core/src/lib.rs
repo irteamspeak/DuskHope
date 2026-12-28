@@ -1395,7 +1395,7 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
     let mut sounds = Coder::new(Kind::Sound);
     let mut light = Coder::new(Kind::Light);
     let mut cleaner = clean::Cleaner::new(played);
-    let mut leveler = level::Leveler::default();
+    let (mut leveler, mut ceiling) = (level::Leveler::default(), level::Leveler::default());
 
     let mut seq: u64 = 0;
     let mut hangover = 0u32;
@@ -1460,6 +1460,8 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
         };
         if playing {
             sh.sounds.lock().mix_into(&mut frame);
+            // Also for those who listen with something else, which may not do it.
+            ceiling.cap(&mut frame);
             frame.iter_mut().for_each(|s| *s = sound::limit(*s));
         }
         let transmit = mic_open || playing;
