@@ -99,7 +99,7 @@ pub struct Music {
     searching: bool,
     tab: Tab,
     /// The song that is being dragged, and which place in the queue it would get.
-    drag: Option<(String, usize)>,
+    drag: Held,
     /// Moves that still have to be sent, one after the other. On screen they are done already.
     moves: VecDeque<Move>,
     sent_move: Option<Move>,
@@ -148,7 +148,7 @@ fn explain(code: &str) -> String {
     .into()
 }
 
-fn clock(secs: f64) -> String {
+pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
@@ -159,7 +159,7 @@ fn byline(t: &Track) -> &str {
 }
 
 /// The title and artist of a song, around the height `y`.
-fn paint_song(ui: &Ui, at: Pos2, width: f32, title: (&str, egui::FontId), by: (&str, egui::FontId, egui::Color32), apart: f32) {
+pub fn paint_song(ui: &Ui, at: Pos2, width: f32, title: (&str, egui::FontId), by: (&str, egui::FontId, egui::Color32), apart: f32) {
     let apart = if by.0.is_empty() { 0.0 } else { apart };
     theme::paint_line(ui, Pos2::new(at.x, at.y - apart), title.0, title.1, TEXT, width);
     theme::paint_line(ui, Pos2::new(at.x, at.y + apart), by.0, by.1, by.2, width);
@@ -633,108 +633,14 @@ impl Music {
     }
 
     /// The songs that wait. Returns the key of one to remove.
-    fn queue(&mut self, ui: &mut Ui, mut queue: Vec<Queued>) -> Option<String> {
-        const ROW: f32 = 48.0;
-        const BUTTON: f32 = 28.0;
-        // A finger does not hover.
-        const TOUCH: bool = cfg!(target_os = "android");
-        // Shown where it would be if it were let go now.
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.drag = None;
+    fn queue(&mut self, ui: &mut Ui, queue: Vec<Queued>) -> Option<String> {
+        let all = queue.iter().map(|q| Row { key: q.key.clone(), title: &q.track.title, by: byline(&q.track), secs: q.track.seconds, now: false }).collect();
+        match rows(ui, &mut self.drag, all, true, !self.busy)? {
+            Change::Remove(key) => return Some(key),
+            Change::Shift(key, to) => self.shift(&key, to),
+            Change::Play(_) => {}
         }
-        let real: Vec<String> = queue.iter().map(|q| q.key.clone()).collect();
-        self.drag.take_if(|(key, _)| !real.contains(key)); // it began to play
-        if let Some((key, to)) = &mut self.drag {
-            *to = (*to).min(real.len() - 1);
-            let from = real.iter().position(|k| k == key).unwrap_or_default();
-            let song = queue.remove(from);
-            queue.insert(*to, song);
-        }
-        let top = ui.cursor().top();
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let (mut remove, mut shift, mut drop) = (None, None, false);
-        for (i, q) in queue.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
-            let r = r.shrink2(egui::vec2(0.0, 1.0));
-            let id = egui::Id::unique(("queued song", &q.key));
-            let title = &q.track.title;
-            let row = ui.interact(r, id, Sense::hover());
-            let handle = ui.interact(r.with_max_x(r.left() + BUTTON), id.with("handle"), Sense::drag());
-            handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{}: {title}", tr("Drag to move"))));
-            let held = self.drag.as_ref().is_some_and(|(key, _)| *key == q.key);
-            let place = |n: f32| Rect::from_center_size(Pos2::new(r.right() - 4.0 - BUTTON * (n + 0.5), r.center().y), egui::Vec2::splat(BUTTON));
-            // Dragging is not for everyone, and not for the keyboard.
-            let last = i + 1 == queue.len();
-            let buttons = [
-                (icon::X, tr("Remove from the queue"), !self.busy),
-                (icon::CARET_DOWN, tr("Move down"), !last),
-                (icon::CARET_UP, tr("Move up"), i > 0),
-            ];
-            let answers: [_; 3] = std::array::from_fn(|n| {
-                let (_, tip, on) = buttons[n];
-                let resp = ui.interact(place(n as f32), id.with(n), if on { Sense::click() } else { Sense::hover() });
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, format!("{tip}: {title}")));
-                resp
-            });
-            let open = TOUCH || (self.drag.is_none() && (row.contains_pointer() || answers.iter().any(|a| a.has_focus())));
-            if held {
-                ui.painter().rect(r, CornerRadius::same(theme::ROUND), CARD_HOVER, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
-            } else if open && !TOUCH {
-                ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD);
-            }
-            let grip = if held { ACCENT } else if handle.hovered() { TEXT } else { MUTED };
-            ui.painter().text(handle.rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::icons(17.0), grip);
-            let mut right = r.right() - 8.0;
-            if open {
-                for ((symbol, _, on), a) in buttons.iter().zip(&answers) {
-                    if *on && (a.hovered() || a.has_focus()) {
-                        ui.painter().rect_filled(a.rect, CornerRadius::same(theme::ROUND), if a.is_pointer_button_down_on() { theme::PRESSED } else { CARD_HOVER });
-                    }
-                    let color = if *on { SUBTLE } else { theme::OUTLINE };
-                    ui.painter().text(a.rect.center(), Align2::CENTER_CENTER, *symbol, theme::icons(15.0), color);
-                }
-                right = place(2.0).left() - 4.0;
-            } else if q.track.seconds > 0.0 {
-                ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(q.track.seconds), theme::regular(12.0), MUTED);
-                right -= 40.0;
-            }
-            let x = r.left() + BUTTON + 4.0;
-            paint_song(ui, Pos2::new(x, r.center().y), right - x, (title, theme::regular(13.5)), (byline(&q.track), theme::regular(12.0), MUTED), 9.0);
-
-            if handle.drag_started() {
-                self.drag = Some((q.key.clone(), i));
-            }
-            if let (true, Some(p), Some((_, to))) = (handle.dragged(), handle.interact_pointer_pos(), &mut self.drag) {
-                let at = (((p.y - top) / ROW).max(0.0) as usize).min(queue.len() - 1);
-                if at != *to {
-                    *to = at;
-                    ui.ctx().request_repaint();
-                }
-                // Further than what is in sight.
-                let clip = ui.clip_rect();
-                let over = (clip.top() + 24.0 - p.y).max(0.0) - (p.y - clip.bottom() + 24.0).max(0.0);
-                if over != 0.0 {
-                    ui.scroll_with_delta(egui::vec2(0.0, over.clamp(-8.0, 8.0)));
-                    ui.ctx().request_repaint();
-                }
-            }
-            drop |= handle.drag_stopped();
-            handle.on_hover_and_drag_cursor(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab }).on_hover_text(tr("Drag to move"));
-            let [x, down, up] = answers;
-            if x.on_hover_text(buttons[0].1).clicked() {
-                remove = Some(q.key.clone());
-            }
-            if down.on_hover_text(buttons[1].1).clicked() {
-                shift = Some((q.key.clone(), i + 1));
-            }
-            if up.on_hover_text(buttons[2].1).clicked() {
-                shift = Some((q.key.clone(), i - 1));
-            }
-        }
-        if let Some((key, to)) = shift.or_else(|| self.drag.take_if(|_| drop)) {
-            self.shift(&key, to);
-        }
-        remove
+        None
     }
 
     fn now_playing(&mut self, ui: &mut Ui, server: &str, here: &Here) {
@@ -837,6 +743,146 @@ impl Music {
     }
 }
 
+/// The song that is being dragged, and which place it would get.
+pub type Held = Option<(String, usize)>;
+
+/// A song in a queue.
+pub struct Row<'a> {
+    pub key: String,
+    pub title: &'a str,
+    pub by: &'a str,
+    pub secs: f64,
+    /// It plays now. Those of a queue that has one can be clicked to be played.
+    pub now: bool,
+}
+
+/// What somebody does with a queue.
+pub enum Change {
+    Play(String),
+    Remove(String),
+    /// To this place.
+    Shift(String, usize),
+}
+
+/// The songs of a queue. Whoever may `edit` it can drag them, but only remove one while the bot is `free`.
+pub fn rows(ui: &mut Ui, held: &mut Held, mut queue: Vec<Row>, edit: bool, free: bool) -> Option<Change> {
+    const ROW: f32 = 48.0;
+    const BUTTON: f32 = 28.0;
+    // A finger does not hover.
+    const TOUCH: bool = cfg!(target_os = "android");
+    // Shown where it would be if it were let go now.
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *held = None;
+    }
+    let real: Vec<String> = queue.iter().map(|q| q.key.clone()).collect();
+    held.take_if(|(key, _)| !real.contains(key)); // it began to play
+    if let Some((key, to)) = held {
+        *to = (*to).min(real.len() - 1);
+        let from = real.iter().position(|k| k == key).unwrap_or_default();
+        let song = queue.remove(from);
+        queue.insert(*to, song);
+    }
+    let plays = edit && queue.iter().any(|q| q.now);
+    let top = ui.cursor().top();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (mut change, mut shift, mut drop) = (None, None, false);
+    for (i, q) in queue.iter().enumerate() {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::hover());
+        let r = r.shrink2(egui::vec2(0.0, 1.0));
+        let id = egui::Id::unique(("queued song", &q.key));
+        let title = q.title;
+        let row = ui.interact(r, id, if plays && !q.now { Sense::click() } else { Sense::hover() });
+        if plays && !q.now {
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {title}", tr("Play now"))));
+        }
+        let handle = ui.interact(r.with_max_x(r.left() + BUTTON), id.with("handle"), if edit { Sense::drag() } else { Sense::hover() });
+        handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{}: {title}", tr("Drag to move"))));
+        // Between two of them only one is meant, also when both can be clicked.
+        let over = row.contains_pointer() && ui.rect_contains_pointer(r);
+        let grabbed = held.as_ref().is_some_and(|(key, _)| *key == q.key);
+        let place = |n: f32| Rect::from_center_size(Pos2::new(r.right() - 4.0 - BUTTON * (n + 0.5), r.center().y), egui::Vec2::splat(BUTTON));
+        // Dragging is not for everyone, and not for the keyboard.
+        let last = i + 1 == queue.len();
+        let buttons = [
+            (icon::X, tr("Remove from the queue"), free),
+            (icon::CARET_DOWN, tr("Move down"), !last),
+            (icon::CARET_UP, tr("Move up"), i > 0),
+        ];
+        let answers: [_; 3] = std::array::from_fn(|n| {
+            let (_, tip, on) = buttons[n];
+            let resp = ui.interact(place(n as f32), id.with(n), if on && edit { Sense::click() } else { Sense::hover() });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, format!("{tip}: {title}")));
+            resp
+        });
+        let open = edit && (TOUCH || (held.is_none() && (over || answers.iter().any(|a| a.has_focus()))));
+        if grabbed {
+            ui.painter().rect(r, CornerRadius::same(theme::ROUND), CARD_HOVER, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+        } else if open && !TOUCH || q.now {
+            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD);
+        }
+        let grip = if grabbed { ACCENT } else if handle.hovered() { TEXT } else { MUTED };
+        let (symbol, grip) = match q.now {
+            true if !(edit && over) => (icon::SPEAKER_HIGH, ACCENT),
+            _ if edit => (icon::DOTS_SIX_VERTICAL, grip),
+            _ => (icon::MUSIC_NOTE, MUTED),
+        };
+        ui.painter().text(handle.rect.center(), Align2::CENTER_CENTER, symbol, theme::icons(17.0), grip);
+        let mut right = r.right() - 8.0;
+        if open {
+            for ((symbol, _, on), a) in buttons.iter().zip(&answers) {
+                if *on && (a.hovered() || a.has_focus()) {
+                    ui.painter().rect_filled(a.rect, CornerRadius::same(theme::ROUND), if a.is_pointer_button_down_on() { theme::PRESSED } else { CARD_HOVER });
+                }
+                let color = if *on { SUBTLE } else { theme::OUTLINE };
+                ui.painter().text(a.rect.center(), Align2::CENTER_CENTER, *symbol, theme::icons(15.0), color);
+            }
+            right = place(2.0).left() - 4.0;
+        } else if q.secs > 0.0 {
+            ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(q.secs), theme::regular(12.0), MUTED);
+            right -= 40.0;
+        }
+        let x = r.left() + BUTTON + 4.0;
+        paint_song(ui, Pos2::new(x, r.center().y), right - x, (title, if q.now { theme::semibold(13.5) } else { theme::regular(13.5) }), (q.by, theme::regular(12.0), MUTED), 9.0);
+
+        if handle.drag_started() {
+            *held = Some((q.key.clone(), i));
+        }
+        if let (true, Some(p), Some((_, to))) = (handle.dragged(), handle.interact_pointer_pos(), held.as_mut()) {
+            let at = (((p.y - top) / ROW).max(0.0) as usize).min(queue.len() - 1);
+            if at != *to {
+                *to = at;
+                ui.ctx().request_repaint();
+            }
+            // Further than what is in sight.
+            let clip = ui.clip_rect();
+            let over = (clip.top() + 24.0 - p.y).max(0.0) - (p.y - clip.bottom() + 24.0).max(0.0);
+            if over != 0.0 {
+                ui.scroll_with_delta(egui::vec2(0.0, over.clamp(-8.0, 8.0)));
+                ui.ctx().request_repaint();
+            }
+        }
+        drop |= handle.drag_stopped();
+        if !edit {
+            continue;
+        }
+        handle.on_hover_and_drag_cursor(if grabbed { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab }).on_hover_text(tr("Drag to move"));
+        if row.clicked() {
+            change = Some(Change::Play(q.key.clone()));
+        }
+        let [x, down, up] = answers;
+        if x.on_hover_text(buttons[0].1).clicked() {
+            change = Some(Change::Remove(q.key.clone()));
+        }
+        if down.on_hover_text(buttons[1].1).clicked() {
+            shift = Some((q.key.clone(), i + 1));
+        }
+        if up.on_hover_text(buttons[2].1).clicked() {
+            shift = Some((q.key.clone(), i - 1));
+        }
+    }
+    change.or_else(|| shift.or_else(|| held.take_if(|_| drop)).map(|(key, to)| Change::Shift(key, to)))
+}
+
 fn paragraph(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(13.0).color(SUBTLE)).wrap());
 }
@@ -887,8 +933,8 @@ mod tests {
     #[test]
     fn shows_the_artist_but_not_where_a_song_is_from() {
         let by = |id: &str, artist: &str| byline(&Track { id: id.into(), title: "T".into(), artist: artist.into(), seconds: 0.0 }).to_string();
-        assert_eq!(by("mehr:1", "Chaartaar"), "Chaartaar");
-        assert_eq!(by("musicdel:1", ""), "");
+        assert_eq!(by("site:1", "Chaartaar"), "Chaartaar");
+        assert_eq!(by("other:1", ""), "");
         assert_eq!(by("direct", "files.example.com"), "");
         assert_eq!(by("https://files.example.com/a.mp3", "files.example.com"), "");
     }

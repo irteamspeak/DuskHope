@@ -1870,8 +1870,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "duskhope-audio"
+version = "0.8.1"
+
+[[package]]
 name = "duskhope-client-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1906,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-client-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1917,6 +1921,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs",
  "dispatch2",
+ "duskhope-audio",
  "duskhope-protocol",
  "futures",
  "hickory-resolver",
@@ -1962,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-protocol"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aes 0.9.4",
  "ccm",
@@ -1975,11 +1980,14 @@ dependencies = [
 
 [[package]]
 name = "duskhope-server"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "argon2",
+ "audiopus",
+ "audiopus_sys",
  "clap",
+ "duskhope-audio",
  "duskhope-protocol",
  "libc",
  "parking_lot 0.13.0",
@@ -1990,10 +1998,12 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "socket2",
+ "symphonia",
  "tokio",
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "ureq",
 ]
 
 [[package]]

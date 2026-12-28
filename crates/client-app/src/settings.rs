@@ -27,7 +27,7 @@ const SOURCE: &str = "https://github.com/irteamspeak/DuskHope";
 /// Lines longer than this are hard to read, and put the switches far from their texts.
 const WIDTH: f32 = 620.0;
 /// Android moves the sound to a headset by itself, and cpal crashes when asked for its devices.
-const CHOOSE_DEVICES: bool = cfg!(not(target_os = "android"));
+pub const CHOOSE_DEVICES: bool = cfg!(not(target_os = "android"));
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Section {

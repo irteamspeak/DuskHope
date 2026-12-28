@@ -1,6 +1,8 @@
 # DuskHope server (Linux only). Build: docker build -t duskhope-server .
 FROM rust:1-bookworm AS build
 WORKDIR /src
+# For Opus, which the music bot speaks.
+RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --release -p duskhope-server

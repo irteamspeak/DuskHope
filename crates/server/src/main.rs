@@ -2,11 +2,15 @@
 //! video relay (TCP).
 //!
 //! Voice never gets decoded or mixed on the server: each Opus frame is authenticated,
-//! then re-encrypted and forwarded to the other members of the sender's channel.
+//! then re-encrypted and forwarded to the other members of the sender's channel. Only the music bot (see `music`)
+//! makes some of its own.
 
+mod decode;
+mod fetch;
 mod files;
 mod history;
 mod limits;
+mod music;
 mod roster;
 mod state;
 mod tls;
@@ -14,7 +18,7 @@ mod udp;
 mod video;
 mod voice;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::{mpsc::Sender, Arc}, time::Duration};
 
 use clap::Parser;
 use duskhope_protocol::{
@@ -84,6 +88,9 @@ struct Args {
     /// for everyone who watches; 0 turns it off (also DUSKHOPE_VIDEO_KBPS).
     #[arg(long, env = "DUSKHOPE_VIDEO_KBPS", default_value_t = 4000)]
     video_kbps: u32,
+    /// Set by VoiceTeam on the servers that it hosts, for the music bot. Without it there is none.
+    #[arg(long, env = "DUSKHOPE_MUSIC_KEY", hide = true, hide_env_values = true)]
+    music_key: Option<String>,
     /// Keep the number of connected users in this file, so an update can wait for an empty server.
     #[arg(long)]
     status_file: Option<PathBuf>,
@@ -95,8 +102,17 @@ struct Args {
     voice_workers: usize,
 }
 
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The music bot started us, for one song.
+    match args.split_first() {
+        Some((first, rest)) if first == decode::ARG => decode::run(rest),
+        _ => serve(),
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
     ).init();
@@ -113,13 +129,18 @@ async fn main() -> anyhow::Result<()> {
         warn!("no admin yet. Make an account in the app, then enter this admin key there: {key}");
     }
     let state = Arc::new(State::new(args.files_dir.clone(), args.max_file_mib << 20, password, storage, last_file + 1, state::channels(&args.channels), args.status_file.clone(), args.history, args.older, roster, args.video_kbps));
-    state.write_status(0);
+    state.first_status();
 
-    voice::spawn(state.hall.clone(), args.bind, if args.voice_workers == 0 {
+    let port = voice::spawn(state.hall.clone(), args.bind, if args.voice_workers == 0 {
             std::thread::available_parallelism().map_or(1, |n| n.get())
         } else {
             args.voice_workers
         })?;
+
+    let music = match args.music_key.clone().filter(|k| !k.is_empty()) {
+        Some(key) => Some(music::spawn(state.clone(), port, &args.tls_dir, key)?),
+        None => None,
+    };
 
     let listener = TcpListener::bind(args.bind).await?;
     info!("listening on {} (tcp+udp)", args.bind);
@@ -142,8 +163,9 @@ async fn main() -> anyhow::Result<()> {
         sock.set_nodelay(true).ok();
         let state = state.clone();
         let acceptor = acceptor.clone();
+        let music = music.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_conn(state, acceptor, sock, peer, admitted, idle).await {
+            if let Err(e) = handle_conn(state, acceptor, sock, peer, admitted, idle, music).await {
                 if e.to_string().contains("close_notify") {
                     tracing::debug!("{peer}: {e}");
                 } else {
@@ -203,7 +225,7 @@ const ENTER: Duration = Duration::from_secs(20);
 const TOGETHER: usize = 16 << 10;
 
 /// First frame decides what this connection is: a control session or a file transfer.
-async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, peer: SocketAddr, admitted: Admitted, idle: Duration) -> anyhow::Result<()> {
+async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, peer: SocketAddr, admitted: Admitted, idle: Duration, music: Option<Sender<music::Msg>>) -> anyhow::Result<()> {
     let mut sock = tokio::time::timeout(ENTER, acceptor.accept(tcp)).await??;
     let mut buf = Vec::new();
     tokio::time::timeout(ENTER, read_frame(&mut sock, &mut buf)).await??;
@@ -226,7 +248,7 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
             }
             let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME_LEN).collect();
             anyhow::ensure!(!name.is_empty(), "empty name");
-            let (account, role) = match who(&state, peer, &name, login.account).await {
+            let (account, role, dj) = match who(&state, peer, &name, login.account).await {
                 Ok(who) => who,
                 Err(why) => {
                     let _ = sock.write_all(&encode_frame(&ServerMsg::Error(why.clone()))?).await;
@@ -235,8 +257,8 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
                 }
             };
             drop(admitted);
-            let new = Newcomer { name, ip: peer.ip(), level, account, role, resume: login.resume };
-            control_session(state, sock, peer, new, idle).await
+            let new = Newcomer { name, ip: peer.ip(), level, account, role, dj, resume: login.resume };
+            control_session(state, sock, peer, new, idle, music).await
         }
         Hello::File(req) => {
             drop(admitted);
@@ -259,9 +281,9 @@ async fn slowly<T: Send + 'static>(turns: &Semaphore, work: impl FnOnce() -> T +
 }
 
 /// The account and role of somebody who logs in, or why they can't.
-async fn who(state: &State, peer: SocketAddr, name: &str, secret: Option<String>) -> Result<(Option<String>, Role), String> {
-    let mut found = (None, Role::Guest);
-    if let Some((account, hash, role)) = state.roster.account(name) {
+async fn who(state: &State, peer: SocketAddr, name: &str, secret: Option<String>) -> Result<(Option<String>, Role, bool), String> {
+    let mut found = (None, Role::Guest, false);
+    if let Some((account, hash, role, dj)) = state.roster.account(name) {
         let Some(secret) = secret.filter(|s| !s.is_empty() && s.len() <= MAX_SECRET_LEN) else {
             return Err("this name belongs to an account".into());
         };
@@ -272,7 +294,9 @@ async fn who(state: &State, peer: SocketAddr, name: &str, secret: Option<String>
             return Err("wrong account password".into());
         }
         state.logins.forgive(peer.ip());
-        found = (Some(account), role);
+        found = (Some(account), role, dj);
+    } else if roster::fold(name) == roster::fold(music::NAME) {
+        return Err("this name belongs to an account".into());
     }
     let Some(ban) = state.roster.banned(peer.ip(), found.0.as_deref(), found.1, state::now_ms()) else { return Ok(found) };
     let why = if ban.until_ms.is_some() { "you are banned from this server for a while" } else { "you are banned from this server" };
@@ -287,7 +311,7 @@ async fn set_secret(state: &State, session: &Session, secret: String) -> Result<
     state.set_secret(session, hash)
 }
 
-async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: Newcomer, idle: Duration) -> anyhow::Result<()> {
+async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: Newcomer, idle: Duration, music: Option<Sender<music::Msg>>) -> anyhow::Result<()> {
     let (name, level) = (new.name.clone(), new.level);
     let (mut rd, mut wr) = tokio::io::split(sock);
     let (outbox, mut rx) = Outbox::new();
@@ -403,6 +427,13 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 }
                 ClientMsg::Around(id) => state.around(&session, id),
                 ClientMsg::DropFile(id) => state.drop_file(&session, id),
+                ClientMsg::SetDj { account, on } => state.set_dj(&session, &account, on),
+                ClientMsg::Music(_) if !session.dj() => session.refuse(),
+                ClientMsg::Music(ask) => {
+                    if let Some(to) = &music {
+                        let _ = to.send(music::Msg::Ask(session.clone(), ask));
+                    }
+                }
             }
         }
     };

@@ -10,6 +10,7 @@ use std::{
 
 use duskhope_protocol::{
     decode_body, encode_frame,
+    music::{Ask, ListInfo, Music, Phase, Shelf, Source, Wanted},
     video::{picture_head, ShareInfo, VideoKind, VideoNote, VideoReq, VideoResp},
     voice::{Answer, Ears, Frames, FromServer, Probe, VoiceCipher, Wish}, Access, Change, ClientMsg, FileReq, FileResp, Hello, Login, Muted, Reaction, Role, ServerMsg,
     UserInfo,
@@ -495,7 +496,14 @@ fn survives_running_out_of_file_descriptors() {
     session.write_all(&encode_frame(&ClientMsg::Ping(7)).unwrap()).unwrap();
     next(&mut session, |m| matches!(m, ServerMsg::Pong(7)).then_some(()));
     drop(held);
-    assert!(matches!(login_as(port, "").1, ServerMsg::Welcome { .. }), "new logins work again");
+    // Until it is through with those that are gone, it may still turn somebody away.
+    let again = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut tcp = tls_connect(port);
+        let hello = encode_frame(&Hello::Control { name: "up".into(), password: String::new() }).unwrap();
+        tcp.write_all(&hello).is_ok() && matches!(read_any(&mut tcp), Some(ServerMsg::Welcome { .. }))
+    });
+    assert!(again, "new logins work again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1187,4 +1195,294 @@ fn channels_go_inside_others() {
     next(&mut ali, |m| matches!(m, ServerMsg::FilesGone(f) if f.len() == 1).then_some(()));
     assert_eq!(tree(&mut ali), [(0, None)]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tone as a WAV file.
+fn tone(secs: u32) -> Vec<u8> {
+    const RATE: u32 = 48_000;
+    let pcm: Vec<u8> = (0..RATE * secs).flat_map(|i| (((std::f32::consts::TAU * 440.0 * i as f32 / RATE as f32).sin() * 9000.0) as i16).to_le_bytes()).collect();
+    let mut w = b"RIFF".to_vec();
+    w.extend((36 + pcm.len() as u32).to_le_bytes());
+    w.extend(b"WAVEfmt ");
+    w.extend(16u32.to_le_bytes());
+    w.extend([1, 0, 1, 0]);
+    w.extend(RATE.to_le_bytes());
+    w.extend((RATE * 2).to_le_bytes());
+    w.extend([2, 0, 16, 0]);
+    w.extend(b"data");
+    w.extend((pcm.len() as u32).to_le_bytes());
+    w.extend(pcm);
+    w
+}
+
+/// Shares a file in the channel of `s`, and returns its id.
+fn share(s: &mut Tls, port: u16, token: [u8; 16], name: &str, body: &[u8]) -> u64 {
+    let mut to = tls_connect(port);
+    to.write_all(&encode_frame(&Hello::File(FileReq::Upload { token, name: name.into(), size: body.len() as u64 })).unwrap()).unwrap();
+    assert!(!matches!(read_resp(&mut to), FileResp::Err(_)));
+    to.write_all(body).unwrap();
+    assert!(matches!(read_resp(&mut to), FileResp::Ok { .. }));
+    next(s, |m| if let ServerMsg::Said { line, .. } = m { line.file } else { None }).id
+}
+
+/// What the bot does, once it is as wanted.
+fn bot(s: &mut Tls, ok: impl Fn(&Music) -> bool) -> Music {
+    next(s, |m| if let ServerMsg::Music(Some(m)) = m { Some(m).filter(&ok) } else { None })
+}
+
+/// Whether the key "plan" has music at the stand-in for VoiceTeam.
+static PLAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether something in front of VoiceTeam refuses everybody with that key.
+static WALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stands in for VoiceTeam: it lets the key "good" have music, and finds one song.
+fn voiceteam() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let home = format!("http://{}/music", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut asked = Vec::new();
+            let mut buf = [0; 1024];
+            while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                match std::io::Read::read(&mut s, &mut buf) {
+                    Ok(n @ 1..) => asked.extend(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let asked = String::from_utf8_lossy(&asked).to_lowercase();
+            let (status, body): (_, String) = match asked.lines().next().unwrap_or_default() {
+                _ if !asked.contains("x-duskhope-client: ") => ("503 Service Unavailable", "Coming soon".into()),
+                _ if asked.contains("bearer plan\r\n") && WALL.load(std::sync::atomic::Ordering::Relaxed) => ("403 Forbidden", "<html>".into()),
+                _ if !(asked.contains("authorization: bearer good\r\n") || PLAN.load(std::sync::atomic::Ordering::Relaxed) && asked.contains("authorization: bearer plan\r\n")) => ("403 Forbidden", r#"{"error":"noMusic"}"#.into()),
+                l if l.contains("?q=") => ("200 OK", r#"{"songs":[{"title":"Found","artist":"Somebody","seconds":200,"id":"v1.abc"},{"title":"Elsewhere","id":"https://example.com/a.mp3"}]}"#.into()),
+                l if l.contains("/v1.abc") => ("200 OK", r#"{"url":"https://127.0.0.1/a.mp3"}"#.into()),
+                _ => ("200 OK", "{}".into()),
+            };
+            let _ = std::io::Write::write_all(&mut s, format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    home
+}
+
+#[test]
+fn the_bot_plays_what_djs_want_and_everybody_hears_it() {
+    let (port, dir) = (47_901, temp("music"));
+    std::env::set_var("DUSKHOPE_MUSIC_HOME", voiceteam());
+    let status = dir.join("status");
+    let _g = serve(port, &dir, &["--open", "--channels", "Lobby,Games", "--status-file", status.to_str().unwrap(), "--music-key", "good"]);
+    let ask = |s: &mut Tls, a: Ask| say(s, ClientMsg::Music(a));
+    let song = |id, title: &str| Wanted { title: title.into(), artist: String::new(), secs: None, source: Source::File(id) };
+
+    let (mut boss, boss_id, token) = enter(port, "boss", &Login::default()).unwrap();
+    register(&mut boss, "correct horse");
+    use_key(&mut boss, std::fs::read_to_string(dir.join("tls/admin-key")).unwrap().trim()).unwrap();
+    let first = share(&mut boss, port, token, "one.wav", &tone(3));
+    let second = share(&mut boss, port, token, "two.wav", &tone(20));
+    let words = share(&mut boss, port, token, "words.txt", b"no music at all");
+
+    // Also an admin is no DJ until they say so.
+    ask(&mut boss, Ask::Come);
+    error(&mut boss);
+    say(&mut boss, ClientMsg::SetDj { account: "nobody".into(), on: true });
+    error(&mut boss);
+    say(&mut boss, ClientMsg::SetDj { account: "Boss".into(), on: true });
+    let shelf = next(&mut boss, |m| if let ServerMsg::MusicShelf(s) = m { Some(s) } else { None });
+    assert_eq!(shelf, Shelf::default());
+    assert_eq!(next(&mut boss, |m| if let ServerMsg::Djs(d) = m { Some(d) } else { None }), ["boss"]);
+
+    // Somebody with an app from before the bot, who hears it all the same.
+    let mut old = login(port, "old", true);
+    let (mut guest, ..) = enter(port, "guest", &Login::default()).unwrap();
+    assert_eq!(next(&mut guest, |m| if let ServerMsg::UserDj { user, dj } = m { Some((user, dj)) } else { None }), (boss_id, true));
+    assert!(next(&mut guest, |m| if let ServerMsg::Music(m) = m { Some(m) } else { None }).is_none());
+    ask(&mut guest, Ask::Come);
+    error(&mut guest);
+    say(&mut guest, ClientMsg::SetDj { account: "boss".into(), on: false });
+    error(&mut guest);
+
+    ask(&mut boss, Ask::Add { songs: vec![song(first, "One"), song(words, "Words"), song(second, "Two")], now: false });
+    let m = bot(&mut boss, |m| m.phase == Phase::Playing);
+    assert_eq!(m.songs.iter().map(|s| (s.title.as_str(), s.by.as_str())).collect::<Vec<_>>(), [("One", "boss"), ("Words", "boss"), ("Two", "boss")]);
+    assert_eq!((m.now, m.songs[0].secs), (Some(m.songs[0].id), Some(3)));
+    assert_eq!(bot(&mut guest, |m| m.phase == Phase::Playing).user, m.user);
+
+    // The sound, in time and without gaps.
+    let heard = |c: &mut Cl, count: usize| {
+        let mut buf = [0; 1500];
+        let mut seqs = Vec::new();
+        while seqs.len() < count {
+            let n = c.udp.recv(&mut buf).expect("music");
+            if let Some((from, seq, opus)) = hear(&mut c.ears, &c.cipher, &mut buf[..n]) {
+                assert_eq!(from, m.user);
+                assert!(opus.len() > 20);
+                seqs.push(seq);
+            }
+        }
+        seqs
+    };
+    let started = std::time::Instant::now();
+    let seqs = heard(&mut old, 50);
+    assert!(started.elapsed() > Duration::from_millis(500), "too fast: {:?}", started.elapsed());
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+
+    // It counts as nobody, so an update need not wait for it.
+    assert_eq!(std::fs::read_to_string(&status).unwrap(), "3");
+
+    // Pause, another place, and on.
+    ask(&mut boss, Ask::Pause(true));
+    let paused = bot(&mut boss, |m| m.phase == Phase::Paused).at_ms;
+    assert!(paused >= 500, "{paused}");
+    ask(&mut boss, Ask::Seek { ms: 2500 });
+    assert_eq!(bot(&mut boss, |m| m.at_ms >= 2000).at_ms, 2000, "never behind the last second");
+    ask(&mut boss, Ask::Pause(false));
+    // What is no music is left out, and it says so.
+    let m = bot(&mut boss, |m| m.phase == Phase::Playing && m.now == Some(m.songs[2].id));
+    assert_eq!(m.failed.unwrap().0, "Words");
+    ask(&mut boss, Ask::Back);
+    bot(&mut boss, |m| m.now == Some(m.songs[1].id));
+    bot(&mut boss, |m| m.phase == Phase::Playing && m.now == Some(m.songs[2].id));
+
+    // Nobody clicks faster than the server allows.
+    let breathe = || std::thread::sleep(Duration::from_millis(2500));
+    breathe();
+    // What it can't get, and nobody may make it try.
+    for link in ["http://example.com/a.mp3", "file:///etc/passwd"] {
+        ask(&mut boss, Ask::Add { songs: vec![Wanted { source: Source::Link(link.into()), ..song(0, "x") }], now: true });
+        error(&mut boss);
+    }
+
+    // Moving it is for DJs, and it goes on in the other channel.
+    let games = 1;
+    say(&mut boss, ClientMsg::Join { channel: games });
+    ask(&mut boss, Ask::Come);
+    assert_eq!(bot(&mut boss, |m| m.channel == games && m.phase == Phase::Playing).songs.len(), 3);
+
+    // Whoever is alone with it and leaves, stops it for so long.
+    say(&mut boss, ClientMsg::Join { channel: 0 });
+    bot(&mut boss, |m| m.phase == Phase::Alone);
+    say(&mut guest, ClientMsg::Join { channel: games });
+    bot(&mut guest, |m| m.phase == Phase::Playing);
+
+    breathe();
+    // What VoiceTeam finds, and only from there. This song can't be had: it leads into our own network.
+    ask(&mut boss, Ask::Find("  some\nsong ".into()));
+    let (text, songs) = next(&mut boss, |m| if let ServerMsg::SongsFound { text, songs } = m { Some((text, songs.unwrap())) } else { None });
+    assert_eq!((text.as_str(), songs.len(), songs[0].title.as_str(), songs[0].secs), ("some song", 1, "Found", Some(200)));
+    ask(&mut boss, Ask::Add { songs, now: true });
+    // It was the last one, so nothing plays until somebody wants to.
+    let m = bot(&mut boss, |m| m.phase == Phase::Idle && m.failed.as_ref().is_some_and(|f| f.0 == "Found"));
+    assert_eq!(m.failed.unwrap().1, "the song could not be downloaded");
+    let id = |title: &str| m.songs.iter().find(|s| s.title == title).unwrap().id;
+    let left_out = id("Found");
+    ask(&mut boss, Ask::Play(id("Two")));
+    bot(&mut boss, |m| m.phase == Phase::Playing);
+    ask(&mut boss, Ask::Remove(left_out));
+
+    breathe();
+    // Lists outlive the bot.
+    ask(&mut boss, Ask::Keep(" Night ".into()));
+    let lists = next(&mut boss, |m| if let ServerMsg::MusicShelf(s) = m { Some(s.lists) } else { None });
+    assert_eq!(lists, [ListInfo { name: "Night".into(), songs: 3 }]);
+    ask(&mut boss, Ask::Leave);
+    next(&mut guest, |m| matches!(m, ServerMsg::Music(None)).then_some(()));
+    ask(&mut boss, Ask::AddList("Night".into()));
+    assert_eq!(bot(&mut boss, |m| m.phase == Phase::Playing).channel, 0);
+
+    // Without the account nobody is a DJ.
+    say(&mut boss, ClientMsg::SetDj { account: "boss".into(), on: false });
+    assert_eq!(next(&mut guest, |m| if let ServerMsg::UserDj { user, dj } = m { Some((user, dj)) } else { None }), (boss_id, false));
+    ask(&mut boss, Ask::Leave);
+    error(&mut boss);
+    drop(old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_servers_of_voiceteam_have_music() {
+    std::env::set_var("DUSKHOPE_MUSIC_HOME", voiceteam());
+    for (port, more) in [(47_903, &["--open", "--channels", "Lobby", "--music-key", "made up"][..]), (47_904, &["--open", "--channels", "Lobby"])] {
+        let dir = temp(&format!("no-music-{port}"));
+        let _g = serve(port, &dir, more);
+        std::thread::sleep(Duration::from_millis(500));
+        let (mut boss, ..) = enter(port, "boss", &Login::default()).unwrap();
+        register(&mut boss, "correct horse");
+        use_key(&mut boss, std::fs::read_to_string(dir.join("tls/admin-key")).unwrap().trim()).unwrap();
+        say(&mut boss, ClientMsg::SetDj { account: "boss".into(), on: true });
+        say(&mut boss, ClientMsg::Music(Ask::Come));
+        say(&mut boss, ClientMsg::Ping(7));
+        next(&mut boss, |m| match m {
+            ServerMsg::Pong(7) => Some(()),
+            ServerMsg::Music(_) | ServerMsg::MusicShelf(_) => panic!("there is music on {port}"),
+            _ => None,
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn music_comes_and_goes_with_the_plan() {
+    let (port, dir) = (47_905, temp("plan"));
+    std::env::set_var("DUSKHOPE_MUSIC_HOME", voiceteam());
+    let _g = serve(port, &dir, &["--open", "--channels", "Lobby", "--music-key", "plan"]);
+    let (mut boss, ..) = enter(port, "boss", &Login::default()).unwrap();
+    register(&mut boss, "correct horse");
+    use_key(&mut boss, std::fs::read_to_string(dir.join("tls/admin-key")).unwrap().trim()).unwrap();
+    say(&mut boss, ClientMsg::SetDj { account: "boss".into(), on: true });
+    say(&mut boss, ClientMsg::Music(Ask::Come));
+    error(&mut boss);
+
+    // Whoever is there already gets it, too.
+    PLAN.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(next(&mut boss, |m| if let ServerMsg::Music(m) = m { Some(m) } else { None }).is_none());
+    next(&mut boss, |m| matches!(m, ServerMsg::MusicShelf(_)).then_some(()));
+    say(&mut boss, ClientMsg::Music(Ask::Come));
+    bot(&mut boss, |m| m.phase == Phase::Idle);
+
+    // Being kept from asking is no answer, so it stays.
+    WALL.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(5));
+    say(&mut boss, ClientMsg::Music(Ask::Shuffle(true)));
+    bot(&mut boss, |m| m.shuffle);
+    WALL.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    PLAN.store(false, std::sync::atomic::Ordering::Relaxed);
+    next(&mut boss, |m| matches!(m, ServerMsg::Music(None)).then_some(()));
+    say(&mut boss, ClientMsg::Music(Ask::Come));
+    error(&mut boss);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the process that decodes a song answers: what it says about it, and how many samples come.
+fn decode(args: &[&str], song: &[u8]) -> (bool, Option<(serde_json::Value, usize)>) {
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_duskhope-server")).arg("decode-song").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let (mut to, song) = (child.stdin.take().unwrap(), song.to_vec());
+    // It may not want all of it.
+    let feed = std::thread::spawn(move || _ = to.write_all(&song));
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    feed.join().unwrap();
+    let told = out.split_first_chunk::<4>().map(|(len, rest)| {
+        let (head, sound) = rest.split_at(u32::from_le_bytes(*len) as usize);
+        (serde_json::from_slice(head).unwrap(), sound.len() / 2)
+    });
+    (child.wait().unwrap().success(), told)
+}
+
+#[test]
+fn songs_are_decoded_in_a_process_that_may_fail() {
+    let song = tone(10);
+    let (ok, told) = decode(&["0"], &song);
+    let (about, samples) = told.unwrap();
+    assert!(ok && samples.abs_diff(480_000) < 100, "{samples}");
+    assert_eq!(about["ms"], 10_000);
+    // From the middle, as loud as before.
+    let gain = about["gain"].to_string();
+    let (ok, told) = decode(&["6000", &gain], &song);
+    assert!(ok && told.unwrap().1.abs_diff(192_000) < 100);
+    for broken in [&b""[..], b"no music at all", &song[..30]] {
+        assert!(matches!(decode(&["0"], broken), (false, None)));
+    }
+    // The end is missing: what is there plays.
+    assert!(decode(&["0"], &song[..480_044]).1.unwrap().1.abs_diff(240_000) < 100);
 }

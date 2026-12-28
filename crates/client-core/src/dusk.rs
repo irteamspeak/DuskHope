@@ -665,6 +665,11 @@ impl Line {
                 }
                 Event::UserRole { user, role }
             }
+            ServerMsg::UserDj { user, dj } => Event::UserDj { user, dj },
+            ServerMsg::Djs(all) => Event::Djs(all),
+            ServerMsg::Music(m) => Event::Music(m),
+            ServerMsg::MusicShelf(s) => Event::MusicShelf(s),
+            ServerMsg::SongsFound { text, songs } => Event::SongsFound { text, songs },
             ServerMsg::Channels(c) => Event::Channels(c.into_iter().map(node).collect()),
             ServerMsg::SecretSet(r) => {
                 let new = secret.lock().take();

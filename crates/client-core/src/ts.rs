@@ -396,7 +396,7 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             cmd.write_arg("client_is_talker", &u8::from(speak));
             ("could not change who may speak", cmd)
         }
-        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::DropAccount(_) | Manage::People => return None,
+        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::People => return None,
     })
 }
 
@@ -451,7 +451,7 @@ fn snapshot(st: &data::Connection) -> (Vec<ChannelNode>, Vec<UserInfo>) {
         .values()
         // Hide ServerQuery bots (e.g. the "serveradmin" query login): they are not people.
         .filter(|c| !matches!(c.client_type, tsclientlib::ClientType::Query { .. }))
-        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)), avatar: c.avatar_hash.clone(), channel_group: c.channel_group.0, icon: c.icon.0, status: Status::of(st, c) })
+        .map(|c| UserInfo { id: c.id.0 as u32, name: c.name.clone(), channel: c.channel.0 as u32, away: c.away_message.clone(), muted: muted(c), role: Role::Guest, dj: false, groups: c.server_groups.iter().map(|g| g.0).collect(), uid: c.uid.as_ref().map(|u| crate::tls::hex(&u.0)), avatar: c.avatar_hash.clone(), channel_group: c.channel_group.0, icon: c.icon.0, status: Status::of(st, c) })
         .collect();
     (channels, users)
 }

@@ -22,6 +22,7 @@ mod manage;
 mod message;
 mod mirror;
 mod music;
+mod player;
 mod notify;
 #[cfg(not(target_os = "android"))]
 mod overlay;
@@ -637,7 +638,7 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
         SEE_THROUGH.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
-    opts.viewport = opts.viewport.with_inner_size([1080.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_app_id("VoiceTeam.DuskHope").with_icon(icon);
+    opts.viewport = opts.viewport.with_inner_size([1200.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_app_id("VoiceTeam.DuskHope").with_icon(icon);
     eframe::run_native(
         "DuskHope",
         opts,

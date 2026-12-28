@@ -444,6 +444,35 @@ impl Block<'_> {
         let p = ui.painter();
         let over = if resp.is_pointer_button_down_on() { 0.2 } else if resp.hovered() { 0.1 } else { 0.0 };
         p.rect_filled(rect, CornerRadius::same(PILL), self.fill.lerp_to_gamma(self.ink, over));
+        self.inside(ui, rect);
+        if self.name == self.text { resp } else { resp.on_hover_text(self.name) }
+    }
+
+    /// With an arrow at its end, `wide` of `rect`, that is a button of its own called `more`. Returns both.
+    pub fn split(&self, ui: &Ui, rect: Rect, wide: f32, more: &str, id: egui::Id) -> (Response, Response) {
+        let (main, arrow) = rect.split_left_right_at_x(rect.right() - wide);
+        let round = CornerRadius::same(PILL);
+        ui.painter().rect_filled(rect, round, self.fill);
+        let part = |r: Rect, id, name: &str| {
+            let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+            let over = if resp.is_pointer_button_down_on() { 0.2 } else if resp.hovered() { 0.1 } else { 0.0 };
+            if over > 0.0 {
+                // So much of the whole shape, since a narrow part alone can't be as round.
+                ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).rect_filled(rect, round, self.fill.lerp_to_gamma(self.ink, over));
+            }
+            resp
+        };
+        let first = part(main, id, self.name);
+        let second = part(arrow, id.with("more"), more);
+        ui.painter().vline(arrow.left(), arrow.shrink2(egui::vec2(0.0, rect.height() * 0.28)).y_range(), Stroke::new(1.0, self.ink.gamma_multiply(0.3)));
+        paint_icon(ui, arrow.center() - egui::vec2(wide * 0.06, 0.0), ph::CARET_DOWN, 15.0, self.ink);
+        self.inside(ui, main);
+        (if self.name == self.text { first } else { first.on_hover_text(self.name) }, second.on_hover_text(more))
+    }
+
+    fn inside(&self, ui: &Ui, rect: Rect) {
+        let p = ui.painter();
         let icon = |center| _ = self.icon.map(|i| paint_icon(ui, center, i, Self::ICON, self.ink));
         let c = rect.center();
         if self.text.is_empty() {
@@ -455,7 +484,6 @@ impl Block<'_> {
             icon(egui::pos2(left + Self::ICON * 0.5, c.y));
             p.galley(egui::pos2(left + before, c.y - g.size().y * 0.5), g, self.ink);
         }
-        if self.name == self.text { resp } else { resp.on_hover_text(self.name) }
     }
 }
 
@@ -527,6 +555,8 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
         let v = ui.visuals_mut();
         v.widgets.inactive.bg_fill = c.outline;
         v.selection.bg_fill = c.accent;
+        // Or its colored part goes further than the handle, by as much as this.
+        v.widgets.inactive.corner_radius = CornerRadius::same(2);
         ui.spacing_mut().interact_size.y = 24.0;
         let (from, to) = (*range.start(), *range.end());
         let r = ui.add(egui::Slider::new(&mut *value, range).step_by(step).show_value(false));
