@@ -3,7 +3,10 @@
 //! visible is laid out, and nothing here asks for repaints unless something on screen is moving, so an idle window
 //! costs nothing.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use duskhope_client_core::{FileInfo, ServerKind, TlsTrust};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Response, RichText, Sense, Ui, UiBuilder, Vec2};
@@ -23,7 +26,9 @@ use crate::{
     sounds::{Ask, Sounds},
     store::Settings,
     theme::{self, Block, ACCENT, BG, CORAL, DANGER, HEADER, INK, MUTED, NIGHT, PANEL, SLATE, SUBTLE, SURFACE, TEXT},
-    server_info, video_ui,
+    server_info,
+    update::Updates,
+    video_ui,
     voice_ui::{self, Tools},
     wake_app,
 };
@@ -133,7 +138,7 @@ fn dock(ui: &mut Ui, s: &mut Session, panels: &mut Panels, dock: Dock) {
 }
 
 /// Draw the session. Returns true when the user wants to leave.
-pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&str>) -> bool {
+pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Updates>) -> bool {
     let ctx = ui.ctx().clone();
     s.faces.poll(&ctx, &s.client, s.users.get(&s.me).map_or(&[], |u| &u.groups));
     if panels.page.is_none() && search_ui::keys(&ctx, s) {
@@ -155,7 +160,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
     let ptt = ctx.input(|i| i.key_down(egui::Key::Backtick)) && !ctx.egui_wants_keyboard_input();
     s.client.set_ptt(ptt);
     if panels.page.is_some() {
-        settings::show(ui, panels, Some(&s.client), newer);
+        settings::show(ui, panels, Some(&s.client), updates);
         return false;
     }
     if video_ui::begin(ui, s) {
@@ -168,7 +173,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, newer: Option<&st
     NIGHT.wear(screen);
     screen.spacing_mut().item_spacing = Vec2::ZERO;
     let open = panels.dock.filter(|d| *d != Dock::Music || has_music(s));
-    if all.width() < PHONE { phone(screen, s, panels, open, all) } else { window(screen, s, panels, open, all) }
+    if all.width() < PHONE { phone(screen, s, panels, updates, open, all) } else { window(screen, s, panels, updates, open, all) }
 }
 
 /// Whether there can be a music bot: that of VoiceTeam on TeamSpeak, or the server's own.
@@ -185,7 +190,7 @@ fn part(ui: &mut Ui, name: &str, r: Rect) -> Ui {
 
 // ───────────────────────── in a window ─────────────────────────
 
-fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Dock>, all: Rect) -> bool {
+fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, open: Option<Dock>, all: Rect) -> bool {
     let area = all.shrink(GAP);
     let side = area.with_max_x(area.left() + (area.width() * 0.28).clamp(236.0, 296.0).round());
     let mut main = area.with_min_x(side.right() + GAP);
@@ -200,7 +205,7 @@ fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Dock>,
         dock(ui, s, panels, d);
         below = None;
     }
-    let mut chat = sidebar(&mut part(ui, "sidebar", side), s, panels, side);
+    let mut chat = sidebar(&mut part(ui, "sidebar", side), s, panels, updates, side);
     let mut leave = false;
     // A low window may only have room for what is being written.
     if main.height() >= 300.0 {
@@ -233,7 +238,7 @@ fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Dock>,
 }
 
 /// The server, its channels, and below them what belongs to the app. Returns true when a private chat was opened.
-fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, r: Rect) -> bool {
+fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, r: Rect) -> bool {
     const ROUND: f32 = 48.0;
     let button = |name, icon, on: bool, place: f32| {
         let (fill, ink) = if on { (TEXT, INK) } else { (BG, SUBTLE) };
@@ -261,7 +266,8 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, r: Rect) -> bool {
         find_field(ui, s, Rect::from_min_size(Pos2::new(r.left(), top), egui::vec2(r.width(), 44.0)));
         top += 52.0;
     }
-    let list = Rect::from_min_max(Pos2::new(r.left(), top), Pos2::new(r.right(), foot.top() - GAP));
+    let end = newer(ui, panels, updates, foot.with_max_y(foot.top() - GAP));
+    let list = Rect::from_min_max(Pos2::new(r.left(), top), Pos2::new(r.right(), end));
     let chat = channels_ui::list(&mut part(ui, "channels", list), s, &mut panels.settings, false);
 
     let mut x = foot.right();
@@ -298,6 +304,19 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, r: Rect) -> bool {
         manage::start(s, Question::People);
     }
     chat
+}
+
+/// That there is a newer version, at the bottom of `r`. Returns where the room above it ends.
+fn newer(ui: &Ui, panels: &mut Panels, updates: &Updates, r: Rect) -> f32 {
+    let Some((text, true)) = updates.offer() else { return r.bottom() };
+    let r = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 44.0), r.max);
+    let b = Block { icon: Some(icon::ARROW_CIRCLE_UP), text: &text, name: &text, fill: PANEL, ink: ACCENT, size: 13.5 };
+    // Not done right here, as it may interrupt the call: the page says so.
+    if b.show(ui, r, ui.scope_id().with("newer")).clicked() {
+        panels.last_page = Section::About;
+        settings::open(ui.ctx(), panels);
+    }
+    r.top() - 8.0
 }
 
 /// Our channel, at the top of `main`: its name, our own buttons, and everybody in it. Returns how high it is, whether
@@ -371,7 +390,7 @@ fn our_title(ui: &mut Ui, s: &mut Session, panels: &mut Panels, r: Rect, size: f
 
 // ───────────────────────── on a phone ─────────────────────────
 
-fn phone(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Dock>, all: Rect) -> bool {
+fn phone(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, open: Option<Dock>, all: Rect) -> bool {
     let (mut leave, mut chat) = (false, false);
     // With a keyboard, or on its side.
     let low = all.height() < 520.0;
@@ -417,6 +436,7 @@ fn phone(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Dock>, 
             voice_ui::push_to_talk(ui, s, r);
             end = r.top() - 8.0;
         }
+        end = newer(ui, panels, updates, foot.with_max_y(end));
         let mut place = foot;
         let mut next = |wide: f32| {
             let r = place.with_min_x(place.right() - wide);

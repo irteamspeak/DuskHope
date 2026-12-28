@@ -43,7 +43,7 @@ fn others_hear_a_sound_even_when_muted() {
     let dir = std::env::temp_dir().join(format!("duskhope-board-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
-    let addr = "127.0.0.1:47895";
+    let addr = "127.0.0.1:27895";
     let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/duskhope-server");
     let _server = Guard(
         Command::new(bin)

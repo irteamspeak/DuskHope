@@ -42,11 +42,11 @@ fn calls_survive_a_broken_connection() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
-    let running = server(47_896, &dir);
-    let network = Network::new(47_897, 47_896);
+    let running = server(27_896, &dir);
+    let network = Network::new(27_897, 27_896);
 
-    let bob = Client::connect("127.0.0.1:47896", "bob", "", None, || {}).unwrap();
-    let ali = Client::connect("127.0.0.1:47897", "ali", "", None, || {}).unwrap();
+    let bob = Client::connect("127.0.0.1:27896", "bob", "", None, || {}).unwrap();
+    let ali = Client::connect("127.0.0.1:27897", "ali", "", None, || {}).unwrap();
     let me = ali.welcome.user;
     until("level", || ali.supports_accounts());
     ali.set_secret("correct horse".into());
@@ -88,7 +88,7 @@ fn calls_survive_a_broken_connection() {
 
     // A server that was restarted knows nobody. We go back to our channel.
     drop(running);
-    let _running = server(47_896, &dir);
+    let _running = server(27_896, &dir);
     let (me, _) = back(&ali);
     next("our channel", &ali, |e| matches!(e, Event::UserMoved { user, channel: 2 } if user == me).then_some(()));
     back(&bob);
