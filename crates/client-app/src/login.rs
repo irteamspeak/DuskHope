@@ -1,6 +1,8 @@
 //! The first screen: who we are, the servers we know, and a button to add another one. What a connection needs is
 //! in a dialog. At the first start there is only the question what we are called.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use egui_phosphor::regular as icon;
 
@@ -12,7 +14,8 @@ use crate::{
     settings,
     store::{account_key, Profile},
     theme::{self, Block, ACCENT, BG, CARD_HOVER, CORAL, DANGER, INK, MUTED, PANEL, SURFACE, TEXT},
-    update, App,
+    update::Updates,
+    App,
 };
 
 /// Between the parts of the screen, and around them.
@@ -67,7 +70,7 @@ struct Note {
 impl App {
     pub(crate) fn login_ui(&mut self, ui: &mut Ui) {
         if self.panels.page.is_some() {
-            return settings::show(ui, &mut self.panels, None, self.newer.get().map(String::as_str));
+            return settings::show(ui, &mut self.panels, None, &self.updates);
         }
         let mut pick = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
@@ -259,9 +262,9 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
                     }
                 }
-                if let Some(v) = self.newer.get() {
+                if self.updates.offer().is_some() {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(list.width(), 48.0), Sense::hover());
-                    newer(ui, r, v, PANEL, TEXT);
+                    newer(ui, r, &self.updates, PANEL, TEXT);
                 }
             });
         });
@@ -320,8 +323,8 @@ impl App {
             }
             let gear = Rect::from_min_size(egui::pos2(rect.right() - 16.0 - button, area.top()), Vec2::splat(button));
             let soft = |icon, text, name| Block { icon, text, name, fill: CORAL.panel, ink: INK, size: 15.0 };
-            if let Some(v) = self.newer.get().filter(|_| !small) {
-                newer(ui, Rect::from_min_max(egui::pos2(area.left() + 90.0, area.top()), egui::pos2(gear.left() - 8.0, gear.bottom())), v, CORAL.panel, INK);
+            if !small {
+                newer(ui, Rect::from_min_max(egui::pos2(area.left() + 90.0, area.top()), egui::pos2(gear.left() - 8.0, gear.bottom())), &self.updates, CORAL.panel, INK);
             }
 
             if soft(Some(icon::SLIDERS_HORIZONTAL), "", tr("Settings")).show(ui, gear, ui.scope_id().with("settings")).clicked() {
@@ -589,13 +592,16 @@ fn add_button(ui: &Ui, rect: Rect, alone: bool) -> bool {
     if low && !alone { resp.on_hover_text(tr("Add a server")).clicked() } else { resp.clicked() }
 }
 
-/// That there is a newer version, at the end of `rect`.
-fn newer(ui: &Ui, rect: Rect, version: &str, fill: Color32, ink: Color32) {
-    let text = trf("Version {} is out. Download it", &[version]);
+/// That there is a newer version, or how far we are with it, at the end of `rect`.
+fn newer(ui: &Ui, rect: Rect, updates: &Arc<Updates>, fill: Color32, ink: Color32) {
+    let Some((text, clickable)) = updates.offer() else { return };
     let b = Block { icon: Some(icon::ARROW_CIRCLE_UP), text: &text, name: &text, fill, ink, size: 14.0 };
     let rect = rect.with_min_x((rect.right() - b.width(ui) - 36.0).max(rect.left()));
-    if b.show(ui, rect, ui.scope_id().with("newer")).on_hover_text(update::PAGE).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+    let id = ui.scope_id().with("newer");
+    if !clickable {
+        b.label(ui, rect, id);
+    } else if b.show(ui, rect, id).clicked() {
+        updates.accept();
     }
 }
 

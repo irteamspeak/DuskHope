@@ -25,12 +25,14 @@ use crate::{
     session_ui::{Dock, Panels},
     settings::Section,
     store::{self, Profile},
-    theme, App, Form,
+    theme,
+    update::State,
+    App, Form,
 };
 
 /// The languages can be drawn at the same time, by two runs with `SCREENS_IN=en` and `SCREENS_IN=fa`.
 fn port() -> u16 {
-    if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 47_932 } else { 47_931 }
+    if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 27_932 } else { 27_931 }
 }
 const ZOOM: f32 = 2.0;
 /// How far in the arrows in our own buttons are, for microphones and speakers.
@@ -94,7 +96,7 @@ pub fn app(ctx: &Context) -> App {
             choosing: None,
         },
         watched: true,
-        newer: Default::default(),
+        updates: Default::default(),
     }
 }
 
@@ -379,6 +381,9 @@ fn screens() {
             app.error = None;
             app.home.form = false;
         }
+        app.updates.set(State::Loading { version: "9.0.0".into(), percent: 40 });
+        shot(&mut screen, app, "login-update", None);
+        app.updates.set(State::Newest);
         // Somebody new, then without a server yet, and then with the form for one.
         let saved = std::mem::take(&mut app.profiles);
         (app.selected, app.home.me) = (None, String::new());
@@ -444,7 +449,11 @@ fn screens() {
             app.panels.page = Some(page);
             shot(&mut screen, app, n, None);
         }
+        app.updates.set(State::Ready { version: "9.0.0".into() });
+        shot(&mut screen, app, "settings-update", None);
         app.panels.page = None;
+        shot(&mut screen, app, "session-update", None);
+        app.updates.set(State::Newest);
         screen.click(app, egui::pos2(if fa { 1000.0 } else { 80.0 }, 40.0));
         shot(&mut screen, app, "server", None);
         app.session.as_mut().unwrap().ask = None;
@@ -575,6 +584,9 @@ fn screens() {
         app.panels.dock = None;
         app.session.as_ref().unwrap().client.set_mode(duskhope_client_core::MicMode::Ptt);
         shot(&mut phone, app, "phone-hold", None);
+        app.updates.set(State::Page { version: "9.0.0".into(), problem: None });
+        shot(&mut phone, app, "phone-update", None);
+        app.updates.set(State::Newest);
         app.panels.chat = true;
         app.session.as_ref().unwrap().client.set_muted(false);
         shot(&mut phone, app, "phone-chat-hold", None);
@@ -606,6 +618,9 @@ fn screens() {
         shot(&mut screen, app, "private", None);
         app.session = None;
         shot(&mut phone, app, "phone-login", None);
+        app.updates.set(State::Page { version: "9.0.0".into(), problem: None });
+        shot(&mut phone, app, "phone-login-update", None);
+        app.updates.set(State::Newest);
         app.panels.page = Some(Section::Voice);
         shot(&mut phone, app, "phone-settings", None);
         app.panels.page = None;
@@ -634,8 +649,8 @@ fn the_first_server() {
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
     std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
-    let at = "127.0.0.1:47934";
-    let _server = server(&dir, 47_934, &["--password", "secret", "--name", "Night Raiders"]);
+    let at = "127.0.0.1:27934";
+    let _server = server(&dir, 27_934, &["--password", "secret", "--name", "Night Raiders"]);
     let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
     let app = &mut app(&screen.ctx);
     (app.profiles, app.selected, app.home) = (Vec::new(), None, crate::login::Home::of(""));

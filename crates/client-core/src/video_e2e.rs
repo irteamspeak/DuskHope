@@ -57,10 +57,10 @@ fn others_see_what_somebody_shares() {
     let dir = std::env::temp_dir().join(format!("duskhope-video-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
-    let _server = net::server(47_941, &dir);
+    let _server = net::server(27_941, &dir);
     // Sara's network will fail, and later Ali's.
-    let (sara_net, ali_net) = (net::Network::new(47_942, 47_941), net::Network::new(47_943, 47_941));
-    let (ali, sara, omid) = (enter(47_943, "ali"), enter(47_942, "sara"), enter(47_941, "omid"));
+    let (sara_net, ali_net) = (net::Network::new(27_942, 27_941), net::Network::new(27_943, 27_941));
+    let (ali, sara, omid) = (enter(27_943, "ali"), enter(27_942, "sara"), enter(27_941, "omid"));
     until("sharing is possible", || ali.supports_video());
 
     let share = ali.share(pretend::source(true), true, || {}).unwrap();
@@ -167,7 +167,7 @@ fn others_see_what_somebody_shares() {
     next("the camera is off", &sara, |e| matches!(e, Event::ShareEnded(id) if id == info.id).then_some(()));
     viewers(&screen, 0);
 
-    let new = enter(47_941, "new");
+    let new = enter(27_941, "new");
     let facts = next("facts", &new, |e| if let Event::Facts(f) = e { Some(f) } else { None });
     assert_eq!(facts.version, env!("CARGO_PKG_VERSION"));
     assert!(facts.up.is_some_and(|(up, _)| up < Duration::from_secs(300)));

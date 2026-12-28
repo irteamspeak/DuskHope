@@ -121,6 +121,21 @@ For Android updates to install over an older version, add the repository secrets
 `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`) and `ANDROID_KEYSTORE_PASSWORD` before the first
 release, and keep the keystore somewhere safe.
 
+### The key for updates
+
+The app installs a new version by itself only if `SHA256SUMS` of the release is signed
+(`client-app/src/install.rs`). CI does that with [minisign](https://jedisct1.github.io/minisign/), and stops a
+version early if it can't. The key is made once, as Ed25519 (`-E`), since Ubuntu's minisign knows nothing newer:
+
+```bash
+minisign -G -E -W -p crates/client-app/release.pub -s ~/duskhope-release.key
+gh secret set RELEASE_KEY < ~/duskhope-release.key
+```
+
+Commit `release.pub`, and keep `duskhope-release.key` somewhere safe, away from the repository. Whoever has it can
+give every user a program of their own. If it is lost, or has to be changed, everybody
+has to download the next version by hand once.
+
 ## Roadmap
 
 1. Video: the camera, encoding on the graphics card on Linux (VAAPI), and the sound of a phone that shares its screen.

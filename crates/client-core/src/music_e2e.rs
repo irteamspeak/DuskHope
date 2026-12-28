@@ -53,7 +53,7 @@ fn a_song_is_heard_as_loud_as_everybody_wants() {
     let dir = std::env::temp_dir().join(format!("duskhope-music-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
-    let addr = "127.0.0.1:47902";
+    let addr = "127.0.0.1:27902";
     let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/duskhope-server");
     let mut server = std::process::Command::new(bin);
     server.env("DUSKHOPE_MUSIC_HOME", voiceteam()).args(["--music-key", "good", "--open", "--bind", addr, "--files-dir", dir.join("files").to_str().unwrap(), "--tls-dir", dir.join("tls").to_str().unwrap()]);

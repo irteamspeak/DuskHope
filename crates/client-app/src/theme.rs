@@ -441,11 +441,20 @@ impl Block<'_> {
     pub fn show(&self, ui: &Ui, rect: Rect, id: egui::Id) -> Response {
         let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, self.name));
-        let p = ui.painter();
         let over = if resp.is_pointer_button_down_on() { 0.2 } else if resp.hovered() { 0.1 } else { 0.0 };
-        p.rect_filled(rect, CornerRadius::same(PILL), self.fill.lerp_to_gamma(self.ink, over));
-        self.inside(ui, rect);
+        self.paint(ui, rect, over);
         if self.name == self.text { resp } else { resp.on_hover_text(self.name) }
+    }
+
+    /// The same, but there is nothing to click.
+    pub fn label(&self, ui: &Ui, rect: Rect, id: egui::Id) {
+        ui.interact(rect, id, Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, self.name));
+        self.paint(ui, rect, 0.0);
+    }
+
+    fn paint(&self, ui: &Ui, rect: Rect, over: f32) {
+        ui.painter().rect_filled(rect, CornerRadius::same(PILL), self.fill.lerp_to_gamma(self.ink, over));
+        self.inside(ui, rect);
     }
 
     /// With an arrow at its end, `wide` of `rect`, that is a button of its own called `more`. Returns both.
