@@ -45,10 +45,10 @@ impl Drop for Server {
     }
 }
 
-fn server(dir: &std::path::Path) -> Server {
+fn server(dir: &std::path::Path, port: u16, args: &[&str]) -> Server {
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/duskhope-server");
-    let at = format!("127.0.0.1:{}", port());
-    let s = Server(Command::new(bin).args(["--open", "--bind", &at]).arg("--files-dir").arg(dir.join("f")).arg("--tls-dir").arg(dir).spawn().expect("server binary"));
+    let at = format!("127.0.0.1:{port}");
+    let s = Server(Command::new(bin).args(["--bind", &at]).args(args).arg("--files-dir").arg(dir.join("f")).arg("--tls-dir").arg(dir).spawn().expect("server binary"));
     let started = Instant::now();
     while std::net::TcpStream::connect(&at).is_err() {
         assert!(started.elapsed() < Duration::from_secs(20), "server did not start");
@@ -58,9 +58,9 @@ fn server(dir: &std::path::Path) -> Server {
 }
 
 /// The app with nothing of this computer in it: no saved passwords, and it does not look for updates.
-fn app(ctx: &Context) -> App {
+pub fn app(ctx: &Context) -> App {
     let (tx, key_rx) = channel();
-    let profile = |name: &str, address: &str| Profile { kind: Default::default(), name: name.into(), address: address.into(), nickname: "Amir".into() };
+    let profile = |name: &str, address: &str| Profile { kind: Default::default(), name: name.into(), server: String::new(), address: address.into(), nickname: "Amir".into() };
     let profiles = vec![profile("Night Raiders", "raiders.example.com"), profile("Design team", "voice.example.org"), profile("", "192.168.1.20:7878")];
     let form = Form { name: profiles[0].name.clone(), address: profiles[0].address.clone(), nickname: "Amir".into(), ..Default::default() };
     App {
@@ -216,6 +216,7 @@ impl Screen {
                 }
             }
         }
+        out.textures_delta.clear();
         let again = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         Drawn { picture, took, again }
     }
@@ -350,7 +351,7 @@ fn screens() {
     std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
     // Nobody is asked about sounds from the site either.
     std::env::set_var("DUSKHOPE_SITE", "http://127.0.0.1:9");
-    let _server = server(&dir);
+    let _server = server(&dir, port(), &["--open"]);
     let desk = egui::vec2(1080.0, 700.0);
     for language in [Lang::English, Lang::Persian] {
         let fa = language == Lang::Persian;
@@ -377,13 +378,25 @@ fn screens() {
             shot(&mut screen, app, "login-form", None);
             app.error = None;
             app.home.form = false;
-            // Somebody new.
-            let saved = std::mem::take(&mut app.profiles);
-            (app.selected, app.home.me) = (None, String::new());
-            shot(&mut screen, app, "login-new", None);
-            shot(&mut Screen::new(PHONE), app, "phone-login-new", None);
-            (app.profiles, app.home) = (saved, crate::login::Home::of("Amir"));
         }
+        // Somebody new, then without a server yet, and then with the form for one.
+        let saved = std::mem::take(&mut app.profiles);
+        (app.selected, app.home.me) = (None, String::new());
+        shot(&mut screen, app, "login-new", None);
+        shot(&mut Screen::new(PHONE), app, "phone-login-new", None);
+        app.home = crate::login::Home::of("Amir");
+        shot(&mut screen, app, "login-none", None);
+        shot(&mut Screen::new(PHONE), app, "phone-login-none", None);
+        app.profiles = saved;
+        app.new_connection();
+        app.home.form = true;
+        shot(&mut screen, app, "login-add", None);
+        shot(&mut Screen::new(PHONE), app, "phone-login-add", None);
+        app.home.form = false;
+        let more = app.profiles.clone();
+        app.profiles.extend((1..6).map(|i| Profile { server: format!("Server {i}"), address: format!("{i}.example.com"), ..more[2].clone() }));
+        shot(&mut screen, app, "login-many", None);
+        app.profiles = more;
         for (n, size) in [("login-large", egui::vec2(1600.0, 900.0)), ("login-small", egui::vec2(760.0, 480.0))] {
             shot(&mut Screen::new(size), app, n, None);
         }
@@ -611,4 +624,62 @@ fn screens() {
         shot(&mut phone, app, "phone-crowd", None);
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// From the first start to being on a server, with the keyboard, at a real one.
+#[test]
+#[ignore = "opens audio devices"]
+fn the_first_server() {
+    let dir = std::env::temp_dir().join(format!("duskhope-first-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+    std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
+    let at = "127.0.0.1:47934";
+    let _server = server(&dir, 47_934, &["--password", "secret", "--name", "Night Raiders"]);
+    let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
+    let app = &mut app(&screen.ctx);
+    (app.profiles, app.selected, app.home) = (Vec::new(), None, crate::login::Home::of(""));
+    let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec();
+    let write = |screen: &mut Screen, app: &mut App, text: &str, then| {
+        screen.settle(app, None);
+        screen.frame(app, vec![Event::Text(text.into())]);
+        screen.frame(app, key(then));
+        screen.settle(app, None);
+    };
+    let wait = |screen: &mut Screen, app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !done(app) {
+            assert!(Instant::now() < end, "{:?}", app.error);
+            app.drain_background();
+            screen.frame(app, Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    write(&mut screen, app, "Amir", egui::Key::Enter);
+    assert_eq!((app.home.me.as_str(), store::Settings::load().name.as_str()), ("Amir", "Amir"));
+
+    screen.click(app, egui::pos2(300.0, 610.0));
+    assert!(app.home.form);
+    // Nothing of this gets into the keychain of this computer.
+    app.form.save = false;
+    write(&mut screen, app, at, egui::Key::Tab);
+    screen.frame(app, key(egui::Key::Enter));
+    wait(&mut screen, app, &|app| app.error.is_some());
+    assert!(app.home.form && app.error.as_ref().unwrap().contains("wrong password"), "{:?}", app.error);
+    // The cursor is where the password goes.
+    write(&mut screen, app, "secret", egui::Key::Enter);
+    wait(&mut screen, app, &|app| app.session.as_ref().is_some_and(|s| s.title == "Night Raiders"));
+    let s = app.session.as_ref().unwrap();
+    assert_eq!(s.users[&s.me].name, "Amir");
+
+    // A saved one keeps what the server is called, unless it has a name from us.
+    app.profiles = vec![Profile { kind: Default::default(), name: String::new(), server: String::new(), address: at.into(), nickname: "Amir".into() }];
+    app.selected = Some(0);
+    app.server_is("Night\u{7} Raiders");
+    assert_eq!(store::load()[0].title(), "Night Raiders");
+    app.profiles[0].name = "Mine".into();
+    app.server_is("Day Raiders");
+    assert_eq!((app.session.as_ref().unwrap().title.as_str(), store::load()[0].server.as_str()), ("Mine", "Day Raiders"));
+    app.session = None;
+    let _ = std::fs::remove_dir_all(&dir);
 }

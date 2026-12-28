@@ -61,7 +61,7 @@ In the same place:
   televisions and wireless speakers.
 - **Devices**: which microphone and speakers to use. On a Mac, **Automatic** takes the computer's own microphone
   when your headphones would otherwise be both: wireless ones sound like a telephone as soon as their
-  microphone is on. **System default** uses what the system says, whatever it is. While the chosen one is not plugged in, the system's
+  microphone is on. **System default** uses what the system says, whatever it is. Which device that is right now is in brackets behind both. While the chosen one is not plugged in, the system's
   own choice stands in for it. Not on Android, which picks a connected headset by itself.
 - **Hear people from different sides** gives everyone in your channel their own place from left to right.
   It needs headphones and is off at first.
@@ -238,6 +238,13 @@ upgraded.
   result to see it in the chat; Enter goes to the next older one, and Esc closes the search.
 - **Away**: click your own name to tell the others that you are away, and why. It also mutes you until you
   are back.
+
+## Servers and names
+
+At the first start the app asks for your name, which every server sees from then on. **+ Add a server** takes an
+address or an invite link, and the server's password if it has one. Two more fields are for this server only, and may
+stay empty: another name for you, and what the server is called in your list. Without the second you see the name that
+the server has itself, and if it has none its address.
 
 ## Invite links
 

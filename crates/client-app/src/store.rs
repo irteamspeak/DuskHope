@@ -31,7 +31,11 @@ impl From<ServerKind> for Kind {
 pub struct Profile {
     #[serde(default)]
     pub kind: Kind,
+    /// What the user calls it. Mostly empty.
     pub name: String,
+    /// What the server itself was called when we were last there.
+    #[serde(default)]
+    pub server: String,
     pub address: String,
     pub nickname: String,
 }
@@ -45,7 +49,7 @@ impl Profile {
         }
     }
     pub fn title(&self) -> &str {
-        if self.name.trim().is_empty() { &self.address } else { &self.name }
+        [&self.name, &self.server].into_iter().find(|n| !n.trim().is_empty()).unwrap_or(&self.address)
     }
 }
 
@@ -83,6 +87,8 @@ pub type Volumes = BTreeMap<String, f32>;
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
+    /// What we are called where a saved connection doesn't say otherwise. Asked for at the first start.
+    pub name: String,
     /// The system's, unless the user chose one.
     pub language: Option<Lang>,
     pub notify_messages: bool,
@@ -117,6 +123,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            name: String::new(),
             language: None,
             notify_messages: true,
             notify_joins: true,

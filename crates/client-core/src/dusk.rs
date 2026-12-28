@@ -698,6 +698,7 @@ impl Line {
                 let up = Some((Duration::from_secs(up_secs), std::time::Instant::now()));
                 Event::Facts(crate::Facts { version, platform: String::new(), up, room: None, welcome: String::new() })
             }
+            ServerMsg::Name(name) => Event::ServerName(name),
             ServerMsg::Removed { by, reason, banned } => Event::Removed { by, reason, banned },
         })
     }

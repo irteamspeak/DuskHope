@@ -437,6 +437,28 @@ fn status_file_counts_connected_users() {
 }
 
 #[test]
+fn a_server_tells_its_name_to_those_who_know_what_that_is() {
+    let (port, dir) = (47_949, temp("name"));
+    let _server = serve(port, &dir, &["--open", "--name", " Night\u{7} Raiders "]);
+    let heard = |level: u8| {
+        let mut tcp = tls_connect(port);
+        tcp.write_all(&encode_frame(&(Hello::Control { name: "ali".into(), password: String::new() }, level, Login::default())).unwrap()).unwrap();
+        tcp.write_all(&encode_frame(&ClientMsg::Ping(7)).unwrap()).unwrap();
+        let mut name = None;
+        loop {
+            match read_msg(&mut tcp) {
+                ServerMsg::Name(n) => name = Some(n),
+                ServerMsg::Pong(7) => return name,
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(heard(duskhope_protocol::LEVEL).as_deref(), Some("Night Raiders"));
+    assert_eq!(heard(8), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn files_reach_people_in_other_channels_and_long_messages_are_answered() {
     let (port, dir) = (47_884, temp("share"));
     let _server = serve(port, &dir, &["--open"]);

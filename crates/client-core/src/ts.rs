@@ -685,8 +685,10 @@ async fn run(
     *streams.server.lock() = con.get_tsproto_client().ok().map(|c| c.address);
     let (heard, mut notices) = unbounded_channel();
     ts_streams::listen(&mut con, &heard);
+    let mut name = String::new();
     let welcome = match con.get_state() {
         Ok(st) => {
+            name.clone_from(&st.server.name);
             let (channels, users) = snapshot(st);
             note_me(st, &powers, &shared);
             Welcome { user: st.own_client.0 as u32, channels, users, files: Vec::new(), server_uid: Some(crate::tls::hex(&st.server.public_key.get_uid_no_base64())) }
@@ -699,6 +701,7 @@ async fn run(
     let mut me = welcome.user;
     shared.set_udp_ok(true);
     let _ = ready.send(Ok(welcome));
+    emit(Event::ServerName(name));
 
     let mut voice_id: u16 = 0;
     // Per speaker: last raw 16-bit packet id and its unwrapped 64-bit counterpart.

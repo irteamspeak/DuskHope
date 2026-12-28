@@ -51,7 +51,7 @@ mod video;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod video_e2e;
 
-pub use audio::{automatic, devices, AUTOMATIC, SYSTEM, DeviceName, Side};
+pub use audio::{automatic, system_device, devices, AUTOMATIC, SYSTEM, DeviceName, Side};
 pub use sound::{Clip, Cue, SoundId, MAX_CLIP_SECS, SOUND_EXTENSIONS};
 pub use ts::{MAX_POKE_LEN, prove_identity, saved_identity, Proof};
 pub use ts_link::{clean_name, shared_files};
@@ -89,7 +89,7 @@ use tokio::{
 pub use duskhope_protocol::{
     text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
     music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
-    MAX_REASON_LEN, MAX_SECRET_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
+    MAX_REASON_LEN, MAX_SECRET_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -255,6 +255,8 @@ pub struct Facts {
 pub enum Event {
     /// After connecting, and to [`Client::ask_facts`]. Older servers of ours never send it.
     Facts(Facts),
+    /// What the server is called, after connecting. Servers of ours without a name don't send it.
+    ServerName(String),
     /// Full channel/user state (TeamSpeak sends these instead of incremental events). `me` is our
     /// own id, which changes when the connection is made again.
     Snapshot { me: UserId, channels: Vec<ChannelNode>, users: Vec<UserInfo> },

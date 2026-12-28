@@ -13,7 +13,7 @@ use duskhope_protocol::{
     music::{Music, Phase, Shelf},
     video::{ShareInfo, VideoKind},
     voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Role, ServerMsg, ShareId, UserId,
-    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN,
+    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_NAME_LEN, MAX_REASON_LEN, MAX_SERVER_NAME_LEN,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
@@ -285,6 +285,8 @@ pub struct State {
     pub files_dir: PathBuf,
     pub max_file_bytes: u64,
     pub password: Option<String>,
+    /// What the server is called. Empty: nothing.
+    name: String,
     pub storage: Storage,
     pub logins: LoginGuard,
     status_file: Option<PathBuf>,
@@ -319,6 +321,7 @@ impl State {
             files_dir,
             max_file_bytes,
             password,
+            name: String::new(),
             storage,
             logins: LoginGuard::default(),
             status_file,
@@ -326,6 +329,10 @@ impl State {
             music: Mutex::default(),
             shelf: Mutex::default(),
         }
+    }
+
+    pub fn call(&mut self, name: &str) {
+        self.name = name.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_SERVER_NAME_LEN).collect();
     }
 
     /// At the start nobody is here.
@@ -446,6 +453,9 @@ impl State {
         }
         if level >= 6 {
             s.tx.send(ServerMsg::About { version: env!("CARGO_PKG_VERSION").into(), up_secs: self.started.elapsed().as_secs() });
+        }
+        if level >= 9 && !self.name.is_empty() {
+            s.tx.send(ServerMsg::Name(self.name.clone()));
         }
         if level >= 8 && self.shelf.lock().is_some() {
             for u in t.sessions.values().filter(|u| u.dj()) {

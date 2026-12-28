@@ -71,11 +71,14 @@ pub struct OldLine {
 /// * 6: what the server says about itself
 /// * 7: voice for slow connections, see [`voice`], and [`ServerMsg::Packed`]
 /// * 8: the music bot and its DJs, see [`music`]
-pub const LEVEL: u8 = 8;
+/// * 9: what the server is called
+pub const LEVEL: u8 = 9;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
 pub const MAX_NAME_LEN: usize = 32;
+/// Of a server's name, in characters.
+pub const MAX_SERVER_NAME_LEN: usize = 60;
 /// The longest reason for a kick or a ban, in characters.
 pub const MAX_REASON_LEN: usize = 80;
 /// Of an account, in characters and in bytes.
@@ -361,6 +364,8 @@ pub enum ServerMsg {
     MusicShelf(music::Shelf),
     /// To [`music::Ask::Find`].
     SongsFound { text: String, songs: Result<Vec<music::Wanted>, String> },
+    /// Level 9, after the welcome where the server has a name.
+    Name(String),
 }
 
 /// Smaller ones don't get better by packing.

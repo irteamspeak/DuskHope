@@ -102,6 +102,13 @@ pub fn devices(side: Side) -> Vec<DeviceName> {
     out
 }
 
+/// The one that the system uses now. As in [`devices`], and like that not for the UI thread.
+pub fn system_device(side: Side) -> Option<DeviceName> {
+    let host = cpal::default_host();
+    let d = if side == Side::Input { host.default_input_device() } else { host.default_output_device() }?;
+    Some(DeviceName { id: d.id().ok()?.to_string(), name: d.description().ok()?.name().trim().to_string() })
+}
+
 /// An open device. `lost` is set once it stopped working and has to be opened again.
 pub struct Device {
     _stream: cpal::Stream,
@@ -281,6 +288,7 @@ mod tests {
     #[ignore = "prints this computer's devices"]
     fn list() {
         for side in [super::Side::Input, super::Side::Output] {
+            println!("the system's: {:?}", super::system_device(side));
             let start = std::time::Instant::now();
             let all = super::devices(side);
             println!("{side:?} {:?} {all:#?}", start.elapsed());

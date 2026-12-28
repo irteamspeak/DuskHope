@@ -10,13 +10,20 @@ fn facts_of_teamspeak() {
     let c = Client::connect_teamspeak(&addr, "facts", "", || {}).expect("connect");
     c.ask_facts();
     let end = Instant::now() + Duration::from_secs(20);
-    let mut heard = Vec::new();
+    let (mut heard, mut name) = (Vec::new(), None);
     while heard.len() < 2 {
         assert!(Instant::now() < end, "{heard:?}");
-        heard.extend(c.poll_events().filter_map(|e| if let Event::Facts(f) = e { Some(f) } else { None }));
+        for e in c.poll_events() {
+            match e {
+                Event::Facts(f) => heard.push(f),
+                Event::ServerName(n) => name = Some(n),
+                _ => {}
+            }
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    println!("{:#?}", heard[1]);
+    println!("{name:?} {:#?}", heard[1]);
+    assert!(name.is_some_and(|n| !n.is_empty()));
     assert!(heard[0].up.is_none(), "at once, with what is known already");
     assert!(heard[1].up.is_some_and(|(up, _)| up > Duration::ZERO) && heard[1].room > Some(0));
     assert!(!heard[1].version.is_empty() && !heard[1].version.contains('['));

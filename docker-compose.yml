@@ -6,6 +6,8 @@ services:
     # Host networking skips Docker's NAT/conntrack for UDP: lowest latency and CPU.
     network_mode: host
     environment:
+      # What the server is called in the app.
+      DUSKHOPE_NAME: ${DUSKHOPE_NAME:-}
       # Empty: a password is generated and printed (docker compose logs duskhope).
       DUSKHOPE_PASSWORD: ${DUSKHOPE_PASSWORD:-}
       DUSKHOPE_OPEN: ${DUSKHOPE_OPEN:-false}

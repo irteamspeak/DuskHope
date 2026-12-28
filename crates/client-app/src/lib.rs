@@ -57,7 +57,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{find_server, Client};
+use duskhope_client_core::{find_server, Client, MAX_SERVER_NAME_LEN};
 use eframe::egui;
 use invite::Invite;
 use session::Session;
@@ -69,8 +69,12 @@ const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Form {
+    /// What the user calls the server. Empty: what it calls itself.
     name: String,
+    /// What it calls itself, as far as we know.
+    server: String,
     address: String,
+    /// Empty: the name we have everywhere, see [`login::Home::me`].
     nickname: String,
     password: String,
     /// The password of our account there, if the name belongs to one.
@@ -85,7 +89,7 @@ struct Form {
 impl Default for Form {
     fn default() -> Self {
         let empty = String::new;
-        Self { name: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None, replaces: None }
+        Self { name: empty(), server: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None, replaces: None }
     }
 }
 
@@ -167,11 +171,10 @@ impl App {
             watched: true,
             newer: update::check(ctx.clone()),
         };
-        // As on the server that we were on last.
+        // Versions before 0.8.3 did not keep it: as on the server that we were on last.
         let last = app.profiles.iter().position(|p| Some(p.id()) == app.panels.settings.last).unwrap_or_default();
-        if let Some(p) = app.profiles.get(last) {
-            app.home = login::Home::of(&p.nickname);
-        }
+        let me = Some(&app.panels.settings.name).filter(|n| !n.trim().is_empty()).or(app.profiles.get(last).map(|p| &p.nickname));
+        app.home = login::Home::of(me.map_or("", |n| n));
         app
     }
 
@@ -181,8 +184,9 @@ impl App {
             password: self.passwords.get(&p.id()).cloned().unwrap_or_default(),
             account: self.passwords.get(&store::account_key(&p.id())).cloned().unwrap_or_default(),
             name: p.name,
+            server: p.server,
             address: p.address,
-            nickname: p.nickname,
+            nickname: if p.nickname.trim() == self.home.me { String::new() } else { p.nickname },
             save: true,
             invite: None,
             replaces: None,
@@ -193,7 +197,7 @@ impl App {
     }
 
     fn new_connection(&mut self) {
-        self.form = Form { nickname: self.home.me.clone(), ..Default::default() };
+        self.form = Form::default();
         self.selected = None;
         self.show_missing = false;
         self.error = None;
@@ -225,10 +229,39 @@ impl App {
     /// Put an invite into the form, for the user to look at.
     fn fill_in(&mut self, invite: Invite) {
         self.new_connection();
-        self.form.address = invite.address.clone();
-        self.form.name = invite.name.clone();
-        self.form.password = invite.password.clone();
+        self.take_in(invite);
+    }
+
+    /// Put an invite into the form, next to what else is in there.
+    fn take_in(&mut self, invite: Invite) {
+        self.form.address.clone_from(&invite.address);
+        self.form.server.clone_from(&invite.name);
+        if !invite.password.is_empty() {
+            self.form.password.clone_from(&invite.password);
+        }
         self.form.invite = Some(invite);
+    }
+
+    /// Our name everywhere from now on, except where a saved connection says otherwise.
+    fn call_me(&mut self, name: &str) {
+        self.home.me = name.trim().to_string();
+        self.panels.settings.name.clone_from(&self.home.me);
+        self.panels.settings.save();
+    }
+
+    /// The server we are on has told what it is called.
+    fn server_is(&mut self, name: &str) {
+        let name = invite::clean(name, MAX_SERVER_NAME_LEN);
+        let Some(s) = self.session.as_mut().filter(|_| !name.is_empty()) else { return };
+        match self.selected.and_then(|i| self.profiles.get_mut(i)) {
+            Some(p) => {
+                p.server = name;
+                s.title = p.title().to_string();
+                store::save(&self.profiles);
+            }
+            None if self.form.name.trim().is_empty() => s.title = name,
+            None => {}
+        }
     }
 
     /// Take care of a link once nothing is in its way. While we are on another server, `ui` asks.
@@ -293,7 +326,11 @@ impl App {
     }
 
     fn start_connect(&mut self) {
-        let f = self.form.clone();
+        let mut f = self.form.clone();
+        if f.nickname.trim().is_empty() {
+            f.nickname.clone_from(&self.home.me);
+        }
+        f.server = self.known_as().to_string();
         let form = f.clone();
         // A saved connection knows what it is, as long as it is the same address.
         let saved = self.selected.map(|i| &self.profiles[i]).filter(|p| p.address.trim() == f.address.trim()).map(|p| p.kind);
@@ -320,12 +357,13 @@ impl App {
         self.selected = None;
         self.returning = None;
         if self.home.me.is_empty() {
-            self.home.me = f.nickname.clone();
+            self.call_me(&f.nickname);
         }
         self.home.arrived();
         let mut last = None;
+        let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), server: f.server.clone(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
+        let title = p.title().to_string();
         if f.save {
-            let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
             let id = p.id();
             let replaced = f.replaces.filter(|was| *was != id);
             let at = |id: &String| self.profiles.iter().position(|q| q.id() == *id);
@@ -350,11 +388,10 @@ impl App {
         self.panels.sounds.attach(&client, &self.panels.settings.keys);
         files::forget();
         self.panels.music.reset();
-        let title = if f.name.trim().is_empty() { f.address.trim() } else { f.name.trim() };
         self.panels.settings.apply_all(&client);
         let volumes = self.panels.settings.volumes.get(f.address.trim()).cloned().unwrap_or_default();
         let archive = client.welcome.server_uid.as_deref().map(|id| archive::Archive::open(id, self.panels.settings.save_chats));
-        let mut session = Session::new(client, title.to_string(), f.address.trim().to_string(), f.nickname.trim().to_string(), volumes, archive);
+        let mut session = Session::new(client, title, f.address.trim().to_string(), f.nickname.trim().to_string(), volumes, archive);
         // The address may have been changed after the link was opened.
         if let Some(channel) = f.invite.filter(|i| i.leads_to(&f.address)).and_then(|i| i.channel).filter(|c| *c != session.my_channel()) {
             session.join(channel);
@@ -393,7 +430,7 @@ impl App {
                     if !login::may_pass(&e) || self.returning.as_ref().is_some_and(|r| r.tries >= RETRIES) {
                         self.returning = None;
                     }
-                    self.home.form |= login::wants_form(&e);
+                    self.home.failed(&e);
                     self.error = Some(e);
                 }
             }
@@ -423,6 +460,9 @@ impl App {
                 self.session = None;
                 self.panels.sounds.detach();
             }
+        }
+        if let Some(name) = self.session.as_mut().and_then(|s| s.named.take()) {
+            self.server_is(&name);
         }
         if let Some(secret) = self.session.as_mut().and_then(|s| s.new_secret.take()) {
             self.form.account.clone_from(&secret);
