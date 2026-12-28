@@ -1,7 +1,7 @@
 //! Sharing the screen or a camera, and seeing what others share. A DuskHope server passes
 //! it on; on TeamSpeak 6 it goes straight from one to the other.
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "android"))]
 mod camera;
 mod chip;
 mod direct;

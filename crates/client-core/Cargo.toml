@@ -50,6 +50,8 @@ cpal = { version = "0.18.2", features = ["pulseaudio"] }
 libc = "0.2"
 pulseaudio = "0.3.2"
 x11rb = { version = "0.13.2", features = ["composite", "randr", "shm", "xfixes"] }
+# Most cameras send each picture as a JPEG.
+zune-jpeg = "0.5.17"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28.0"

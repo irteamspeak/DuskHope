@@ -12,6 +12,9 @@ mod system;
 #[path = "android.rs"]
 mod system;
 
+#[cfg(windows)]
+pub use system::{blank_type, made};
+
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// One picture in planes without gaps; the colours have half of the width and height.

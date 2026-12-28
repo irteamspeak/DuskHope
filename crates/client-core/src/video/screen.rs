@@ -75,13 +75,13 @@ pub fn previews(sources: &[Source], mut show: impl FnMut(usize, Option<Frame>) -
 }
 
 /// Whether we can use cameras on this system.
-pub const CAMERAS: bool = cfg!(target_os = "macos");
+pub const CAMERAS: bool = cfg!(not(target_os = "android"));
 
 /// Does not turn any of them on.
 pub fn cameras() -> Vec<Source> {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "android"))]
     return super::camera::all();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "android")]
     Vec::new()
 }
 
@@ -96,7 +96,7 @@ impl Opener for Source {
         if self.id >= pretend::CLOSES {
             return Ok(Box::new(pretend::Page::new(self.id)));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "android"))]
         if self.kind == SourceKind::Camera {
             return super::camera::open(self);
         }
@@ -114,7 +114,7 @@ pub fn prepare(source: &Source) -> Result<Box<dyn Opener>, String> {
     if source.kind == SourceKind::Asks {
         return phone::ask();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "android"))]
     if source.kind == SourceKind::Camera && source.id < TESTS {
         super::camera::ask()?;
     }
@@ -122,7 +122,7 @@ pub fn prepare(source: &Source) -> Result<Box<dyn Opener>, String> {
 }
 
 /// Sources from here on are only for tests.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "android"))]
 const TESTS: u64 = u64::MAX - 15;
 
 pub trait Capture {
