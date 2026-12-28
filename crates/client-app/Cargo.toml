@@ -21,6 +21,7 @@ crossbeam-channel = "0.5.17"
 duskhope-client-core = { path = "../client-core" }
 egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+rand = "0.10.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -32,7 +33,6 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls", "jso
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = "0.38.1"
 global-hotkey = "0.11.0"
-rand = "0.10.5"
 keyring = { version = "4.2.0", features = ["v1"] }
 notify-rust = "4.19"
 rfd = "0.18.0"
