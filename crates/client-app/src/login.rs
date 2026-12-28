@@ -473,25 +473,16 @@ impl App {
                 let saved = self.selected.filter(|_| !busy);
                 let half = if saved.is_some() { (width - 8.0) * 0.5 } else { width };
                 if saved.is_some() {
-                    // It takes a second click, because the password is gone with it.
-                    let id = ui.scope_id().with("sure");
-                    let sure = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
-                    let text = if sure { theme::with_icon(icon::TRASH, tr("Sure? Click again"), 14.0, TEXT) } else { theme::with_icon(icon::TRASH, tr("Remove"), 14.0, DANGER) };
-                    let r = if sure { theme::danger_button(ui, text, egui::vec2(half, 44.0)) } else { ui.add_sized([half, 44.0], egui::Button::new(text)) };
-                    remove = sure && r.clicked();
-                    let now = !remove && if r.clicked() { true } else { sure && !ui.input(|i| i.pointer.any_pressed()) };
-                    ui.data_mut(|d| d.insert_temp(id, now));
+                    remove = remove_button(ui, egui::vec2(half, 44.0));
                 }
                 close = ui.add_sized([half, 44.0], egui::Button::new(tr("Cancel"))).clicked();
             });
-            if remove || close {
-                ui.data_mut(|d| d.remove::<bool>(ui.scope_id().with("sure")));
-            }
         });
         if let Some(i) = self.selected.filter(|_| remove) {
             self.delete_profile(i);
         }
         if remove || close || modal.should_close() {
+            ctx.data_mut(|d| d.remove::<bool>(sure_id()));
             self.home.form = false;
             self.show_missing = false;
             self.error = None;
@@ -720,10 +711,58 @@ fn field(ui: &mut Ui, label: &'static str, hint: &str, value: &mut String, passw
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
+/// Whether the button to remove a server was clicked once.
+fn sure_id() -> egui::Id {
+    egui::Id::unique("remove a server")
+}
+
+/// True at the second click: the password is gone with the server. A press anywhere else takes the first one back.
+fn remove_button(ui: &mut Ui, size: Vec2) -> bool {
+    let id = sure_id();
+    let sure = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+    let r = if sure {
+        theme::danger_button(ui, theme::with_icon(icon::TRASH, tr("Sure? Click again"), 14.0, TEXT), size)
+    } else {
+        ui.add_sized(size, egui::Button::new(theme::with_icon(icon::TRASH, tr("Remove"), 14.0, DANGER)))
+    };
+    let remove = sure && r.clicked();
+    // The second click begins with a press, too.
+    let elsewhere = ui.input(|i| i.pointer.any_pressed()) && !r.contains_pointer();
+    let now = !remove && (r.clicked() || sure && !elsewhere);
+    ui.data_mut(|d| d.insert_temp(id, now));
+    remove
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{friendly, may_pass, wants_form};
-    use crate::{invite::Invite, screens, Form};
+    use eframe::egui::{self, Event, Pos2};
+
+    use super::{friendly, may_pass, remove_button, wants_form};
+    use crate::{invite::Invite, screens, theme, Form};
+
+    #[test]
+    fn a_server_is_removed_by_the_second_click() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // The mouse button goes down in one frame and up in a later one.
+        let click = |pos: Pos2| {
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let frames = [vec![Event::PointerMoved(pos)], vec![button(true)], vec![], vec![button(false)], vec![]];
+            let removed = frames.map(|events| {
+                let mut removed = false;
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| removed |= remove_button(ui, egui::vec2(200.0, 44.0)));
+                out.textures_delta.clear();
+                removed
+            });
+            removed.contains(&true)
+        };
+        let (bin, elsewhere) = (egui::pos2(100.0, 25.0), egui::pos2(500.0, 400.0));
+        assert!(!click(bin), "it asks first");
+        assert!(click(bin));
+        assert!(!click(bin), "it asks again for the next one");
+        assert!(!click(elsewhere) && !click(bin), "a click elsewhere takes it back");
+        assert!(click(bin));
+    }
 
     #[test]
     fn what_is_left_empty_is_what_we_know() {

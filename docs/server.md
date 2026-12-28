@@ -23,7 +23,7 @@ record, and people only type `voice.example.com`:
 _duskhope._tcp.voice.example.com.  SRV  0 0 9001 voice.example.com.
 ```
 
-The port is for both TCP and UDP. Clients that know these records (after 0.8.3) follow them; older ones still
+The port is for both TCP and UDP. Clients that know these records (0.8.4 and later) follow them; older ones still
 need `voice.example.com:9001`, which keeps working in all of them. The record also says that the domain means
 DuskHope where a TeamSpeak server runs on the same machine. The certificate is checked against the domain that
 was typed, not the one the record points to.
