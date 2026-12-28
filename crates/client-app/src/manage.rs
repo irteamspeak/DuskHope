@@ -12,7 +12,7 @@ use crate::{
     i18n::{tr, trf},
     key::{self, KeyForm},
     session::{channel_look, Ask, ChannelLook, Question, Session},
-    theme::{self, BG, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT},
+    theme::{self, BG, CARD_HOVER, DANGER, GREEN, MUTED, TEXT},
 };
 
 pub const WIDTH: f32 = 320.0;
@@ -169,7 +169,7 @@ fn parent(ui: &mut Ui, form: &mut ChannelForm, all: &[ChannelNode]) {
     theme::section(ui, tr("Inside of"));
     let name = |c: &ChannelNode| format!("{}{}", "    ".repeat(c.depth.into()), c.name);
     let chosen = all.iter().find(|c| Some(c.id) == form.parent).map_or(tr("No other channel"), |c| &c.name);
-    egui::ComboBox::from_id_salt("parent").width(WIDTH - 8.0).selected_text(chosen).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("parent").width(WIDTH).selected_text(chosen).show_ui(ui, |ui| {
         ui.selectable_value(&mut form.parent, None, tr("No other channel"));
         for c in places(all, form.id) {
             ui.selectable_value(&mut form.parent, Some(c.id), name(c));
@@ -213,18 +213,18 @@ pub fn has_channel_menu(s: &Session, c: &ChannelNode, rights: &Rights) -> bool {
 // ───────────────────────── dialogs ─────────────────────────
 
 pub fn title(ui: &mut Ui, text: &str) {
-    let line = theme::line(ui, text, theme::semibold(15.0), TEXT, WIDTH);
+    let line = theme::line(ui, text, theme::semibold(18.0), TEXT, WIDTH);
     ui.label(line);
 }
 
 /// A box to type in. Returns true when Enter was pressed there.
 pub fn field(ui: &mut Ui, id: &str, text: &mut String, hint: &str, password: bool, focus: &mut bool) -> bool {
-    let r = Frame::new().fill(BG).corner_radius(CornerRadius::same(9)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
+    let r = Frame::new().fill(BG).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
         theme::text_box(ui, Some(egui::Id::unique(("manage", id))), text, password, |edit| {
             edit.hint_text(RichText::new(hint).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
         })
     });
-    theme::field_edge(ui, r.response.rect, 9, r.inner.has_focus(), false);
+    theme::field_edge(ui, r.response.rect, r.inner.has_focus(), false);
     // A dialog's first frame only measures it.
     if *focus && !ui.is_sizing_pass() {
         r.inner.request_focus();
@@ -301,7 +301,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(WIDTH, 32.0), Sense::click());
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.name));
                         if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(8), CARD_HOVER);
+                            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD_HOVER);
                         }
                         let x = r.left() + 10.0 + f32::from(c.depth) * 14.0;
                         ui.painter().text(egui::pos2(x, r.center().y), Align2::LEFT_CENTER, icon::SPEAKER_SIMPLE_HIGH, theme::icons(16.0), MUTED);
@@ -392,16 +392,16 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
         };
         ui.horizontal(|ui| match button {
             Some(text) => {
-                let half = egui::vec2((WIDTH - 8.0) * 0.5, 36.0);
+                let half = egui::vec2((WIDTH - 8.0) * 0.5, 40.0);
                 done |= if color == DANGER {
                     let text = RichText::new(text).font(theme::semibold(14.0)).color(TEXT);
-                    ui.add_sized(half, egui::Button::new(text).fill(theme::DANGER_DEEP)).clicked()
+                    theme::danger_button(ui, text, half).clicked()
                 } else {
                     theme::primary_button(ui, text, half, true).clicked()
                 };
                 cancel = ui.add_sized(half, egui::Button::new(tr("Cancel"))).clicked();
             }
-            None => cancel = ui.add_sized([WIDTH, 36.0], egui::Button::new(tr("Close"))).clicked(),
+            None => cancel = ui.add_sized([WIDTH, 40.0], egui::Button::new(tr("Close"))).clicked(),
         });
     });
     let moved = out.iter().any(|m| matches!(m, Manage::Move { .. }));
@@ -526,40 +526,49 @@ impl AccountForm {
 }
 
 /// The button above the chat of a DuskHope server, and its popup. Returns true to show who has an account.
-pub fn account_button(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountForm, key: &mut KeyForm, narrow: bool) -> bool {
-    let b = if narrow {
-        theme::icon_button(ui, icon::USER_CIRCLE, tr("Account"), SUBTLE)
-    } else {
-        ui.button(theme::with_icon(icon::USER_CIRCLE, tr("Account"), 13.0, TEXT)).on_hover_text(tr("Your account on this server"))
-    };
+pub fn account_button(ui: &mut Ui, b: &egui::Response, client: &Client, me: &UserInfo, form: &mut AccountForm, key: &mut KeyForm) -> bool {
     if b.clicked() {
         form.answer = None;
         form.focus = me.role == Role::Guest;
         key.opened(false);
     }
     let mut people = false;
-    let open = egui::Popup::menu(&b)
+    let open = egui::Popup::menu(b)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .align(egui::RectAlign::BOTTOM_END)
+        .align(egui::RectAlign::TOP_START)
         .width(WIDTH)
         .layout(egui::Layout::top_down(egui::Align::Min))
         .frame(theme::menu_frame())
+        .style(theme::form)
         .show(|ui| people = account(ui, client, me, form, key));
     if open.is_none() {
-        key.forget(ui);
-        if !form.input.is_empty() {
-            form.input.clear();
-            ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(egui::Id::unique(("manage", "secret"))));
-        }
+        forget(ui, form, key);
     }
     people
 }
 
-fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountForm, key: &mut KeyForm) -> bool {
+/// What is about us was opened from a menu.
+pub fn opened(s: &mut Session) {
+    let teamspeak = s.client.kind == ServerKind::TeamSpeak;
+    s.account.answer = None;
+    s.account.focus = !teamspeak && s.users.get(&s.me).is_some_and(|me| me.role == Role::Guest);
+    s.key.opened(teamspeak);
+}
+
+/// It was closed: drop what was typed.
+pub fn forget(ui: &Ui, form: &mut AccountForm, key: &mut KeyForm) {
+    key.forget(ui);
+    if !form.input.is_empty() {
+        form.input.clear();
+        ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(egui::Id::unique(("manage", "secret"))));
+    }
+}
+
+pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountForm, key: &mut KeyForm) -> bool {
     ui.set_width(292.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     let guest = me.role == Role::Guest;
-    let heading = theme::line(ui, &me.name, theme::semibold(14.5), TEXT, 292.0);
+    let heading = theme::line(ui, &me.name, theme::semibold(18.0), TEXT, 292.0);
     ui.label(heading);
     let what = if guest { tr("With an account, nobody else can use your name here.") } else { role_name(me.role) };
     ui.add(egui::Label::new(RichText::new(what).size(12.5).color(MUTED)).wrap());
@@ -584,7 +593,7 @@ fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountForm, 
         (_, true) => tr("Make an account"),
         _ => tr("Change the password"),
     };
-    let clicked = ui.add_enabled(ready, egui::Button::new(text)).clicked();
+    let clicked = theme::primary_button(ui, text, egui::vec2(292.0, 40.0), ready).clicked();
     if ready && (clicked || enter) {
         let secret = std::mem::take(&mut form.input);
         client.set_secret(secret.clone());

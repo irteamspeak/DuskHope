@@ -2,11 +2,11 @@
 //! box until it is sent, and is never logged or stored.
 
 use duskhope_client_core::Client;
-use eframe::egui::{self, Frame, RichText, Stroke, Ui};
+use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::i18n::{tr, trf};
-use crate::theme::{self, CARD, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT};
+use crate::theme::{self, DANGER, GREEN, MUTED, TEXT};
 
 #[derive(Default)]
 pub struct KeyForm {
@@ -29,6 +29,7 @@ impl KeyForm {
     pub fn opened(&mut self, focus: bool) {
         self.answer = None;
         self.focus = focus;
+        self.unsaved = duskhope_client_core::saved_identity().is_none();
     }
 
     /// Drop the typed key, including the text box's undo history.
@@ -44,23 +45,18 @@ fn field() -> egui::Id {
     egui::Id::unique("privilege-key")
 }
 
-/// The header button and its popup. `narrow` leaves only the icon. Returns true to show the bans.
-pub fn button(ui: &mut Ui, client: &Client, form: &mut KeyForm, narrow: bool) -> bool {
-    let b = if narrow {
-        theme::icon_button(ui, icon::KEY, tr("Admin key"), SUBTLE)
-    } else {
-        ui.button(theme::with_icon(icon::KEY, tr("Admin key"), 13.0, TEXT)).on_hover_text(tr("Enter a privilege key for this server"))
-    };
+/// The popup of its button `b`. Returns true to show the bans.
+pub fn button(ui: &mut Ui, b: &egui::Response, client: &Client, form: &mut KeyForm) -> bool {
     if b.clicked() {
         form.opened(true);
-        form.unsaved = duskhope_client_core::saved_identity().is_none();
     }
-    let open = egui::Popup::menu(&b)
+    let open = egui::Popup::menu(b)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .align(egui::RectAlign::BOTTOM_END)
+        .align(egui::RectAlign::TOP_START)
         .width(320.0)
         .layout(egui::Layout::top_down(egui::Align::Min))
-        .frame(Frame::new().fill(CARD).stroke(Stroke::new(1.0, CARD_HOVER)).corner_radius(12).inner_margin(14.0))
+        .frame(theme::menu_frame())
+        .style(theme::form)
         .show(|ui| popup(ui, client, form));
     if open.is_none() {
         form.forget(ui);
@@ -83,7 +79,7 @@ pub fn entry(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
     let key = form.input.trim();
     let key = key.strip_prefix("token=").unwrap_or(key);
     let ready = !key.is_empty() && !form.waiting;
-    let clicked = ui.add_enabled(ready, egui::Button::new(if form.waiting { tr("Waiting for the server…") } else { tr("Use key") })).clicked();
+    let clicked = theme::primary_button(ui, if form.waiting { tr("Waiting for the server…") } else { tr("Use key") }, egui::vec2(ui.available_width(), 40.0), ready).clicked();
     if ready && (clicked || enter) {
         client.use_privilege_key(key.to_string());
         form.forget(ui);
@@ -97,10 +93,10 @@ pub fn entry(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
     };
 }
 
-fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) -> bool {
+pub fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) -> bool {
     ui.set_width(292.0);
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
+    ui.label(RichText::new(tr("Admin key")).font(theme::semibold(18.0)));
     entry(ui, client, form);
     let groups = client.server_groups();
     if !groups.is_empty() {

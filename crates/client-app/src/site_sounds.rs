@@ -14,7 +14,7 @@ use crate::{
     i18n::{problem, tr, trf},
     library::{Library, Published},
     site::{Error, Site},
-    theme::{self, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
+    theme::{self, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, INK, MUTED, SUBTLE, TEXT},
 };
 
 /// Decoded clips kept in memory.
@@ -219,7 +219,11 @@ impl SiteSounds {
             ui.horizontal_wrapped(|ui| {
                 for c in std::iter::once("").chain(categories) {
                     let text = if c.is_empty() { tr("All") } else { c };
-                    if ui.selectable_label(chosen == c, text).clicked() {
+                    let on = chosen == c;
+                    let (fill, color) = if on { (TEXT, INK) } else { (CARD, TEXT) };
+                    let r = ui.add(egui::Button::new(RichText::new(text).size(13.0).color(color)).fill(fill));
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, text));
+                    if r.clicked() {
                         chosen = c.to_string();
                     }
                 }
@@ -265,7 +269,7 @@ impl SiteSounds {
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &s.title));
         let id = sound_id(&s.id);
-        let round = CornerRadius::same(9);
+        let round = CornerRadius::same(theme::ROUND);
         ui.painter().rect_filled(rect, round, if ui.rect_contains_pointer(rect) { CARD_HOVER } else { CARD });
         let progress = player.progress(id);
         if let Some(p) = progress {
@@ -285,7 +289,7 @@ impl SiteSounds {
         let ear = Rect::from_center_size(Pos2::new(rect.right() - 17.0, y), Vec2::splat(22.0));
         let ear_resp = ui.interact(ear, ui.scope_id().with(&s.id), Sense::click()).on_hover_text(tr("Preview, only you hear it"));
         if ear_resp.hovered() {
-            ui.painter().rect_filled(ear, CornerRadius::same(6), BG);
+            ui.painter().rect_filled(ear, CornerRadius::same(theme::ROUND), BG);
         }
         let mark = if previewing { icon::STOP } else { icon::EAR };
         ui.painter().text(ear.center(), Align2::CENTER_CENTER, mark, theme::icons(15.0), if progress.is_some() { TEXT } else { SUBTLE });
@@ -314,6 +318,18 @@ fn start(player: &SoundPlayer, id: &str, clip: &Clip, want: Want, hear: bool) {
     match want {
         Want::Play => player.play(sound_id(id), clip, 1.0, hear),
         Want::Preview => player.preview(sound_id(id), clip, 1.0),
+    }
+}
+
+#[cfg(test)]
+impl SiteSounds {
+    /// A list as the site sends it. For pictures.
+    pub fn pretend(&mut self) {
+        let sound = |(i, (title, category)): (usize, (&str, &str))| Published { id: format!("{i:024x}"), title: title.into(), category: category.into(), mime: "audio/mpeg".into(), size: 48_000, sha256: String::new() };
+        self.list = [("Victory", "Games"), ("صدای خنده", "Funny"), ("Boom", "Games"), ("Sad violin", "Funny")].into_iter().enumerate().map(sound).collect();
+        (self.asked, self.asking, self.problem) = (true, false, None);
+        self.category = "Games".into();
+        self.failed.insert(self.list[2].id.clone(), "no answer".into());
     }
 }
 

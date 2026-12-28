@@ -108,6 +108,8 @@ pub struct Settings {
     pub directions: bool,
     /// Show who is talking above other windows.
     pub overlay: bool,
+    /// Channels with nobody in them are left out of the list.
+    pub hide_empty: bool,
     /// By the server's address.
     pub volumes: BTreeMap<String, Volumes>,
 }
@@ -129,6 +131,7 @@ impl Default for Settings {
             mic_marker: 0.015,
             directions: false,
             overlay: false,
+            hide_empty: false,
             volumes: Default::default(),
         }
     }

@@ -69,7 +69,7 @@ pub fn dialog(ctx: &egui::Context, s: &Session) -> bool {
     let modal = egui::Modal::new(egui::Id::unique("server")).frame(theme::menu_frame()).show(ctx, |ui| {
         ui.set_width(WIDTH);
         ui.spacing_mut().item_spacing.y = 10.0;
-        let title = theme::line(ui, &s.title, theme::semibold(16.0), TEXT, WIDTH);
+        let title = theme::line(ui, &s.title, theme::semibold(18.0), TEXT, WIDTH);
         ui.label(title);
         let height = (ctx.content_rect().height() - 170.0).max(120.0);
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
@@ -111,7 +111,7 @@ pub fn dialog(ctx: &egui::Context, s: &Session) -> bool {
                 row(ui, tr("Welcome message"), welcome.trim(), false);
             }
         });
-        close = ui.add_sized([WIDTH, 34.0], egui::Button::new(tr("Close"))).clicked();
+        close = ui.add_sized([WIDTH, 40.0], egui::Button::new(tr("Close"))).clicked();
     });
     !close && !modal.should_close()
 }

@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use eframe::egui::Color32;
 
-use crate::{message, theme};
+use crate::message;
 
 /// How a piece of text looks.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -543,7 +543,7 @@ fn color(name: &str) -> Option<Color32> {
         }
     };
     let name = name.trim();
-    name.strip_prefix('#').map_or_else(|| named(name), hex).map(theme::readable)
+    name.strip_prefix('#').map_or_else(|| named(name), hex)
 }
 
 /// What to draw.
@@ -790,11 +790,8 @@ mod tests {
     }
 
     #[test]
-    fn colors_can_be_read() {
-        for name in ["black", "#111218", "navy", "#000"] {
-            let c = color(name).unwrap();
-            assert!(c.r() > 90, "{name}: {c:?}");
-        }
+    fn knows_colors() {
+        assert_eq!(color("black"), Some(Color32::BLACK));
         assert_eq!(color("#ffa500"), Some(Color32::from_rgb(255, 165, 0)));
         for none in ["", "#", "#12", "#ggg", "#+12", "no"] {
             assert_eq!(color(none), None);

@@ -36,7 +36,7 @@ pub fn picker(ui: &mut Ui) -> Option<&'static str> {
                     }
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *e));
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, CornerRadius::same(8), CARD_HOVER);
+                        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD_HOVER);
                     }
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, *e, theme::regular(20.0), TEXT);
                     if resp.clicked() {

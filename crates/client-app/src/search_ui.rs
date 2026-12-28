@@ -11,7 +11,7 @@ use crate::{
     i18n::tr,
     search::{Marks, Search},
     session::{ChatLine, Session},
-    theme::{self, ACCENT, BG, CARD, MUTED, SUBTLE, TEXT},
+    theme::{self},
 };
 
 const ROW: f32 = 54.0;
@@ -39,7 +39,8 @@ pub fn keys(ctx: &egui::Context, s: &mut Session) -> bool {
 
 /// For the bar above the chat.
 pub fn button(ui: &mut Ui, s: &mut Session) {
-    let color = if s.search.open { ACCENT } else { SUBTLE };
+    let skin = theme::skin(ui);
+    let color = if s.search.open { skin.accent } else { skin.subtle };
     if theme::icon_button(ui, icon::MAGNIFYING_GLASS, tr("Search in this chat"), color).clicked() {
         if s.search.open {
             s.search.close();
@@ -59,19 +60,20 @@ fn lines(s: &Session) -> &[ChatLine] {
 
 /// Where to type, below the bar above the chat.
 pub fn bar(ui: &mut Ui, s: &mut Session) {
+    let skin = theme::skin(ui);
     if !s.search.open {
         return;
     }
     let mut search = std::mem::take(&mut s.search);
-    let frame = Frame::new().fill(BG).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 6 });
+    let frame = Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 6 });
     egui::Panel::top("search").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
-        Frame::new().fill(CARD).corner_radius(CornerRadius::same(9)).inner_margin(Margin { left: 10, right: 2, top: 1, bottom: 1 }).show(ui, |ui| {
+        Frame::new().fill(skin.panel).corner_radius(CornerRadius::same(theme::PILL)).inner_margin(Margin { left: 16, right: 6, top: 4, bottom: 4 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(icon::MAGNIFYING_GLASS).font(theme::icons(16.0)).color(MUTED));
+                ui.label(RichText::new(icon::MAGNIFYING_GLASS).font(theme::icons(16.0)).color(skin.muted));
                 let width = ui.available_width() - 100.0;
                 let r = bidi::edit(ui, Some(egui::Id::unique("search")), &mut search.text, |edit| {
-                    edit.hint_text(RichText::new(tr("Search in this chat")).color(MUTED))
+                    edit.hint_text(RichText::new(tr("Search in this chat")).color(skin.muted))
                         .desired_width(width)
                         .margin(egui::vec2(2.0, 0.0))
                         .min_size(egui::vec2(0.0, 32.0))
@@ -88,14 +90,14 @@ pub fn bar(ui: &mut Ui, s: &mut Session) {
                     r.request_focus();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button(ui, icon::X, tr("Close"), MUTED).clicked() {
+                    if theme::icon_button(ui, icon::X, tr("Close"), skin.muted).clicked() {
                         search.close();
                     }
                     if !search.query.is_empty() {
                         let more = if search.more || search.asked { "+" } else { "" };
                         let all = format!("{}{more}", search.hits.len() + search.older.len());
                         let count = search.current().map_or(all.clone(), |i| format!("{} / {all}", i + 1));
-                        ui.label(RichText::new(count).size(12.5).color(MUTED));
+                        ui.label(RichText::new(count).size(12.5).color(skin.muted));
                     }
                 });
             });
@@ -123,6 +125,7 @@ fn ask(s: &Session, search: &mut Search) {
 
 /// What was found, in place of the chat. False if the chat is to be shown.
 pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
+    let skin = theme::skin(ui);
     if !s.search.covers() {
         return false;
     }
@@ -157,9 +160,9 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
                 ui.allocate_ui(egui::vec2(ui.available_width(), ROW), |ui| {
                     ui.centered_and_justified(|ui| {
                         if s.search.asked {
-                            ui.label(RichText::new(tr("Searching…")).color(MUTED));
+                            ui.label(RichText::new(tr("Searching…")).color(skin.muted));
                         } else {
-                            further = ui.add(egui::Button::new(RichText::new(tr("Search in older messages")).color(ACCENT)).frame(false)).clicked();
+                            further = ui.add(egui::Button::new(RichText::new(tr("Search in older messages")).color(skin.accent)).frame(false)).clicked();
                         }
                     });
                 });
@@ -183,34 +186,36 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
 }
 
 fn row(ui: &mut Ui, l: &ChatLine, search: &Search, faces: &Faces) -> bool {
+    let skin = theme::skin(ui);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
     let text = if l.text.is_empty() { l.file.as_ref().map_or("", |f| &f.name) } else { &l.text };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {text}", l.from)));
     if resp.hovered() || search.at == Some(l.id) {
-        ui.painter().rect_filled(r.shrink2(egui::vec2(8.0, 1.0)), CornerRadius::same(8), CARD);
+        ui.painter().rect_filled(r.shrink2(egui::vec2(8.0, 1.0)), CornerRadius::same(theme::ROUND), skin.card);
     }
     let (left, right) = (r.left() + TEXT_X, r.right() - 20.0);
     let (top, below) = (r.top() + 17.0, r.top() + 37.0);
     if l.system {
         let symbol = if l.file.is_some() { icon::FILE } else { icon::HAND_POINTING };
-        ui.painter().text(Pos2::new(r.left() + 34.0, r.center().y), Align2::CENTER_CENTER, symbol, theme::icons(19.0), MUTED);
+        ui.painter().text(Pos2::new(r.left() + 34.0, r.center().y), Align2::CENTER_CENTER, symbol, theme::icons(19.0), skin.muted);
     } else {
-        faces.avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 34.0, r.center().y), egui::Vec2::splat(32.0)), l.uid.as_deref(), &l.from, false);
+        faces.avatar(ui, Rect::from_center_size(Pos2::new(r.left() + 34.0, r.center().y), egui::Vec2::splat(32.0)), l.uid.as_deref(), &l.from, theme::Voice::Quiet);
     }
     let mut x = left;
     if !l.from.is_empty() {
-        x = 8.0 + theme::paint_line(ui, Pos2::new(left, top), &l.from, theme::semibold(13.5), theme::color_for(&l.from), right - left - 120.0);
+        x = 8.0 + theme::paint_line(ui, Pos2::new(left, top), &l.from, theme::semibold(13.5), skin.text, right - left - 120.0);
     }
-    theme::paint_line(ui, Pos2::new(x, top + 0.5), &chat_ui::clock(l.ts_ms), theme::regular(11.5), MUTED, 120.0);
+    theme::paint_line(ui, Pos2::new(x, top + 0.5), &chat_ui::clock(l.ts_ms), theme::regular(11.5), skin.muted, 120.0);
     let (text, marks) = search.query.snippet(text);
     let g = snippet(ui, &text, &marks, right - left);
-    ui.painter().galley(Align2::LEFT_CENTER.anchor_size(Pos2::new(left, below), g.size()).min, g, SUBTLE);
+    ui.painter().galley(Align2::LEFT_CENTER.anchor_size(Pos2::new(left, below), g.size()).min, g, skin.subtle);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// One line with some parts marked. What is too long is cut off by letters: egui would cut a word from
 /// right to left at its start.
 fn snippet(ui: &Ui, text: &str, marks: &[Range<usize>], width: f32) -> Arc<Galley> {
+    let skin = theme::skin(ui);
     let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
     let layout = |letters: usize| {
         let end = ends[letters];
@@ -219,7 +224,7 @@ fn snippet(ui: &Ui, text: &str, marks: &[Range<usize>], width: f32) -> Arc<Galle
         let mut add = |part: Range<usize>, marked| {
             let part = &text[part.start.min(end)..part.end.min(end)];
             if !part.is_empty() {
-                job.append(&bidi::apart(part), 0.0, if marked { format(TEXT, theme::ACCENT_DEEP) } else { format(SUBTLE, Color32::TRANSPARENT) });
+                job.append(&bidi::apart(part), 0.0, if marked { format(skin.text, skin.marked) } else { format(skin.subtle, Color32::TRANSPARENT) });
             }
         };
         let mut at = 0;
@@ -230,7 +235,7 @@ fn snippet(ui: &Ui, text: &str, marks: &[Range<usize>], width: f32) -> Arc<Galle
         }
         add(at..text.len(), false);
         if end < text.len() {
-            job.append("…", 0.0, format(SUBTLE, Color32::TRANSPARENT));
+            job.append("…", 0.0, format(skin.subtle, Color32::TRANSPARENT));
         }
         job.wrap.max_width = f32::INFINITY;
         ui.painter().layout_job(job)
