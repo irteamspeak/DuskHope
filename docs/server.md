@@ -14,6 +14,20 @@ Without it they see its address.
 Without Docker: `cargo run --release -p duskhope-server`. `--help` lists every option. The server runs
 one UDP socket per CPU core (`SO_REUSEPORT`).
 
+## An address without a port
+
+The client tries port 7878 when the address has none. For a server on another port, give the domain an SRV
+record, and people only type `voice.example.com`:
+
+```
+_duskhope._tcp.voice.example.com.  SRV  0 0 9001 voice.example.com.
+```
+
+The port is for both TCP and UDP. Clients that know these records (after 0.8.3) follow them; older ones still
+need `voice.example.com:9001`, which keeps working in all of them. The record also says that the domain means
+DuskHope where a TeamSpeak server runs on the same machine. The certificate is checked against the domain that
+was typed, not the one the record points to.
+
 ## Updates
 
 `./server.sh update` installs the newest `v*` release (`main` until there is one), unless the server

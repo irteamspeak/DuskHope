@@ -10,6 +10,7 @@ mod mixer;
 #[cfg(target_os = "linux")]
 pub mod portal;
 mod sound;
+mod srv;
 #[cfg(test)]
 mod bans_e2e;
 #[cfg(test)]
@@ -693,17 +694,13 @@ impl Client {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let (host, port) = split_address(addr, DEFAULT_PORT).context("bad server address")?;
-        let server = (host, port)
-            .to_socket_addrs()
-            .context("bad server address")?
-            .next()
-            .context("server address did not resolve")?;
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let at = rt.block_on(dusk::servers(addr))?;
 
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string()).context("bad host name")?;
-        let (connector, trust) = tls::connector(&pin_name(host, port), &server.to_string(), tls::known_hosts_path())?;
+        let (connector, trust) = tls::connector(&pin_name(host, port), &at[0].to_string(), tls::known_hosts_path())?;
         let door = Arc::new(dusk::Door {
-            host: host.into(),
-            port,
+            address: addr.into(),
             connector,
             server_name,
             name: name.into(),
@@ -711,8 +708,7 @@ impl Client {
             secret: Mutex::new(secret.filter(|s| !s.is_empty()).map(Into::into)),
         });
 
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let entered = rt.block_on(door.enter(None, false))?;
+        let entered = rt.block_on(door.enter(at, None, false))?;
         let (welcome, place) = (entered.welcome.clone(), Arc::new(Mutex::new(entered.place)));
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded::<Event>();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -1176,31 +1172,57 @@ fn split_address(addr: &str, default: u16) -> Option<(&str, u16)> {
     (!host.is_empty()).then_some((host, port))
 }
 
+/// What was found out about an address.
+enum Found {
+    /// Whether the domain has a record of a DuskHope server.
+    Record(bool),
+    /// Whether one answers at the address itself, or for TeamSpeak where its record points.
+    Answers(ServerKind, bool),
+}
+
 /// Which kind of server answers at an address. `None` when neither does, which does not prove that
 /// there is none: TeamSpeak has more ways to look up an address than are tried here.
 pub fn find_server(addr: &str) -> Option<ServerKind> {
     const PATIENCE: Duration = Duration::from_secs(3);
-    /// Both can run on one machine, and then TeamSpeak has the preference: an address without a
-    /// port means its usual one, while DuskHope's can be given.
-    const TEAMSPEAK_FIRST: Duration = Duration::from_secs(1);
-    let (tx, rx) = crossbeam_channel::bounded(2);
-    let (tx2, a, b) = (tx.clone(), addr.to_string(), addr.to_string());
-    thread::spawn(move || tx.send((ServerKind::TeamSpeak, ts::answers(&a, PATIENCE))));
-    thread::spawn(move || tx2.send((ServerKind::Dusk, dusk_answers(&b, PATIENCE))));
-    let mut end = Instant::now() + PATIENCE;
-    let mut found = None;
-    while let Ok((kind, answers)) = rx.recv_deadline(end) {
-        match kind {
-            ServerKind::TeamSpeak if answers => return Some(kind),
-            ServerKind::TeamSpeak if found.is_some() => break,
-            ServerKind::Dusk if answers => {
-                found = Some(kind);
-                end = end.min(Instant::now() + TEAMSPEAK_FIRST);
+    let (tx, rx) = crossbeam_channel::bounded(3);
+    let ask = |ask: fn(&str, Duration) -> Found| {
+        let (tx, addr) = (tx.clone(), addr.to_string());
+        thread::spawn(move || tx.send(ask(&addr, PATIENCE)));
+    };
+    ask(|a, patience| Found::Record(dusk::has_record(a, patience)));
+    ask(|a, patience| Found::Answers(ServerKind::TeamSpeak, ts::answers(a, patience)));
+    ask(|a, patience| Found::Answers(ServerKind::Dusk, dusk_answers(a, patience)));
+    which(&rx, PATIENCE)
+}
+
+/// A record is the domain's own word, and counts also when that server is down: with many servers on one
+/// machine, what answers at the usual ports is somebody else's. Without one TeamSpeak has the preference:
+/// an address without a port means its usual one, while DuskHope's can be given.
+fn which(found: &Receiver<Found>, patience: Duration) -> Option<ServerKind> {
+    /// How long the others get once one has answered.
+    const OTHERS: Duration = Duration::from_secs(1);
+    let mut end = Instant::now() + patience;
+    let (mut record, mut teamspeak, mut dusk) = (None, None, None);
+    while let Ok(f) = found.recv_deadline(end) {
+        match f {
+            Found::Record(true) => return Some(ServerKind::Dusk),
+            Found::Record(false) => record = Some(false),
+            Found::Answers(kind, answers) => {
+                *(if kind == ServerKind::Dusk { &mut dusk } else { &mut teamspeak }) = Some(answers);
+                if answers {
+                    end = end.min(Instant::now() + OTHERS);
+                }
             }
-            _ => {}
+        }
+        if record.is_some() && (teamspeak == Some(true) || teamspeak.is_some() && dusk.is_some()) {
+            break;
         }
     }
-    found
+    match (teamspeak, dusk) {
+        (Some(true), _) => Some(ServerKind::TeamSpeak),
+        (_, Some(true)) => Some(ServerKind::Dusk),
+        _ => None,
+    }
 }
 
 /// Whether something takes connections there. TeamSpeak uses UDP, so it is not that.
@@ -1567,6 +1589,26 @@ mod tests {
             assert_eq!(find_server(&at), want, "TeamSpeak {ts}, DuskHope {dusk}");
         }
         assert_eq!(find_server("not an address"), None);
+    }
+
+    #[test]
+    fn a_record_decides_which_server_is_meant() {
+        use Found::{Answers, Record};
+        use ServerKind::{Dusk, TeamSpeak};
+        let which = |all: Vec<Found>| {
+            // Kept: one that says nothing more is still being waited for.
+            let (tx, rx) = crossbeam_channel::unbounded();
+            all.into_iter().for_each(|f| tx.send(f).unwrap());
+            which(&rx, Duration::from_millis(50))
+        };
+        // Another customer's TeamSpeak server answers on the same machine.
+        assert_eq!(which(vec![Answers(TeamSpeak, true), Answers(Dusk, false), Record(true)]), Some(Dusk));
+        assert_eq!(which(vec![Answers(TeamSpeak, true), Answers(Dusk, true), Record(false)]), Some(TeamSpeak));
+        assert_eq!(which(vec![Record(false), Answers(Dusk, true), Answers(TeamSpeak, false)]), Some(Dusk));
+        // The DNS server does not answer.
+        assert_eq!(which(vec![Answers(TeamSpeak, true)]), Some(TeamSpeak));
+        assert_eq!(which(vec![Answers(Dusk, true)]), Some(Dusk));
+        assert_eq!(which(vec![Record(false), Answers(TeamSpeak, false), Answers(Dusk, false)]), None);
     }
 
     #[test]
