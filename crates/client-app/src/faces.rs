@@ -1,5 +1,5 @@
 //! Pictures of people and icons of groups on TeamSpeak servers. Only what is on screen is loaded, one after
-//! the other, and kept on disk. What can't be had is just not there: everybody still has their letter.
+//! the other, and kept on disk. What can't be had is just not there: everybody still has their bars.
 //!
 //! They are files that strangers chose: they are decoded within limits, and somebody's picture is only shown
 //! for their identity, never for their name, which anybody can take.
@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     i18n::tr,
     pictures::{self, Source},
-    theme::{self, ACCENT, BG, CARD_HOVER, GREEN, SUBTLE, TEXT},
+    theme::{self, Voice, BG, CARD_HOVER},
     wake_app,
 };
 
@@ -420,22 +420,25 @@ impl Faces {
 
     // ───────────────────────── drawing ─────────────────────────
 
-    /// Somebody's picture, or their letter. `uid` has to be theirs for certain.
-    pub fn avatar(&self, ui: &Ui, rect: Rect, uid: Option<&str>, name: &str, speaking: bool) {
+    /// Somebody's picture, or the face they have without one. `uid` has to be theirs for certain.
+    pub fn avatar(&self, ui: &Ui, rect: Rect, uid: Option<&str>, name: &str, voice: Voice) {
         let inner = &mut *self.0.borrow_mut();
         let key = uid.and_then(|uid| inner.key(uid));
         let Some(picture) = key.and_then(|k| inner.look(ui.ctx(), k)) else {
-            theme::paint_avatar(ui, rect, name, speaking);
-            return;
+            return theme::paint_face(ui, rect, name, voice);
         };
+        let speaking = voice == Voice::Talking;
         let zoom = ui.ctx().pixels_per_point();
         let place = if speaking { rect.shrink(2.5) } else { rect }.round_to_pixels(zoom);
         // Some are partly transparent.
         ui.painter().circle_filled(place.center(), place.width() * 0.5 - 0.5, CARD_HOVER);
         let texture = picture.texture(ui.ctx(), (place.width() * zoom).round().max(1.0) as u32);
-        egui::Image::new(texture).corner_radius(CornerRadius::same(255)).paint_at(ui, place);
+        egui::Image::new(texture).tint(if voice == Voice::Off { Color32::from_gray(140) } else { Color32::WHITE }).corner_radius(CornerRadius::same(255)).paint_at(ui, place);
         if speaking {
-            ui.painter().circle_stroke(rect.center(), rect.width() * 0.5 - 0.5, Stroke::new(2.0, GREEN));
+            // The orange of a drawn face that talks can't be seen on orange.
+            let c = theme::skin(ui);
+            let color = if c.bg == theme::CORAL.bg { c.text } else { c.accent };
+            ui.painter().circle_stroke(rect.center(), rect.width() * 0.5 - 0.5, Stroke::new((rect.width() * 0.05).max(2.0), color));
         }
     }
 
@@ -451,7 +454,7 @@ impl Faces {
         match id {
             0 => false,
             1..FIRST_ICON => {
-                ui.painter().text(center, Align2::CENTER_CENTER, built_in(id), theme::icons(14.0), ACCENT);
+                ui.painter().text(center, Align2::CENTER_CENTER, built_in(id), theme::icons(14.0), theme::skin(ui).accent);
                 true
             }
             _ => {
@@ -502,7 +505,7 @@ impl Faces {
         let mut clicked = None;
         if teamspeak {
             let face = Rect::from_min_size(r.min, Vec2::splat(52.0));
-            self.avatar(ui, face, u.uid.as_deref(), &u.name, false);
+            self.avatar(ui, face, u.uid.as_deref(), &u.name, Voice::Quiet);
             if let Some(large) = self.large(ui.ctx(), u.uid.as_deref()) {
                 let resp = ui.interact(face, ui.scope_id().with("face"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Show the picture")));
@@ -510,7 +513,7 @@ impl Faces {
             }
             x = face.right() + 12.0;
         }
-        theme::paint_line(ui, Pos2::new(x, r.center().y), &u.name, theme::semibold(14.0), TEXT, r.right() - x);
+        theme::paint_line(ui, Pos2::new(x, r.center().y), &u.name, theme::semibold(14.0), theme::skin(ui).text, r.right() - x);
         let looks = self.0.borrow().looks.clone();
         let groups = groups(&looks, u);
         if !groups.is_empty() {
@@ -529,10 +532,10 @@ impl Faces {
     fn group(&self, ui: &mut Ui, id: u32, name: &str, width: f32) {
         // The place for an icon that is not here yet, so that nothing moves.
         let before = if id == 0 { 8.0 } else { 26.0 };
-        let text = theme::line(ui, name, theme::regular(12.5), SUBTLE, width - before - 8.0);
+        let text = theme::line(ui, name, theme::regular(12.5), theme::skin(ui).subtle, width - before - 8.0);
         let (r, resp) = ui.allocate_exact_size(egui::vec2(before + text.size().x + 8.0, 24.0), Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
-        ui.painter().rect_filled(r, CornerRadius::same(7), BG);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), BG);
         self.icon(ui, id, Pos2::new(r.left() + 14.0, r.center().y));
         ui.painter().galley(Pos2::new(r.left() + before, r.center().y - text.size().y * 0.5), text, Color32::PLACEHOLDER);
     }

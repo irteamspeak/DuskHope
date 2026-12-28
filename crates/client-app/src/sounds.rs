@@ -24,7 +24,7 @@ use crate::{
     mirror,
     session_ui::dock_header,
     site_sounds::SiteSounds,
-    theme::{self, ACCENT, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, MUTED, SUBTLE, TEXT},
+    theme::{self, ACCENT, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, INK, MUTED, SUBTLE, TEXT},
 };
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -484,6 +484,14 @@ impl Sounds {
         dock_header(ui, tr("Edit sound"), |ui| {
             done = theme::icon_button(ui, icon::X, tr("Back to the soundboard"), MUTED).clicked();
         });
+        let foot = egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 10));
+        egui::Panel::bottom("sound-done").resizable(false).show_separator_line(false).frame(foot).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                done |= theme::primary_button(ui, tr("Done"), egui::vec2(140.0, 40.0), true).clicked();
+                let delete = egui::Button::new(theme::with_icon(icon::TRASH, tr("Delete"), 13.5, DANGER));
+                remove = ui.add_sized([ui.available_width(), 40.0], delete).clicked();
+            });
+        });
         let no_keys = self.hotkeys.live.lock().unwrap().problem;
         let sound = &mut self.list[i];
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
@@ -498,9 +506,10 @@ impl Sounds {
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                         let on = sound.entry.emoji == e;
                         if on || resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(8), if on { ACCENT_DEEP } else { CARD_HOVER });
+                            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), if on { TEXT } else { CARD_HOVER });
                         }
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, e, theme::regular(18.0), TEXT);
+                        // Not all of them have colors of their own.
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, e, theme::regular(18.0), if on { INK } else { TEXT });
                         if resp.clicked() {
                             sound.entry.emoji = e.into();
                         }
@@ -571,11 +580,6 @@ impl Sounds {
                     theme::notice(ui, icon::WARNING, p, DANGER);
                 }
 
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    done |= theme::primary_button(ui, tr("Done"), egui::vec2(110.0, 34.0), true).clicked();
-                    remove = ui.button(theme::with_icon(icon::TRASH, tr("Delete"), 13.5, DANGER)).clicked();
-                });
                 ui.add_space(10.0);
             });
         });
@@ -625,7 +629,7 @@ fn length(secs: f32) -> String {
 fn trim(ui: &mut Ui, peaks: &[f32], total: f32, e: &mut Entry, at: Option<f32>) -> Rect {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), Sense::click_and_drag());
     let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same(8), BG);
+    p.rect_filled(r, CornerRadius::same(theme::ROUND), BG);
     let inner = r.shrink2(egui::vec2(6.0, 6.0));
     let x_of = |t: f32| inner.left() + inner.width() * (t / total).clamp(0.0, 1.0);
     let end = e.end.unwrap_or(total).min(total);
@@ -673,7 +677,7 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &s.entry.name));
     let mut act = None;
-    let round = CornerRadius::same(9);
+    let round = CornerRadius::same(theme::ROUND);
     let hover = ui.rect_contains_pointer(rect);
     ui.painter().rect_filled(rect, round, if hover { CARD_HOVER } else { CARD });
     let progress = player.progress(s.id);
@@ -707,7 +711,7 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
             let b = Rect::from_center_size(Pos2::new(right - 11.0, y), Vec2::splat(22.0));
             let r = ui.interact(b, ui.scope_id().with((s.id, n)), Sense::click()).on_hover_text(tip);
             if r.hovered() {
-                ui.painter().rect_filled(b, CornerRadius::same(6), BG);
+                ui.painter().rect_filled(b, CornerRadius::same(theme::ROUND), BG);
             }
             ui.painter().text(b.center(), Align2::CENTER_CENTER, i, theme::icons(15.0), if progress.is_some() { TEXT } else { color });
             if r.clicked() {
@@ -753,6 +757,36 @@ fn tile(ui: &mut Ui, s: &Sound, player: &SoundPlayer, width: f32, hear: bool) ->
         }
     });
     act
+}
+
+#[cfg(test)]
+impl Sounds {
+    /// Some sounds, and the first one is being changed or not. For pictures.
+    pub fn pretend(&mut self, file: &Path, edit: bool) {
+        self.tab = Tab::Mine;
+        if self.list.is_empty() {
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            self.add(vec![file.to_path_buf(); 5]);
+            while (self.list.len() < 5 || self.list.iter().any(|s| !matches!(s.audio, Audio::Ready(_)))) && std::time::Instant::now() < end {
+                self.poll();
+                thread::sleep(Duration::from_millis(10));
+            }
+            for (s, (name, emoji)) in self.list.iter_mut().zip([("Air horn", "📯"), ("Drum roll", "🥁"), ("A name that is too long for its tile", "🎉"), ("صدای خنده", "😂"), ("Duck", "🦆")]) {
+                (s.entry.name, s.entry.emoji) = (name.into(), emoji.into());
+            }
+            self.list[0].entry.favorite = true;
+        }
+        self.edit = None;
+        if edit {
+            self.start_edit(0);
+        }
+    }
+
+    pub fn pretend_site(&mut self) {
+        self.edit = None;
+        self.tab = Tab::VoiceTeam;
+        self.site.pretend();
+    }
 }
 
 #[cfg(test)]

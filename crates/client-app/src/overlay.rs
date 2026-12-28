@@ -54,8 +54,8 @@ pub fn show(ctx: &egui::Context, s: &Session) {
             // The usual finishing of a frame does not reach this window.
             let galley = mirror::in_order(&galley);
             let row = Rect::from_min_size(Pos2::new(0.0, y), Vec2::new(galley.size().x + 50.0, ROW));
-            ui.painter().rect_filled(row, CornerRadius::same(16), theme::BG.gamma_multiply(0.85));
-            s.faces.avatar(ui, Rect::from_center_size(Pos2::new(17.0, row.center().y), Vec2::splat(24.0)), u.uid.as_deref(), &u.name, true);
+            ui.painter().rect_filled(row, CornerRadius::same(theme::ROUND), theme::BG.gamma_multiply(0.85));
+            s.faces.avatar(ui, Rect::from_center_size(Pos2::new(17.0, row.center().y), Vec2::splat(24.0)), u.uid.as_deref(), &u.name, theme::Voice::Talking);
             let at = Align2::LEFT_CENTER.anchor_size(Pos2::new(36.0, row.center().y), galley.size()).min;
             ui.painter().galley(at, galley, theme::TEXT);
         }

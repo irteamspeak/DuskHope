@@ -5,9 +5,23 @@
 The app speaks English and Persian. It starts in the language of the system; change it in the
 settings, behind the globe: **Language and app**. In Persian the whole window runs from right to left.
 
+## The screens
+
+The first one greets you with your name. **Change name** also changes it in your saved connections, except where you
+have an account, as that belongs to the name. A click on a server goes there; its three dots, which show under the
+pointer, have its address, name, passwords and *Remove*. For another server, type its address in the box.
+
+While connected, the channels are on the left and yours is large and orange, with everybody in it: closed eyes are a
+muted microphone, a dark face with an open mouth is talking. A click on another channel goes there, and its three dots
+show who is in it. At the bottom left are the soundboard, your account or the admin key, and the settings.
+
+On a phone your channel is on top and the others are below it. The round button at the bottom right opens the chat and
+counts what is new. The three dots at the top have everything else: camera, sharing, sounds, invite link, account and
+settings.
+
 ## Settings
 
-The gear next to your name, or on the connect screen, opens the settings. They take the whole window; a
+The button with the two sliders opens the settings. They take the whole window; a
 running call goes on behind them. Every change counts at once and is kept, also for the next connection.
 The arrow at the top, Esc, or Android's back button leads back. Ctrl+comma (Cmd+comma on a Mac) opens them too, where
 you left them. The version of the app is under **About**.
@@ -50,7 +64,8 @@ In the same place:
 - **Hear people from different sides** gives everyone in your channel their own place from left to right.
   It needs headphones and is off at first.
 
-A crossed out microphone next to a name shows who has muted theirs, and a crossed out ear who hears nobody.
+Closed eyes show who has muted their microphone, or a crossed out microphone if they have a picture. A crossed out ear
+is somebody who hears nobody.
 Sounds from the soundboard still go out while you are muted; on TeamSpeak you count as not muted while one
 plays and for a few seconds after, because its server drops all sound of those who are muted.
 
@@ -62,7 +77,7 @@ On TeamSpeak servers there are more signs, all of them in words in the menu of t
   hand: they asked for it. A microphone: somebody let them speak.
 - a megaphone for priority speakers, a star for channel commanders.
 
-Where you can't speak yourself, a notice above your voice controls says so, with a button to ask. Those who
+Where you can't speak yourself, a notice above the chat says so, with a button to ask. Those who
 may let others speak see the request in the chat, and do it from the menu of the person.
 
 Click a person to change how loud you hear them, up to 200%. The app remembers it by server and name.
@@ -79,11 +94,11 @@ the app again. A game that takes the whole screen for itself ("exclusive fullscr
 
 ## Sharing the screen and the camera
 
-On DuskHope and TeamSpeak 6 servers, the button with the screen above the chat shares a screen or a window with your channel.
+On DuskHope and TeamSpeak 6 servers, the button with the screen next to *Mute* shares a screen or a window with your channel.
 On a Mac, the one with the camera next to it turns your camera on; both can be on at the same time. macOS asks
 you the first time. The camera only runs while somebody watches, and **See what the others see** shows you
 yourself.
-While you share, a red box above your name says so and how many are watching, and has the button to stop.
+While you share, a notice above the chat says so and how many are watching, and has the button to stop.
 Changing the channel or leaving also stops it. Nothing is sent while nobody watches.
 
 **Share what the computer plays too**, in the same dialog, sends the sound of all apps except DuskHope, so nobody
@@ -91,7 +106,7 @@ hears themselves. It works on Windows 10 (version 2004 or newer), macOS 13 or ne
 PipeWire or PulseAudio; on Android and older systems only the picture is shared. Those who watch can turn it off with the speaker button on the picture. Server and
 viewers need DuskHope 0.4.0 or newer.
 
-Whoever shares has a small screen next to their name. Click it, or **Watch** above the chat, to see it; the
+Whoever shares has a small screen at their face. Click it, or **Watch** above the chat, to see it; the
 button with the corners, or a double click, gives it the whole window.
 
 On **TeamSpeak 6** the pictures go straight from whoever shares to everyone who watches, not through the server:
@@ -131,13 +146,13 @@ notification shows that you are connected. Swiping the app away ends the call.
 
 ## Accounts, roles and channels on DuskHope servers
 
-- **Account**: press *Account* above the chat and choose a password. From then on nobody else can use your
+- **Account**: press the button with the person at the bottom left (*Account*) and choose a password. From then on nobody else can use your
   name on that server. The app saves the password like the others.
 - **Roles**: guest (no account), member, moderator and admin. Moderators can move, kick and ban; admins can
   also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
   their own role or above. The first admin is made with the server's admin key, see
   [server.md](server.md#accounts-and-roles).
-- **Channels**: right click one, or press its three dots. A channel is open to everyone, to members, to
+- **Channels**: right click one, or press its three dots; yours has them next to its large name. A channel is open to everyone, to members, to
   moderators, or only to the people you choose. The first one is always open, because everyone starts there.
   Channels can be inside others, up to four deep: pick **Inside of** when you edit one, or *Add a channel inside*.
   Everyone may enter a channel that is open to them, whatever it is inside of. Deleting one deletes those inside it.
@@ -148,7 +163,7 @@ stay in your channel. It gives up after a while and says so.
 
 ## Soundboard
 
-Open it with the confetti button above the chat. Drop audio files on it, or use **+** (MP3, WAV, OGG,
+Open it with **Sounds** at the bottom left. Drop audio files on it, or use **+** (MP3, WAV, OGG,
 FLAC, M4A, AAC; up to 2 minutes each), click one to play it to everyone in your channel, click again to
 stop. Hover a sound to preview it privately, mark it as a favorite or edit it: its name, emoji, volume,
 the part to play, and a hotkey. Hotkeys work while another app is in front, but only while connected;
@@ -172,7 +187,7 @@ chat, voice and files work. It uses the unofficial
 break it.
 
 - **Private messages and pokes**: click a person. A poke is a short message (100 characters at most) that
-  makes a sound on their side. Private chats are listed above the channels. Write to somebody again to
+  makes a sound on their side. Private chats are listed above the messages. Write to somebody again to
   see your earlier messages.
 - **Channels with a password** have a lock. The app asks for the password and remembers it until you
   disconnect.
@@ -182,11 +197,11 @@ break it.
 
 - **Managing**: the same menus add, change and delete channels, move, kick and ban people, and give groups.
   You see what your permissions allow, as far as the server tells; for the rest it answers with a refusal.
-- **Bans**: under *Admin key* above the chat, if you may see them. TeamSpeak has up to three entries for one
+- **Bans**: under *Admin key* (the key at the bottom left), if you may see them. TeamSpeak has up to three entries for one
   ban (address, identity, myTeamSpeak account); the app shows them as one and lifts them together. After several
   quick attempts to come back the server refuses an address for a few minutes, with or without a ban.
 
-If you have the server's privilege ("admin") key, connect and press *Admin key* above the chat: the
+If you have the server's privilege ("admin") key, connect and press the key at the bottom left: the
 server puts you in the key's group. The key is not stored. The group belongs to your TeamSpeak identity,
 so keep its file.
 
@@ -221,13 +236,13 @@ upgraded.
 
 ## Invite links
 
-The button next to the server's name copies a link like
+The button with the person and the plus, next to the server's name, copies a link like
 `https://voiceteam.ir/open#address=example.com&channel=5`. It never contains a password. On Android it opens
 the app straight away; elsewhere the page has a button for that, and offers the app to those who don't have
 it. The part after the `#` stays in the browser, so the website does not learn where people are invited to.
 
 Opening it brings people to that channel if they have saved the server, and
-otherwise fills in the connect screen, where they press Connect themselves. An invite can also be pasted as
+otherwise fills in a form, where they press Join themselves. An invite can also be pasted as
 the address, as can `duskhope://` and TeamSpeak's `ts3server://` links. On macOS it always has to be pasted.
 
 ## Staying around
@@ -266,7 +281,7 @@ encrypted with a key from its keystore.
 
 ## New versions
 
-When it starts, the app asks GitHub for the newest version, and the connect screen links to it if it is newer
+When it starts, the app asks GitHub for the newest version, and the first screen links to it if it is newer
 than yours. The request says nothing about you beyond what any visit to a web page does.
 
 ## Music bot

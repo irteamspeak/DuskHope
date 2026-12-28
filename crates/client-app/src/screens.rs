@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{ChannelNode, Client, Clip, Facts, ServerKind, Muted, Reaction, Role, UserInfo};
+use duskhope_client_core::{AccountInfo, ChannelNode, Client, Clip, Facts, ServerKind, Muted, Reaction, Role, UserInfo};
 use eframe::egui::{self, epaint::Primitive, Color32, Context, Event, Pos2, Rect, TextureId, Vec2};
 
 use crate::{
@@ -28,8 +28,12 @@ use crate::{
     theme, App, Form,
 };
 
-const PORT: u16 = 47_931;
+/// The languages can be drawn at the same time, by two runs with `SCREENS_IN=en` and `SCREENS_IN=fa`.
+fn port() -> u16 {
+    if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 47_932 } else { 47_931 }
+}
 const ZOOM: f32 = 2.0;
+const PHONE: Vec2 = Vec2::new(390.0, 844.0);
 
 struct Server(Child);
 impl Drop for Server {
@@ -41,7 +45,7 @@ impl Drop for Server {
 
 fn server(dir: &std::path::Path) -> Server {
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/duskhope-server");
-    let at = format!("127.0.0.1:{PORT}");
+    let at = format!("127.0.0.1:{}", port());
     let s = Server(Command::new(bin).args(["--open", "--bind", &at]).arg("--files-dir").arg(dir.join("f")).arg("--tls-dir").arg(dir).spawn().expect("server binary"));
     let started = Instant::now();
     while std::net::TcpStream::connect(&at).is_err() {
@@ -64,6 +68,7 @@ fn app(ctx: &Context) -> App {
         selected: Some(0),
         form,
         show_missing: false,
+        home: crate::login::Home::of("Amir"),
         error: None,
         notice: None,
         pending: None,
@@ -93,7 +98,7 @@ fn app(ctx: &Context) -> App {
 
 /// A busy server: `people` in its channels, and `lines` of chat in ours.
 fn session(people: u32, lines: u64) -> Session {
-    let client = Client::connect(&format!("127.0.0.1:{PORT}"), "Amir", "", None, || {}).unwrap();
+    let client = Client::connect(&format!("127.0.0.1:{}", port()), "Amir", "", None, || {}).unwrap();
     let mut s = Session::new(client, "Night Raiders".into(), "raiders.example.com".into(), "Amir".into(), Default::default(), None);
     // What the server says at the beginning, so that it does not replace the rest later.
     let end = Instant::now() + Duration::from_secs(5);
@@ -298,6 +303,42 @@ fn measure(screen: &mut Screen, app: &mut App, name: &str) {
     println!("{name:<18} median {:>7.1} us   p95 {:>7.1} us   {triangles:>6} triangles   {:>3} draws   repaints by itself: {idle}", us(times[times.len() / 2]), us(times[times.len() * 95 / 100]), meshes.count());
 }
 
+type Shot<'a> = &'a dyn Fn(&mut Screen, &mut App, &str, Option<Pos2>);
+
+/// The list of channels as it changes: looking for something, without the empty ones, folded, on TeamSpeak
+/// with a password, and after a move. On a phone too.
+fn channels(screen: &mut Screen, app: &mut App, shot: Shot) {
+    let s = app.session.as_mut().unwrap();
+    s.view.find = if crate::i18n::rtl() { "سارا" } else { "mina" }.into();
+    if let Some(u) = s.users.get_mut(&5000).filter(|_| crate::i18n::rtl()) {
+        u.name = "سارا محمدی".into();
+    }
+    shot(screen, app, "find", None);
+    app.session.as_mut().unwrap().view.find = "nobody at all".into();
+    shot(screen, app, "find-nothing", None);
+    app.session.as_mut().unwrap().view.find.clear();
+    app.panels.settings.hide_empty = true;
+    shot(screen, app, "hide-empty", None);
+    app.panels.settings.hide_empty = false;
+    let s = app.session.as_mut().unwrap();
+    let before = (s.my_channel(), s.users.clone());
+    s.view.fold(901);
+    s.client.kind = ServerKind::TeamSpeak;
+    let me = s.me;
+    s.users.get_mut(&me).unwrap().channel = 905;
+    shot(screen, app, "moved", None);
+    let mut phone = Screen::new(PHONE);
+    shot(&mut phone, app, "phone-moved", None);
+    let s = app.session.as_mut().unwrap();
+    s.client.kind = ServerKind::Dusk;
+    s.view.fold(901);
+    s.users = before.1;
+    s.talks.clear();
+    screen.settle(app, None);
+    assert_eq!(app.session.as_ref().unwrap().my_channel(), before.0);
+    shot(&mut phone, app, "phone-channels", None);
+}
+
 #[test]
 #[ignore = "makes pictures and measures, tests nothing"]
 fn screens() {
@@ -310,8 +351,11 @@ fn screens() {
     let _server = server(&dir);
     let desk = egui::vec2(1080.0, 700.0);
     for language in [Lang::English, Lang::Persian] {
-        language.set();
         let fa = language == Lang::Persian;
+        if std::env::var("SCREENS_IN").is_ok_and(|only| fa != (only == "fa")) {
+            continue;
+        }
+        language.set();
         let name = |n: &str| if fa { format!("fa-{n}") } else { n.to_string() };
         let mut screen = Screen::new(desk);
         let app = &mut app(&screen.ctx);
@@ -323,18 +367,36 @@ fn screens() {
         if !fa {
             measure(&mut screen, app, "login");
             app.error = Some("connection timed out".into());
-            app.show_missing = true;
-            app.form.nickname.clear();
             shot(&mut screen, app, "login-error", None);
+            app.error = Some("server refused login: wrong password".into());
+            app.home.form = true;
+            app.select(1);
+            app.error = Some("server refused login: wrong password".into());
+            shot(&mut screen, app, "login-form", None);
             app.error = None;
-            app.show_missing = false;
+            app.home.form = false;
+            // Somebody new.
+            let saved = std::mem::take(&mut app.profiles);
+            (app.selected, app.home.me) = (None, String::new());
+            shot(&mut screen, app, "login-new", None);
+            shot(&mut Screen::new(PHONE), app, "phone-login-new", None);
+            (app.profiles, app.home) = (saved, crate::login::Home::of("Amir"));
         }
+        for (n, size) in [("login-large", egui::vec2(1600.0, 900.0)), ("login-small", egui::vec2(760.0, 480.0))] {
+            shot(&mut Screen::new(size), app, n, None);
+        }
+        shot(&mut screen, app, "login-over", Some(egui::pos2(540.0, 560.0)));
         // The bin of the second one, which asks first.
-        screen.click(app, egui::pos2(215.0, 179.0));
         let kept = app.profiles.len();
-        shot(&mut screen, app, "login-remove", Some(egui::pos2(215.0, 179.0)));
+        app.select(1);
+        app.home.form = true;
+        screen.settle(app, None);
+        let bin = egui::pos2(if fa { 627.0 } else { 453.0 }, 541.0);
+        screen.click(app, bin);
+        shot(&mut screen, app, "login-remove", Some(bin));
         assert_eq!(app.profiles.len(), kept, "one click deletes nothing");
-        // Going away is a no; then the keyboard goes to the first in the list.
+        app.home.form = false;
+        // The keyboard goes to the first in the list.
         screen.settle(app, None);
         let tab = |pressed| Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
         for _ in 0..3 {
@@ -343,7 +405,7 @@ fn screens() {
         let drawn = screen.frame(app, Vec::new());
         screen.save(&drawn, &name("login-keyboard"));
         app.session = Some(session(10, 24));
-        shot(&mut screen, app, "session", Some(egui::pos2(600.0, 300.0)));
+        shot(&mut screen, app, "session", None);
         {
             let c = &app.session.as_ref().unwrap().client;
             c.set_muted(true);
@@ -362,7 +424,7 @@ fn screens() {
             shot(&mut screen, app, n, None);
         }
         app.panels.page = None;
-        screen.click(app, egui::pos2(if fa { 1000.0 } else { 80.0 }, 26.0));
+        screen.click(app, egui::pos2(if fa { 1000.0 } else { 80.0 }, 40.0));
         shot(&mut screen, app, "server", None);
         app.session.as_mut().unwrap().ask = None;
         app.session.as_mut().unwrap().video.pretend_picker();
@@ -377,28 +439,52 @@ fn screens() {
         }
         shot(&mut screen, app, "server-ts", None);
         app.session.as_mut().unwrap().ask = None;
+        screen.click(app, egui::pos2(if fa { 852.0 } else { 228.0 }, 664.0));
+        shot(&mut screen, app, "key", None);
+        screen.click(app, egui::pos2(540.0, 90.0));
         app.panels.dock = Some(Dock::Music);
         app.panels.music.pretend("raiders.example.com");
         shot(&mut screen, app, "queue", None);
-        let (row, handle) = if fa { (egui::pos2(150.0, 330.0), 304.0) } else { (egui::pos2(930.0, 330.0), 776.0) };
+        let (row, handle) = if fa { (egui::pos2(150.0, 400.0), 304.0) } else { (egui::pos2(930.0, 400.0), 776.0) };
         shot(&mut screen, app, "queue-over", Some(row));
         // Held by its handle, two places further down.
         let at = |y| Event::PointerMoved(egui::pos2(handle, y));
-        screen.frame(app, vec![at(330.0)]);
-        screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 330.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
-        (1..=10).for_each(|i| _ = screen.frame(app, vec![at(330.0 + 9.6 * i as f32)]));
-        let drawn = screen.settle(app, Some(egui::pos2(handle, 426.0)));
+        screen.frame(app, vec![at(400.0)]);
+        screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 400.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+        (1..=10).for_each(|i| _ = screen.frame(app, vec![at(400.0 + 9.6 * i as f32)]));
+        let drawn = screen.settle(app, Some(egui::pos2(handle, 496.0)));
         screen.save(&drawn, &name("queue-drag"));
         screen.frame(app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-        screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 426.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 496.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
         app.panels.dock = None;
         app.session.as_mut().unwrap().client.kind = ServerKind::Dusk;
+        channels(&mut screen, app, &shot);
         if fa {
             continue;
         }
         app.panels.dock = Some(Dock::Sounds);
         shot(&mut screen, app, "sounds", None);
+        app.panels.sounds.pretend(&tone(&dir), false);
+        shot(&mut screen, app, "sounds-some", Some(egui::pos2(820.0, 260.0)));
+        app.panels.sounds.pretend(&tone(&dir), true);
+        shot(&mut screen, app, "sounds-edit", None);
+        app.panels.sounds.pretend_site();
+        shot(&mut screen, app, "sounds-site", None);
+        app.panels.sounds.pretend(&tone(&dir), false);
         app.panels.dock = None;
+        for (at, n) in [(egui::pos2(228.0, 664.0), "account"), (egui::pos2(966.0, 646.0), "emoji")] {
+            screen.click(app, at);
+            shot(&mut screen, app, n, None);
+            screen.click(app, egui::pos2(600.0, 90.0));
+        }
+        for (what, n) in [(Question::People, "people"), (Question::Channel(crate::manage::ChannelForm::new(None)), "channel-form")] {
+            let s = app.session.as_mut().unwrap();
+            let account = |name: &str, role| AccountInfo { name: name.into(), role };
+            s.ask(what);
+            s.people = Some((vec![account("Amir", Role::Admin), account("Sara", Role::Moderator), account("Navid", Role::Member)], Vec::new()));
+            shot(&mut screen, app, n, None);
+        }
+        app.session.as_mut().unwrap().ask = None;
         // A sound of ours counts as talking.
         let clip = Clip::load(&tone(&dir)).unwrap();
         app.session.as_ref().unwrap().client.sounds().play(1, &clip, 1.0, false);
@@ -408,21 +494,73 @@ fn screens() {
         app.session.as_mut().unwrap().ask(Question::Kick { user: 5000 });
         shot(&mut screen, app, "dialog", None);
         app.session.as_mut().unwrap().ask = None;
-        // Somebody in the list.
-        screen.click(app, egui::pos2(100.0, 178.0));
-        shot(&mut screen, app, "person", Some(egui::pos2(100.0, 178.0)));
-        screen.click(app, egui::pos2(700.0, 200.0));
+        // Somebody in our channel.
+        screen.click(app, egui::pos2(510.0, 156.0));
+        shot(&mut screen, app, "person", Some(egui::pos2(510.0, 156.0)));
+        screen.click(app, egui::pos2(900.0, 300.0));
         app.session.as_mut().unwrap().chat.clear();
         shot(&mut screen, app, "empty", None);
-        let mut phone = Screen::new(egui::vec2(400.0, 780.0));
+        let mut phone = Screen::new(PHONE);
         shot(&mut phone, app, "phone", None);
         app.session = Some(session(10, 24));
         app.panels.chat = true;
         shot(&mut phone, app, "phone-chat", None);
+        app.panels.chat = false;
+        phone.click(app, egui::pos2(352.0, 34.0));
+        shot(&mut phone, app, "phone-more", None);
+        phone.click(app, egui::pos2(100.0, 800.0));
+        app.panels.dock = Some(Dock::Sounds);
+        shot(&mut phone, app, "phone-sounds", None);
+        app.panels.dock = None;
+        app.session.as_ref().unwrap().client.set_mode(duskhope_client_core::MicMode::Ptt);
+        shot(&mut phone, app, "phone-hold", None);
+        app.panels.chat = true;
+        app.session.as_ref().unwrap().client.set_muted(false);
+        shot(&mut phone, app, "phone-chat-hold", None);
+        app.panels.chat = false;
+        shot(&mut screen, app, "hold", None);
+        app.session.as_ref().unwrap().client.set_mode(duskhope_client_core::MicMode::Vad);
+        // Who is in another channel.
+        screen.click(app, egui::pos2(284.0, 210.0));
+        shot(&mut screen, app, "channel-menu", None);
+        screen.click(app, egui::pos2(600.0, 90.0));
+        {
+            // Somebody shares a screen, and something is looked for.
+            let s = app.session.as_mut().unwrap();
+            let channel = s.my_channel();
+            s.video.started(duskhope_client_core::ShareInfo { id: 1, user: 5000, channel, kind: duskhope_client_core::VideoKind::Screen });
+        }
+        shot(&mut screen, app, "shared", None);
+        app.panels.chat = true;
+        shot(&mut phone, app, "phone-shared", None);
+        app.panels.chat = false;
+        app.session.as_mut().unwrap().video.ended(1);
+        screen.click(app, egui::pos2(1038.0, 418.0));
+        screen.settle(app, None);
+        screen.frame(app, vec![Event::Text("plan".into())]);
+        std::thread::sleep(Duration::from_millis(400));
+        shot(&mut screen, app, "search", None);
+        app.session.as_mut().unwrap().search.close();
+        app.session.as_mut().unwrap().open_talk(0);
+        shot(&mut screen, app, "private", None);
         app.session = None;
         shot(&mut phone, app, "phone-login", None);
+        app.panels.page = Some(Section::Voice);
+        shot(&mut phone, app, "phone-settings", None);
+        app.panels.page = None;
+        // Between a phone and a desktop.
+        app.session = Some(session(10, 24));
+        app.panels.chat = false;
+        let mut small = Screen::new(egui::vec2(760.0, 480.0));
+        shot(&mut small, app, "small", None);
+        let mut wide = Screen::new(egui::vec2(1600.0, 900.0));
+        app.panels.dock = Some(Dock::Sounds);
+        shot(&mut wide, app, "wide", None);
+        app.panels.dock = None;
         app.session = Some(session(60, 1000));
         measure(&mut screen, app, "busy session");
+        shot(&mut screen, app, "crowd", None);
+        shot(&mut phone, app, "phone-crowd", None);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
