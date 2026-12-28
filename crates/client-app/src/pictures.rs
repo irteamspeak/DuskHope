@@ -259,7 +259,7 @@ mod tests {
         let path = dir.join("a.png");
         let made = |w, h, banner, limit| {
             // Noise, which takes the most room.
-            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7919 ^ y * 104_729) as u8, (x * y) as u8, (x ^ y) as u8])).save(&path).unwrap();
+            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([((x * 7919) ^ (y * 104_729)) as u8, (x * y) as u8, (x ^ y) as u8])).save(&path).unwrap();
             for_server(&path, banner, limit).map(|jpeg| {
                 assert!(jpeg.starts_with(b"\xFF\xD8\xFF") && jpeg.len() as u64 <= limit);
                 decode(&jpeg).unwrap().resolution()
