@@ -20,7 +20,11 @@ pub mod phone;
 #[cfg(target_os = "android")]
 use phone as system;
 
-use super::picture::Image;
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "shots.rs"]
+mod shots;
+
+use super::picture::{self, Frame, Image};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
@@ -45,6 +49,29 @@ pub fn sources() -> Result<Vec<Source>, String> {
         return Ok(wayland::sources());
     }
     system::sources()
+}
+
+/// The most that [`previews`] are wide and high.
+const PREVIEW: (usize, usize) = (480, 270);
+
+/// How each of these looks now, small, one after the other: which one, and `None` if there is nothing to see of it, as
+/// of a minimized window. Takes a while. Ends when `show` returns false.
+pub fn previews(sources: &[Source], mut show: impl FnMut(usize, Option<Frame>) -> bool) {
+    let mut each = |i: usize, image: Option<Image>| show(i, image.map(|image| picture::small(&image, PREVIEW)));
+    #[cfg(any(windows, target_os = "macos"))]
+    shots::all(sources, &mut each);
+    #[cfg(target_os = "linux")]
+    for (i, source) in sources.iter().enumerate() {
+        let mut image = Image::default();
+        // The desktop has its own when it asks.
+        let seen = source.kind != SourceKind::Asks && source.clone().open().and_then(|mut c| c.grab(&mut image)).unwrap_or(false);
+        if !each(i, seen.then_some(image)) {
+            return;
+        }
+    }
+    // Android asks the user itself.
+    #[cfg(target_os = "android")]
+    let _ = (sources, &mut each);
 }
 
 /// Whether we can use cameras on this system.
@@ -156,6 +183,26 @@ pub mod pretend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "takes pictures of this computer's screens and windows"]
+    fn previews_what_can_be_shared() {
+        let sources = sources().unwrap();
+        let (started, mut seen) = (std::time::Instant::now(), Vec::new());
+        previews(&sources, |i, frame| {
+            println!("{:?} {i} after {:?}: {:?}", sources[i].kind, started.elapsed(), frame.as_ref().map(|f| (f.width, f.height)));
+            seen.push(frame.is_some());
+            true
+        });
+        assert_eq!(seen.len(), sources.len());
+        assert!(sources.iter().zip(&seen).all(|(s, seen)| *seen || s.kind != SourceKind::Screen), "a screen without a picture");
+        let mut first = 0;
+        previews(&sources, |_, _| {
+            first += 1;
+            false
+        });
+        assert_eq!(first, 1, "goes on though nobody looks");
+    }
 
     #[test]
     #[ignore = "takes a picture of this computer's screen, which has to allow it"]

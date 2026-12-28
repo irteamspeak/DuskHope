@@ -100,7 +100,7 @@ impl Do {
             Self::Mute => (icon::MICROPHONE, tr("Mute"), tr("Mute"), if orange { (INK, Color32::WHITE) } else { (NIGHT.hover, NIGHT.text) }),
             Self::Deafen if s.client.deafened() => (icon::SPEAKER_SLASH, "", tr("Hear others again"), on),
             Self::Deafen => (icon::HEADPHONES, "", tr("Stop hearing others"), off),
-            Self::Share(VideoKind::Screen) if video_ui::shares(s, VideoKind::Screen) => (icon::STOP, "", tr("Stop sharing"), on),
+            Self::Share(VideoKind::Screen) if video_ui::shares(s, VideoKind::Screen) => (icon::MONITOR, tr("Stop"), tr("Stop sharing"), on),
             Self::Share(VideoKind::Screen) => (icon::MONITOR_ARROW_UP, "", tr("Share your screen"), off),
             Self::Share(VideoKind::Camera) if video_ui::shares(s, VideoKind::Camera) => (icon::VIDEO_CAMERA_SLASH, "", tr("Turn the camera off"), on),
             Self::Share(VideoKind::Camera) => (icon::VIDEO_CAMERA, "", tr("Turn your camera on"), off),

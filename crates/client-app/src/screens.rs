@@ -365,6 +365,9 @@ fn screens() {
         let mut screen = Screen::new(desk);
         let app = &mut app(&screen.ctx);
         let shot = |screen: &mut Screen, app: &mut App, n: &str, pointer: Option<Pos2>| {
+            if std::env::var("SCREENS_ONLY").is_ok_and(|only| !only.split(',').any(|o| o == n)) {
+                return;
+            }
             let drawn = screen.settle(app, pointer);
             screen.save(&drawn, &name(n));
         };
@@ -459,7 +462,12 @@ fn screens() {
         app.session.as_mut().unwrap().ask = None;
         app.session.as_mut().unwrap().video.pretend_picker();
         shot(&mut screen, app, "camera", None);
+        app.session.as_mut().unwrap().video.pretend_screens(&screen.ctx);
+        shot(&mut screen, app, "share", None);
         app.session.as_mut().unwrap().video.pretend_no_picker();
+        app.session.as_mut().unwrap().pretend_share();
+        shot(&mut screen, app, "sharing", None);
+        app.session.as_mut().unwrap().video.stop_all();
         {
             let s = app.session.as_mut().unwrap();
             s.client.kind = ServerKind::TeamSpeak;

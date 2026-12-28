@@ -55,6 +55,7 @@ x11rb = { version = "0.13.2", features = ["composite", "randr", "shm", "xfixes"]
 wasapi = "0.28.0"
 windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Variant"] }
 windows-capture = "2.0.1"
+xcap = "0.11.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
