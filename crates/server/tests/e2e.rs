@@ -1563,13 +1563,13 @@ fn music_comes_and_goes_with_the_plan() {
 /// What the process that decodes a song answers: what it says about it, and how many samples come.
 fn decode(args: &[&str], song: &[u8]) -> (bool, Option<(serde_json::Value, usize)>) {
     use std::process::Stdio;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_duskhope-server")).arg("decode-song").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    let (mut to, song) = (child.stdin.take().unwrap(), song.to_vec());
-    // It may not want all of it.
-    let feed = std::thread::spawn(move || _ = to.write_all(&song));
+    let dir = temp("decode");
+    std::fs::write(dir.join("song"), song).unwrap();
+    let file = std::fs::File::open(dir.join("song")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_duskhope-server")).arg("decode-song").args(args).stdin(file).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut out = Vec::new();
     child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
-    feed.join().unwrap();
     let told = out.split_first_chunk::<4>().map(|(len, rest)| {
         let (head, sound) = rest.split_at(u32::from_le_bytes(*len) as usize);
         (serde_json::from_slice(head).unwrap(), sound.len() / 2)
