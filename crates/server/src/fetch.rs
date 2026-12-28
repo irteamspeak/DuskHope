@@ -2,7 +2,9 @@
 //! from people, so they must not lead into the network that the server is in.
 
 use std::{
+    io::Read,
     net::{IpAddr, SocketAddr},
+    path::Path,
     time::Duration,
 };
 
@@ -18,7 +20,7 @@ use ureq::{
     Agent, Error,
 };
 
-use crate::decode::{tidy, MAX_BYTES};
+use crate::decode::{tidy, Fetched, MAX_BYTES, TOO_LARGE};
 
 const NOT_FOUND: &str = "the song could not be downloaded";
 /// The most songs that a search shows.
@@ -59,18 +61,26 @@ fn config(whole: Duration) -> ureq::config::ConfigBuilder<ureq::typestate::Agent
     Agent::config_builder().proxy(None).user_agent("DuskHope").max_redirects(5).timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(whole))
 }
 
+/// Straight to the disk: it can be large.
+fn save(from: impl Read, dir: &Path) -> Result<Fetched, String> {
+    let fail = |e: std::io::Error| {
+        tracing::info!("a song was not downloaded: {e}");
+        NOT_FOUND.to_string()
+    };
+    let (song, mut to) = Fetched::create(dir).map_err(fail)?;
+    let size = std::io::copy(&mut from.take(MAX_BYTES + 1), &mut to).map_err(fail)?;
+    if size > MAX_BYTES { Err(TOO_LARGE.into()) } else { Ok(song) }
+}
+
 /// A file from the internet. Takes a while.
-pub fn download(link: &str) -> Result<Vec<u8>, String> {
+fn download(link: &str, dir: &Path) -> Result<Fetched, String> {
     let agent = Agent::with_parts(config(Duration::from_secs(120)).https_only(true).build(), DefaultConnector::default(), Outside(DefaultResolver::default()));
     let mut answer = agent.get(link).call().map_err(|e| {
         // Not the address: it can be a secret.
         tracing::info!("a song was not downloaded: {e}");
         NOT_FOUND
     })?;
-    answer.body_mut().with_config().limit(MAX_BYTES).read_to_vec().map_err(|e| match e {
-        Error::BodyExceedsLimit(_) => "this file is too large to be played".into(),
-        _ => NOT_FOUND.into(),
-    })
+    save(answer.body_mut().as_reader(), dir)
 }
 
 /// Whether somebody may give this to the bot.
@@ -194,15 +204,15 @@ impl Home {
     }
 
     /// The file behind an address. Takes a while.
-    pub fn song(&self, link: &str) -> Result<Vec<u8>, String> {
+    pub fn song(&self, link: &str, dir: &Path) -> Result<Fetched, String> {
         if !self.has(link) {
-            return download(link);
+            return download(link, dir);
         }
         let place: Place = self.get(link, None).map_err(|e| {
             tracing::info!("a song was not found again: {e}");
             NOT_FOUND
         })?;
-        download(&place.url)
+        download(&place.url, dir)
     }
 }
 
@@ -220,8 +230,28 @@ mod tests {
         }
         // Whatever way it is written.
         for link in ["https://127.0.0.1:1/a.mp3", "https://localhost:1/a.mp3", "https://[::1]:1/a.mp3", "http://example.com/a.mp3"] {
-            assert_eq!(download(link).unwrap_err(), NOT_FOUND, "{link}");
+            assert_eq!(download(link, &std::env::temp_dir()).unwrap_err(), NOT_FOUND, "{link}");
         }
+    }
+
+    #[test]
+    fn songs_are_only_on_the_disk_while_they_are_needed() {
+        let dir = std::env::temp_dir().join(format!("duskhope-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = || std::fs::read_dir(&dir).unwrap().count();
+        let song = save(&b"la la la"[..], &dir).unwrap();
+        assert_eq!(there(), 1);
+        drop(song);
+        assert_eq!(there(), 0);
+        assert!(save(std::io::repeat(1).take(MAX_BYTES), &dir).is_ok());
+        assert_eq!(save(std::io::repeat(1), &dir).unwrap_err(), TOO_LARGE);
+        assert_eq!(there(), 0);
+        // The server ended while one played.
+        std::mem::forget(save(&b"la"[..], &dir).unwrap());
+        std::fs::write(dir.join("7.bin"), "shared").unwrap();
+        Fetched::sweep(&dir);
+        assert!(there() == 1 && dir.join("7.bin").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -87,7 +87,8 @@ Servers hosted by [VoiceTeam](https://voiceteam.ir) can have a music bot that DJ
 ([how it is used](client.md#music)). VoiceTeam gives each of its servers a key, and the server asks there every few
 minutes whether its plan has music. The search for songs is there, too. A server that you run yourself has no music bot.
 
-A song may be 100 MiB, and 200 can wait. The bot sends each listener about 100 kbit/s, or about 20 to those with a slow
+A song may be 100 MiB, and 200 can wait. It is read from the disk while it plays, so a long one takes no more memory; one
+from a link is in the files folder until it is over. The bot sends each listener about 100 kbit/s, or about 20 to those with a slow
 connection. The server fetches links itself, takes only HTTPS, and nothing that leads into private networks. Each song
 is read in a process of its own, so a broken file can't stop the server. The playlists are in `music.json` in
 `--tls-dir`, readable only by the server's user.

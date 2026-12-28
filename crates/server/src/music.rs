@@ -21,7 +21,7 @@ use duskhope_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    decode::{tidy, About, Next, Stream, Tape},
+    decode::{tidy, About, Fetched, Next, Stream, Tape},
     fetch::{self, Home},
     state::{Session, State},
     tls::write_private,
@@ -326,6 +326,7 @@ pub struct Jukebox {
 /// Music, once VoiceTeam says that this server has it.
 pub fn spawn(state: Arc<State>, port: Port, dir: &Path, key: String) -> std::io::Result<Sender<Msg>> {
     let (tx, rx) = std::sync::mpsc::channel();
+    Fetched::sweep(&state.files_dir);
     let home = Arc::new(Home::new(key));
     let jukebox = Jukebox { state, port, tx: tx.clone(), lists: Lists::load(dir), home: home.clone(), allowed: false, searches: Arc::default(), bot: None };
     std::thread::Builder::new().name("music".into()).spawn(move || jukebox.run(&rx))?;
@@ -560,8 +561,8 @@ impl Jukebox {
         let (tx, turn, files, home) = (self.tx.clone(), b.turn, self.state.files_dir.clone(), self.home.clone());
         std::thread::spawn(move || {
             let tape = match source {
-                Source::Link(link) => home.song(&link).map(|all| Tape::Bytes(all.into())),
-                Source::File(id) => Ok(Tape::File(files.join(format!("{id}.bin")))),
+                Source::Link(link) => home.song(&link, &files).map(|song| Tape::Fetched(song.into())),
+                Source::File(id) => Ok(Tape::Shared(files.join(format!("{id}.bin")))),
             };
             let song = tape.and_then(|tape| Stream::open(&tape, 0, gain).map(|(stream, about)| (tape, stream, about)));
             let _ = tx.send(Msg::Ready(turn, song));

@@ -1,13 +1,14 @@
 //! Songs become sound in a process of their own: this program again, started with [`ARG`]. What people send in can be
 //! broken or made to do harm, and then that process ends, and not the server with everybody in it.
 //!
-//! It takes the file on its standard input, and answers with `[u32 le length][About as JSON]` and then the sound:
+//! It gets the file as its standard input and reads it from the disk bit by bit, so that a long song takes no more memory
+//! than a short one. It answers with `[u32 le length][About as JSON]` and then the sound:
 //! 48 kHz, one channel, 16 bits. It ends when nobody reads any more.
 
 use std::{
     fs::File,
-    io::{Cursor, Read, Write},
-    path::PathBuf,
+    io::{Read, Seek, Write},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError},
@@ -23,13 +24,15 @@ use symphonia::core::{
     codecs::audio::{AudioDecoder, AudioDecoderOptions},
     errors::Error,
     formats::{probe::Hint, FormatOptions, FormatReader, SeekMode, SeekTo, TrackType},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream},
     meta::{MetadataOptions, StandardTag},
     units::Time,
 };
 
 /// The first argument of the process that decodes. Behind it: from where on in ms, and how loud, if that is known.
 pub const ARG: &str = "decode-song";
+/// The most memory that the process takes, whatever is in the file. The covers in it count, too.
+const MEMORY: u64 = 256 << 20;
 /// The largest file that is played.
 pub const MAX_BYTES: u64 = 100 << 20;
 /// How loud songs are (RMS): below people who talk.
@@ -41,6 +44,7 @@ const AHEAD: usize = 50;
 /// Longer than it takes to begin with the largest file.
 const PATIENCE: Duration = Duration::from_secs(30);
 const NOT_AUDIO: &str = "this file can't be played";
+pub const TOO_LARGE: &str = "this file is too large to be played";
 
 /// What a file says about itself.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -62,8 +66,8 @@ struct Reader {
 }
 
 impl Reader {
-    fn open(file: Arc<[u8]>) -> Option<Self> {
-        let stream = MediaSourceStream::new(Box::new(Cursor::new(file)), Default::default());
+    fn open(file: impl MediaSource + 'static) -> Option<Self> {
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
         let format = symphonia::default::get_probe().probe(&Hint::new(), stream, FormatOptions::default(), MetadataOptions::default()).ok()?;
         let track = format.default_track(TrackType::Audio)?;
         let decoder = symphonia::default::get_codecs().make_audio_decoder(track.codec_params.as_ref()?.audio()?, &AudioDecoderOptions::default()).ok()?;
@@ -135,8 +139,8 @@ pub fn tidy(text: &str) -> String {
 }
 
 /// How loud to play it. Goes through the first minutes, or all of a shorter one, which also tells how long that is.
-fn listen(file: &Arc<[u8]>, about: &mut About) -> Option<()> {
-    let mut r = Reader::open(file.clone())?;
+fn listen(file: impl MediaSource + 'static, about: &mut About) -> Option<()> {
+    let mut r = Reader::open(file)?;
     *about = r.about();
     let (mut squares, mut peak, mut n, mut rate) = (0f64, 0f32, 0u64, 0u64);
     let mut ended = true;
@@ -165,14 +169,27 @@ fn listen(file: &Arc<[u8]>, about: &mut About) -> Option<()> {
     Some(())
 }
 
-/// Not more memory than the largest file takes, whatever is in it.
+/// Keeps what is in the file from harming the server.
 fn fence() {
     #[cfg(target_os = "linux")]
     // SAFETY: a plain call into the system, with a value that outlives it.
     unsafe {
-        let most = libc::rlimit { rlim_cur: 1 << 30, rlim_max: 1 << 30 };
+        let most = libc::rlimit { rlim_cur: MEMORY, rlim_max: MEMORY };
         libc::setrlimit(libc::RLIMIT_AS, &most);
     }
+    // When memory runs out, the system ends this process and not the server with everybody in it.
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+}
+
+/// The song, from its start.
+fn input() -> std::io::Result<File> {
+    #[cfg(unix)]
+    let mut file = File::from(std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned()?);
+    #[cfg(windows)]
+    let mut file = File::from(std::os::windows::io::AsHandle::as_handle(&std::io::stdin()).try_clone_to_owned()?);
+    file.rewind()?;
+    Ok(file)
 }
 
 /// All that the process does.
@@ -180,13 +197,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     fence();
     let from: u64 = args.first().map_or(Ok(0), |a| a.parse())?;
     let gain: Option<f32> = args.get(1).map(|a| a.parse()).transpose()?;
-    let mut file = Vec::new();
-    std::io::stdin().lock().take(MAX_BYTES + 1).read_to_end(&mut file)?;
-    anyhow::ensure!(file.len() as u64 <= MAX_BYTES, "too large");
-    let file: Arc<[u8]> = file.into();
     let mut about = About { gain: gain.unwrap_or(1.0), ..Default::default() };
     if gain.is_none() {
-        listen(&file, &mut about).ok_or_else(|| anyhow::anyhow!("not audio"))?;
+        listen(input()?, &mut about).ok_or_else(|| anyhow::anyhow!("not audio"))?;
     }
     let gain = about.gain;
     let mut out = std::io::stdout().lock();
@@ -195,13 +208,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     out.write_all(&head)?;
     out.flush()?;
 
-    let mut r = Reader::open(file.clone()).ok_or_else(|| anyhow::anyhow!("not audio"))?;
+    let mut r = Reader::open(input()?).ok_or_else(|| anyhow::anyhow!("not audio"))?;
     let mut skip = from;
     if from > 0 {
         match r.seek(from) {
             Some(rest) => skip = rest,
             // It can't: then from the start, and everything before is left out.
-            None => r = Reader::open(file).ok_or_else(|| anyhow::anyhow!("not audio"))?,
+            None => r = Reader::open(input()?).ok_or_else(|| anyhow::anyhow!("not audio"))?,
         }
     }
     let (mut resampler, mut rate, mut left) = (None, 0, 0u64);
@@ -232,8 +245,36 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 /// A song as a file.
 #[derive(Clone)]
 pub enum Tape {
-    Bytes(Arc<[u8]>),
-    File(PathBuf),
+    /// Somebody shared it. It is theirs.
+    Shared(PathBuf),
+    /// It is only there to be played.
+    Fetched(Arc<Fetched>),
+}
+
+/// A downloaded song. It is deleted once nobody needs it.
+#[derive(Debug)]
+pub struct Fetched(PathBuf);
+
+const FETCHED: &str = "song-";
+
+impl Fetched {
+    pub fn create(dir: &Path) -> std::io::Result<(Self, File)> {
+        let path = dir.join(format!("{FETCHED}{:016x}", rand::random::<u64>()));
+        let file = File::create_new(&path)?;
+        Ok((Self(path), file))
+    }
+
+    /// Those that were left when the server ended while one played.
+    pub fn sweep(dir: &Path) {
+        let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        all.filter(|e| e.file_name().to_string_lossy().starts_with(FETCHED)).for_each(|e| _ = std::fs::remove_file(e.path()));
+    }
+}
+
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A song that plays.
@@ -257,25 +298,20 @@ impl Stream {
             tracing::warn!("cannot play a song: {e}");
             NOT_AUDIO.to_string()
         };
-        let input = match tape {
-            Tape::Bytes(_) => Stdio::piped(),
-            Tape::File(path) => {
-                let file = File::open(path).map_err(|_| "this file is not there any more")?;
-                if file.metadata().map_err(fail)?.len() > MAX_BYTES {
-                    return Err("this file is too large to be played".into());
-                }
-                file.into()
-            }
+        let path = match tape {
+            Tape::Shared(path) => path,
+            Tape::Fetched(song) => &song.0,
         };
+        // Opened each time: two that read the same open file would move each other's place in it.
+        let file = File::open(path).map_err(|_| "this file is not there any more")?;
+        if file.metadata().map_err(fail)?.len() > MAX_BYTES {
+            return Err(TOO_LARGE.into());
+        }
         let mut command = Command::new(std::env::current_exe().map_err(fail)?);
         command.arg(ARG).arg(from_ms.to_string()).args(gain.map(|g| g.to_string()));
         // It needs to know nothing about us.
-        command.env_clear().stdin(input).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.env_clear().stdin(file).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().map_err(fail)?;
-        if let (Tape::Bytes(all), Some(mut to)) = (tape, child.stdin.take()) {
-            let all = all.clone();
-            std::thread::spawn(move || to.write_all(&all));
-        }
         let mut from = child.stdout.take().expect("piped");
         let (heads, head) = sync_channel(1);
         let (tx, frames) = sync_channel(AHEAD);
@@ -332,9 +368,10 @@ impl Drop for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     /// A tone as a WAV file in two channels.
-    fn wav(secs: f32, loud: f32) -> Arc<[u8]> {
+    fn wav(secs: f32, loud: f32) -> Cursor<Vec<u8>> {
         const RATE: u32 = 44_100;
         let pcm: Vec<u8> = (0..(RATE as f32 * secs) as usize)
             .flat_map(|i| {
@@ -355,19 +392,19 @@ mod tests {
         w.extend(b"data");
         w.extend((pcm.len() as u32).to_le_bytes());
         w.extend(pcm);
-        w.into()
+        Cursor::new(w)
     }
 
     #[test]
     fn loud_and_quiet_songs_become_the_same() {
         for loud in [0.9, 0.05] {
             let mut about = About::default();
-            listen(&wav(2.0, loud), &mut about).unwrap();
+            listen(wav(2.0, loud), &mut about).unwrap();
             assert!(about.ms.unwrap().abs_diff(2000) < 5, "{about:?}");
             let rms = loud * about.gain / 2f32.sqrt();
             assert!((rms - TARGET_RMS).abs() < 0.005, "{loud}: {rms}");
         }
-        assert!(listen(&b"no music at all, only words".to_vec().into(), &mut About::default()).is_none());
+        assert!(listen(Cursor::new(b"no music at all, only words"), &mut About::default()).is_none());
     }
 
     #[test]
