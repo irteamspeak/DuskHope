@@ -252,7 +252,7 @@ fn light(c: Color32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-fn contrast(a: Color32, b: Color32) -> f32 {
+pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (a, b) = (light(a) + 0.05, light(b) + 0.05);
     a.max(b) / a.min(b)
 }
@@ -359,9 +359,14 @@ pub fn paint_face(ui: &Ui, rect: Rect, name: &str, voice: Voice) {
         smile(p, at(29.0, 37.0), f.mouth * s, 3.0 * s, ink);
         return;
     }
-    let open = moving(ui).map_or(1.0, |t| 0.7 + 0.3 * (t * 11.0 + f64::from(hash(name) % 7)).sin() as f32);
+    let open = 0.4 + 0.6 * mouth(ui, name);
     let edge = (0..=12).map(|i| std::f32::consts::PI * i as f32 / 12.0).map(|a| at(29.0 + 8.5 * a.cos(), 34.0 + 9.5 * open * a.sin()));
     p.add(Shape::convex_polygon(edge.collect(), ink, Stroke::NONE));
+}
+
+/// How far the mouth of somebody who talks is open now, from 0 to 1.
+pub fn mouth(ui: &Ui, name: &str) -> f32 {
+    moving(ui).map_or(1.0, |t| 0.5 + 0.5 * (t * 11.0 + f64::from(hash(name) % 7)).sin() as f32)
 }
 
 /// From its left end over its middle to the right one, `half` as wide.
@@ -394,7 +399,7 @@ pub fn paint_large_face(ui: &Ui, rect: Rect) {
 }
 
 /// Whether the eyes are shut now. Two frames every few seconds, and none in a window that is not in use.
-fn blinks(ui: &Ui) -> bool {
+pub fn blinks(ui: &Ui) -> bool {
     const EVERY: f64 = 6.0;
     const SHUT: f64 = 0.14;
     let (focused, time) = ui.input(|i| (i.focused, i.time));
@@ -516,26 +521,67 @@ fn draw_logo(ui: &Ui, rect: Rect) {
     }
 }
 
-/// A checkbox with an outline: an empty one is as dark as what is behind it. One that is on is filled.
-pub fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+/// A checkbox with its text, which can be pressed too.
+pub fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    const GAP: f32 = 10.0;
+    let text = text.into().into_galley(ui, None, (ui.available_width() - TICK - GAP).max(20.0), egui::TextStyle::Button);
+    let size = egui::vec2(TICK + GAP + text.size().x, text.size().y.max(ui.spacing().interact_size.y));
+    let (r, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    ticked(&mut resp, on, text.text());
+    tick(ui, egui::pos2(r.left() + TICK * 0.5, r.center().y), *on, &resp);
+    ui.painter().galley(egui::pos2(r.left() + TICK + GAP, r.center().y - text.size().y * 0.5), text, skin(ui).text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The same as wide as there is room, with what it does below. For one among boxes to type in.
+pub fn checkbox_row(ui: &mut Ui, on: &mut bool, text: &str, about: &str) -> Response {
+    const SIDE: f32 = 16.0;
     let c = skin(ui);
-    ui.scope(|ui| {
-        let space = ui.spacing_mut();
-        space.icon_width = space.icon_width.max(18.0);
-        space.icon_width_inner = space.icon_width_inner.max(11.0);
-        space.icon_spacing = 8.0;
-        let w = &mut ui.visuals_mut().widgets;
-        for w in [&mut w.inactive, &mut w.hovered, &mut w.active] {
-            w.bg_stroke = Stroke::new(1.5, c.muted);
-            w.corner_radius = CornerRadius::same(6);
-            if *on {
-                w.bg_fill = c.text;
-                w.fg_stroke = Stroke::new(2.0, c.bg);
-            }
-        }
-        ui.checkbox(on, text.into())
-    })
-    .inner
+    let width = ui.available_width();
+    let x = SIDE + TICK + 12.0;
+    let galley = |text: &str, font, color| ui.painter().layout(bidi::apart(text).into_owned(), font, color, width - x - SIDE);
+    let (name, about) = (galley(text, regular(14.0), c.text), galley(about, regular(12.5), c.muted));
+    let high = name.size().y + 3.0 + about.size().y;
+    let (r, mut resp) = ui.allocate_exact_size(egui::vec2(width, high + 22.0), Sense::click());
+    ticked(&mut resp, on, text);
+    let over = if resp.is_pointer_button_down_on() { c.pressed } else if resp.hovered() { c.card } else { c.bg };
+    ui.painter().rect_filled(r, CornerRadius::same(ROUND), over);
+    tick(ui, egui::pos2(r.left() + SIDE + TICK * 0.5, r.center().y), *on, &resp);
+    let below = r.top() + 11.0 + name.size().y + 3.0;
+    ui.painter().galley(egui::pos2(r.left() + x, r.top() + 11.0), name, c.text);
+    ui.painter().galley(egui::pos2(r.left() + x, below), about, c.muted);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn ticked(resp: &mut Response, on: &mut bool, name: &str) {
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, resp.enabled(), *on, name));
+}
+
+/// The side of the box of a checkbox.
+const TICK: f32 = 22.0;
+
+/// The box: with an outline while it is empty, as it is as dark as what is behind it then, and filled when it is on.
+fn tick(ui: &Ui, center: egui::Pos2, on: bool, resp: &Response) {
+    let c = skin(ui);
+    let p = ui.painter();
+    let t = ui.ctx().animate_bool_responsive(resp.id.with("tick"), on);
+    let square = Rect::from_center_size(center, Vec2::splat(TICK));
+    let edge = if resp.hovered() { c.text } else { c.muted };
+    p.rect_stroke(square, CornerRadius::same(7), Stroke::new(1.5, edge), egui::StrokeKind::Inside);
+    if t <= 0.0 {
+        return;
+    }
+    // It grows out of the middle, and then the mark is drawn from its short end.
+    p.rect_filled(Rect::from_center_size(center, Vec2::splat(TICK * (0.5 + 0.5 * t))), CornerRadius::same(7), c.text.gamma_multiply(t));
+    if t > 0.4 {
+        let [from, turn, to] = [(-5.0, 0.2), (-1.5, 3.7), (5.0, -3.5)].map(|(x, y)| center + egui::vec2(x, y));
+        // Of three points: `mirror` knows it by that.
+        p.add(Shape::line(vec![from, turn, turn.lerp(to, (t - 0.4) / 0.6)], Stroke::new(2.4, c.bg)));
+    }
 }
 
 /// Around what the keyboard is on, whatever it is. The pointer never puts it there, and a box to type in has an

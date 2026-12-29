@@ -44,6 +44,17 @@ fn people_write_poke_and_have_pictures() {
     assert_eq!((banner(&ali), banner(&sara)), ((0, None), (0, None)));
     assert!(ali.supports_private() && ali.supports_looks() && !ali.rights().banner);
 
+    // Drawn faces, also of guests, and also for those who come later.
+    let drawn = |c: &Client| wait_for("a drawn face", c, |e| if let Event::UserAvatar { user, avatar } = e { Some((user, avatar)) } else { None });
+    let face = Some("428449c405,,7a3cc8,".to_string());
+    ali.set_avatar(face.clone());
+    assert_eq!((drawn(&ali), drawn(&sara)), ((a, face.clone()), (a, face.clone())));
+    let omid = Client::connect(addr, "omid", "", None, || {}).unwrap();
+    assert_eq!(drawn(&omid), (a, face));
+    drop(omid);
+    ali.set_avatar(Some("<svg/>".into()));
+    assert_eq!(drawn(&sara), (a, None), "that is no code of a face");
+
     ali.send_private(s, "سلام".into());
     let private = |c: &Client| wait_for("private", c, |e| if let Event::Private { with, name, from, text, .. } = e { Some((with, name, from, text)) } else { None });
     assert_eq!(private(&ali), (s, "sara".into(), a, "سلام".into()));

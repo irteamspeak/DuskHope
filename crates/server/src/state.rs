@@ -13,7 +13,7 @@ use duskhope_protocol::{
     music::{Music, Phase, Shelf},
     video::{ShareInfo, VideoKind},
     voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, Look, OldLine, Quality, ReportInfo, Role, ServerMsg, Setup, ShareId, UserId,
-    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_IDLE_MINUTES, MAX_NAME_LEN, MAX_POKE_LEN, MAX_REASON_LEN, MAX_REPORTED_LEN, MAX_SERVER_NAME_LEN, MAX_WHY_LEN,
+    Muted, Shared, UserInfo, LEVEL, MAX_AVATAR_LEN, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_IDLE_MINUTES, MAX_NAME_LEN, MAX_POKE_LEN, MAX_REASON_LEN, MAX_REPORTED_LEN, MAX_SERVER_NAME_LEN, MAX_WHY_LEN,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
@@ -132,6 +132,8 @@ pub struct Session {
     bot: bool,
     standing: RwLock<Standing>,
     away: RwLock<Option<String>>,
+    /// The code of their drawn face.
+    avatar: RwLock<Option<String>>,
     pub muted: RwLock<Muted>,
     /// When they last did something themselves, and [`Session::voices`] then.
     active: Mutex<(Instant, u32)>,
@@ -416,6 +418,11 @@ impl State {
         self.write_status(&self.tables.write());
     }
 
+    /// How many are here, without the music bot.
+    pub fn head_count(&self) -> usize {
+        self.tables.read().sessions.values().filter(|s| !s.bot).count()
+    }
+
     /// Number of connected users. Called under the tables lock, so writes stay in order.
     fn write_status(&self, t: &Tables) {
         if let Some(path) = &self.status_file {
@@ -469,6 +476,7 @@ impl State {
             bot: bot.is_some(),
             standing: RwLock::new(Standing { account: new.account, role: new.role, dj: new.dj }),
             away: RwLock::new(before.as_ref().and_then(|b| b.away.read().clone())),
+            avatar: RwLock::new(before.as_ref().and_then(|b| b.avatar.read().clone())),
             muted: RwLock::new(before.as_ref().map(|b| *b.muted.read()).unwrap_or_default()),
             active: Mutex::new((before.as_ref().map_or_else(Instant::now, |b| b.active.lock().0), 0)),
             pokes: Pace::default(),
@@ -547,6 +555,14 @@ impl State {
         if level >= 11 {
             let (people, banner) = self.roster.looks();
             s.tx.send(ServerMsg::Looks { people, banner });
+        }
+        if level >= 13 {
+            for u in t.sessions.values() {
+                let avatar = u.avatar.read().clone();
+                if avatar.is_some() {
+                    s.tx.send(ServerMsg::UserAvatar { user: u.id, avatar });
+                }
+            }
         }
         self.show_reports(&s, false);
         if level >= 8 && self.shelf.lock().is_some() {
@@ -652,6 +668,18 @@ impl State {
         let t = self.tables.write();
         s.away.write().clone_from(&away);
         tell(t.sessions.values().filter(|u| u.level >= 1), &ServerMsg::UserAway { user: s.id, away });
+    }
+
+    /// Only what can be the code of a face: digits and small letters, and what is between its parts.
+    pub fn set_avatar(&self, s: &Session, avatar: Option<String>) {
+        let fine = |code: &String| (1..=MAX_AVATAR_LEN).contains(&code.len()) && code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z' | b','));
+        let avatar = avatar.filter(fine);
+        // The tables lock, as for being away.
+        let t = self.tables.write();
+        if std::mem::replace(&mut *s.avatar.write(), avatar.clone()) == avatar {
+            return;
+        }
+        tell(t.sessions.values().filter(|u| u.level >= 13), &ServerMsg::UserAvatar { user: s.id, avatar });
     }
 
     pub fn set_muted(&self, s: &Session, muted: Muted) {

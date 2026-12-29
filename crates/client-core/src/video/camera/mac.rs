@@ -2,15 +2,13 @@
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    sync::mpsc::sync_channel,
     time::Instant,
 };
 
-use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::{define_class, msg_send, rc::Retained, runtime::{AnyObject, Bool, ProtocolObject}, AnyThread, DefinedClass};
+use objc2::{define_class, msg_send, rc::Retained, runtime::{AnyObject, ProtocolObject}, AnyThread, DefinedClass};
 use objc2_av_foundation::{
-    AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput, AVCaptureDevicePosition,
+    AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput, AVCaptureDevicePosition,
     AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureOutput, AVCaptureSession, AVCaptureSessionPreset1280x720, AVCaptureVideoDataOutput,
     AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
 };
@@ -22,10 +20,14 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 
-use super::{failed, Slot, FAILED, UNPLUGGED};
-use crate::video::{
-    picture::Image,
-    screen::{Capture, Source, SourceKind},
+use super::{failed, Slot, UNPLUGGED};
+use crate::{
+    ask_permission,
+    video::{
+        picture::Image,
+        screen::{Capture, Source, SourceKind},
+    },
+    Device, Permission,
 };
 
 const DENIED: &str = "allow DuskHope to use the camera in the System Settings";
@@ -54,16 +56,7 @@ pub fn all() -> Vec<Source> {
 
 /// The system asks the user the first time, and this waits for the answer.
 pub fn ask() -> Result<(), String> {
-    let video = unsafe { AVMediaTypeVideo }.ok_or(FAILED)?;
-    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(video) } {
-        AVAuthorizationStatus::Authorized => return Ok(()),
-        AVAuthorizationStatus::NotDetermined => {}
-        _ => return Err(DENIED.into()),
-    }
-    let (tx, rx) = sync_channel(1);
-    let done = RcBlock::new(move |yes: Bool| _ = tx.try_send(yes.as_bool()));
-    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &done) };
-    if rx.recv().map_err(failed)? { Ok(()) } else { Err(DENIED.into()) }
+    if ask_permission(Device::Camera) == Permission::Allowed { Ok(()) } else { Err(DENIED.into()) }
 }
 
 define_class!(

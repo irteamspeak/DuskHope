@@ -19,8 +19,9 @@ cp crates/client-app/macos/Info.plist "$app/Contents/"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "${version%%-*}" "$app/Contents/Info.plist"
 
-# The picture has 256 pixels, so there are no larger ones.
-icon() { sips -z "$1" "$1" crates/client-app/assets/icon.png --out "$out/DuskHope.iconset/icon_$2.png" > /dev/null; }
+# icon.png with the room around it that every icon has on a Mac: the logo is 256 of its 318 pixels, so there are no
+# larger ones.
+icon() { sips -z "$1" "$1" crates/client-app/assets/icon-macos.png --out "$out/DuskHope.iconset/icon_$2.png" > /dev/null; }
 icon 16 16x16
 icon 32 16x16@2x
 icon 32 32x32

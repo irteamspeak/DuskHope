@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense
 use egui_phosphor::regular as icon;
 
 use crate::{
+    access,
     i18n::{problem, tr},
     session::Session,
     session_ui::Panels,
@@ -21,7 +22,8 @@ const CARD: f32 = 320.0;
 pub fn cards(ui: &mut Ui, s: &mut Session, margin: Margin) {
     let errors = s.client.audio_errors();
     let (silent, sharing) = (signs::silent(s), video_ui::sharing(s));
-    if errors.is_empty() && !silent && !sharing {
+    let blocked = access::microphone_blocked(ui.ctx());
+    if errors.is_empty() && !silent && !sharing && !blocked {
         return;
     }
     egui::Panel::top("cards").resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(margin)).show(ui, |ui| {
@@ -43,6 +45,9 @@ pub fn cards(ui: &mut Ui, s: &mut Session, margin: Margin) {
                     _ => tr("Speakers not available"),
                 };
                 card(&mut |ui| _ = theme::notice(ui, icon::WARNING, text, NIGHT.danger).on_hover_text(errors.iter().map(|e| problem(e)).collect::<Vec<_>>().join("\n")));
+            }
+            if blocked {
+                card(&mut access::warning);
             }
             if silent {
                 card(&mut |ui| signs::cant_speak(ui, s));

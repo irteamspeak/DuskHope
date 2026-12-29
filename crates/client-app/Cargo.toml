@@ -22,6 +22,7 @@ duskhope-client-core = { path = "../client-core" }
 egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 rand = "0.10.5"
+resvg = { version = "0.45.1", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -31,6 +32,8 @@ unicode-bidi = "0.3.18"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls", "json"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# The one that egui uses, for files that were copied.
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 eframe = "0.38.1"
 global-hotkey = "0.11.0"
 keyring = { version = "4.2.0", features = ["v1"] }

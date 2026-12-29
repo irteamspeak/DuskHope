@@ -47,6 +47,9 @@ may join, set `DUSKHOPE_OPEN=true` (or pass `--open`). Ten wrong passwords from 
 for a minute. Clients save the password in the OS keychain (Keychain / Credential Manager / Secret
 Service), never in a plain file.
 
+Apps from 0.9.1 on show how many people are online before they join. The server says so to whoever could come in: with a password, only
+to those who have it. A wrong one counts like a wrong one at the door.
+
 ## Accounts and roles
 
 Anyone may make an account for their name in the app, up to 5,000 accounts. Passwords are stored as

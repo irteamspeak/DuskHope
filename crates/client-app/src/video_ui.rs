@@ -234,9 +234,20 @@ fn show_in(ctx: &egui::Context, picture: &mut Option<TextureHandle>, p: &Picture
     }
 }
 
+/// We see ourselves as in a mirror, as everywhere. The others don't: what we hold up has to be readable for them.
+fn own_camera(me: UserId, info: &ShareInfo) -> bool {
+    info.user == me && info.kind == VideoKind::Camera
+}
+
+/// Which part of the picture goes where.
+fn part(mirrored: bool) -> Rect {
+    let (left, right) = if mirrored { (1.0, 0.0) } else { (0.0, 1.0) };
+    Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(right, 1.0))
+}
+
 fn says(s: &Session, info: &ShareInfo) -> String {
     if info.user == s.me {
-        return tr("What the others see").into();
+        return if own_camera(s.me, info) { tr("Your camera, mirrored only for you") } else { tr("What the others see") }.into();
     }
     let name = s.name(info.user);
     match info.kind {
@@ -328,9 +339,9 @@ fn screen(ui: &mut Ui, s: &mut Session, all: Rect) {
     if let Some(p) = &w.picture {
         let size = p.resolution_vec2();
         let r = Rect::from_center_size(all.center(), size * (all.width() / size.x).min(all.height() / size.y));
-        // Not mirrored: only its place is.
+        // The language does not mirror it: only its place is.
         let tint = if waits { Color32::from_gray(90) } else { Color32::WHITE };
-        egui::Image::new(p).tint(tint).paint_at(ui, r);
+        egui::Image::new(p).uv(part(own_camera(s.me, &w.info))).tint(tint).paint_at(ui, r);
     }
     if waits {
         let text = if w.ended.is_some() { tr("It ended") } else { tr("Connecting…") };
@@ -440,7 +451,7 @@ pub fn mine(ui: &mut Ui, s: &mut Session) {
             }
             if kind == VideoKind::Camera && ours == 0 {
                 if let Some(info) = s.video.of(s.me).find(|i| i.kind == kind) {
-                    let text = theme::with_icon(icon::EYE, tr("See what the others see"), 13.0, skin.text);
+                    let text = theme::with_icon(icon::EYE, tr("See yourself"), 13.0, skin.text);
                     if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text)).clicked() {
                         look = Some(info.clone());
                     }
@@ -759,6 +770,27 @@ mod tests {
         let small = image(&p, 4);
         assert_eq!(small.resolution(), [2, 2]);
         assert_eq!(small.pixels()[3], Color32::from_rgb(48, 49, 50));
+    }
+
+    #[test]
+    fn only_our_own_camera_is_a_mirror() {
+        let share = |user, kind| ShareInfo { id: 1, user, channel: 1, kind };
+        assert!(own_camera(7, &share(7, VideoKind::Camera)));
+        assert!(!own_camera(7, &share(8, VideoKind::Camera)) && !own_camera(7, &share(7, VideoKind::Screen)));
+        // What is drawn, with its left and right.
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("two", ColorImage::new([2, 1], vec![Color32::RED, Color32::BLUE]), TextureOptions::LINEAR);
+        for mirrored in [false, true] {
+            let place = Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 10.0));
+            let mut out = ctx.run_ui(Default::default(), |ui| egui::Image::new(&texture).uv(part(mirrored)).paint_at(ui, place));
+            out.textures_delta.clear();
+            let drawn = ctx.tessellate(out.shapes, 1.0);
+            let left = drawn.iter().find_map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) if m.texture_id == texture.id() => m.vertices.iter().min_by(|a, b| a.pos.x.total_cmp(&b.pos.x)).map(|v| v.uv.x),
+                _ => None,
+            });
+            assert_eq!(left.map(|x| x > 0.5), Some(mirrored));
+        }
     }
 
     #[test]

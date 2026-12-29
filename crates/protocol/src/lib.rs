@@ -76,7 +76,10 @@ pub struct OldLine {
 /// * 11: private messages, pokes, pictures of people and of the server, how good voices sound in a channel, and
 ///   the channel that idle people are moved to
 /// * 12: reporting people and messages, and deleting one's own account
-pub const LEVEL: u8 = 12;
+/// * 13: the drawn faces of people, also of guests
+pub const LEVEL: u8 = 13;
+/// The longest code of a drawn face.
+pub const MAX_AVATAR_LEN: usize = 40;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -299,6 +302,16 @@ pub enum Hello {
     File(FileReq),
     /// Level 3.
     Video(video::VideoReq),
+    /// From 0.9.1 on. How many people are there, without coming in. Whoever may not come in is not told either.
+    /// Answered by [`Census`], and then it is over.
+    Census { password: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Census {
+    People(u32),
+    /// Wrong password.
+    Refused,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -365,6 +378,8 @@ pub enum ClientMsg {
     CloseReport(u32),
     /// Delete our account, and everything that we wrote and shared with it. Answered by [`ServerMsg::AccountDropped`].
     DropMe,
+    /// Level 13. Our drawn face, as the code that apps make it from. It is gone when we leave.
+    Avatar(Option<String>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +482,8 @@ pub enum ServerMsg {
     Reports(Vec<ReportInfo>),
     /// To [`ClientMsg::DropMe`]. We are a guest now.
     AccountDropped,
+    /// Level 13. After the welcome for everyone who has a drawn face, and whenever somebody changes theirs.
+    UserAvatar { user: UserId, avatar: Option<String> },
 }
 
 /// Smaller ones don't get better by packing.

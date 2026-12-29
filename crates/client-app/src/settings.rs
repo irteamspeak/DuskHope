@@ -8,6 +8,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rec
 use egui_phosphor::regular as icon;
 
 use crate::{
+    access, avatar_ui,
     hotkeys::{self, Voice},
     i18n::{problem, tr, trf, Lang},
     mirror,
@@ -25,7 +26,7 @@ const PERSIAN: &str = "فارسی";
 const SOURCE: &str = "https://github.com/irteamspeak/DuskHope";
 
 /// Lines longer than this are hard to read, and put the switches far from their texts.
-const WIDTH: f32 = 620.0;
+pub const WIDTH: f32 = 620.0;
 /// Android moves the sound to a headset by itself, and cpal crashes when asked for its devices.
 pub const CHOOSE_DEVICES: bool = cfg!(not(target_os = "android"));
 
@@ -33,6 +34,7 @@ pub const CHOOSE_DEVICES: bool = cfg!(not(target_os = "android"));
 pub enum Section {
     Voice,
     Notifications,
+    Avatar,
     App,
     Games,
     About,
@@ -45,13 +47,14 @@ impl Section {
         let games = crate::overlay::possible();
         #[cfg(target_os = "android")]
         let games = false;
-        [Self::Voice, Self::Notifications, Self::App, Self::Games, Self::About].into_iter().filter(move |s| games || *s != Self::Games)
+        [Self::Voice, Self::Notifications, Self::Avatar, Self::App, Self::Games, Self::About].into_iter().filter(move |s| games || *s != Self::Games)
     }
 
     fn look(self) -> (&'static str, &'static str) {
         match self {
             Self::Voice => (icon::MICROPHONE, tr("Voice and sound")),
             Self::Notifications => (icon::BELL, tr("Notifications")),
+            Self::Avatar => (icon::SMILEY, tr("Your avatar")),
             // The globe is for those who can't read the language they are in.
             Self::App => (icon::GLOBE_SIMPLE, tr("Language and app")),
             Self::Games => (icon::GAME_CONTROLLER, tr("In games")),
@@ -75,6 +78,18 @@ pub fn open(ctx: &egui::Context, panels: &mut Panels) {
     }
 }
 
+/// At this section, wherever they were left.
+pub fn open_at(ctx: &egui::Context, panels: &mut Panels, section: Section) {
+    panels.last_page = section;
+    ctx.data_mut(|d| d.insert_temp(jump(), section as u8));
+    open(ctx, panels);
+}
+
+/// The section to scroll to, where they are all below each other.
+fn jump() -> egui::Id {
+    egui::Id::unique("jump to a section")
+}
+
 /// `client` is the running connection, if there is one. `updates` knows of a version that could be installed.
 pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: &Arc<Updates>) {
     let Some(mut section) = panels.page else { return };
@@ -91,6 +106,20 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
         });
     }
     let side = if narrow { 14 } else { 26 };
+    if avatar_ui::changed(&panels.settings, &panels.draft) {
+        // It is not lost with one wrong key: the bar asks first.
+        panels.leaving |= std::mem::take(&mut close);
+        egui::Panel::bottom("save the avatar").resizable(false).show_separator_line(false).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(side, 12))).show(ui, |ui| {
+            if let Some(save) = avatar_ui::bar(ui, panels.leaving) {
+                if let Some(new) = panels.draft.take().filter(|_| save) {
+                    panels.settings.avatar = new;
+                }
+                close = std::mem::take(&mut panels.leaving);
+            }
+        });
+    } else {
+        (panels.draft, panels.leaving) = (None, false);
+    }
     egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| {
         // Every section starts at its top.
         egui::ScrollArea::vertical().id_salt(("settings", section as u8)).auto_shrink([false, false]).show(ui, |ui| {
@@ -100,6 +129,10 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
                 if narrow {
                     for s in Section::all() {
                         ui.add_space(6.0);
+                        if ui.data(|d| d.get_temp::<u8>(jump())) == Some(s as u8) {
+                            ui.data_mut(|d| d.remove::<u8>(jump()));
+                            ui.scroll_to_cursor(Some(egui::Align::TOP));
+                        }
                         ui.label(RichText::new(s.look().1).font(theme::semibold(22.0)));
                         content(ui, s, panels, client, updates);
                         ui.add_space(12.0);
@@ -202,6 +235,10 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                     heading(ui, tr("Devices"));
                     panels.devices.ui(ui, &mut settings.audio);
                 });
+                card(ui, |ui| {
+                    heading(ui, tr("Microphone and camera access"));
+                    access::ui(ui);
+                });
             }
             toggle(ui, &mut settings.directions, tr("Hear people from different sides"), tr("Needs headphones. Everyone in the channel gets their own place."));
         }
@@ -210,6 +247,7 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
             toggle(ui, &mut settings.notify_joins, tr("Somebody joins my channel"), "");
             hint(ui, tr("Only while you are in another app."));
         }
+        Section::Avatar => panels.replace |= avatar_ui::show(ui, settings, &mut panels.draft, panels.avatar),
         Section::App => {
             card(ui, |ui| {
                 // In both languages, or whoever needs it can't find it.
@@ -414,11 +452,11 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::semibold(14.0)));
 }
 
-fn hint(ui: &mut Ui, text: &str) {
+pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(12.5).color(MUTED)).wrap());
 }
 
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     Frame::new().fill(PANEL).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);

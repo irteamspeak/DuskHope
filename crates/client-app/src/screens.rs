@@ -94,6 +94,10 @@ pub fn app(ctx: &Context) -> App {
             settings: Default::default(),
             unsaved: false,
             forget_chats: false,
+            avatar: Default::default(),
+            replace: false,
+            draft: None,
+            leaving: false,
             page: None,
             last_page: Section::Voice,
             devices: Default::default(),
@@ -101,6 +105,7 @@ pub fn app(ctx: &Context) -> App {
         },
         watched: true,
         updates: Default::default(),
+        pulses: Default::default(),
     }
 }
 
@@ -430,7 +435,7 @@ fn screens() {
         // The keyboard goes to the first in the list.
         screen.settle(app, None);
         let tab = |pressed| Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
-        for _ in 0..3 {
+        for _ in 0..4 {
             screen.frame(app, vec![tab(true), tab(false)]);
         }
         let drawn = screen.frame(app, Vec::new());
@@ -451,6 +456,19 @@ fn screens() {
         shot(&mut screen, app, "muted", None);
         app.session.as_ref().unwrap().client.set_deafened(false);
         app.session.as_ref().unwrap().client.set_muted(false);
+        {
+            use crate::access::{pretend, State};
+            pretend(Some([State::Blocked, State::NotAsked]));
+            shot(&mut screen, app, "blocked", None);
+            app.panels.page = Some(Section::Voice);
+            // Down to the devices.
+            let mut tall = Screen::new(egui::vec2(1080.0, 1100.0));
+            shot(&mut tall, app, "settings-blocked", None);
+            shot(&mut Screen::new(egui::vec2(390.0, 1500.0)), app, "phone-settings-blocked", None);
+            pretend(Some([State::Allowed, State::Missing]));
+            shot(&mut tall, app, "settings-allowed", None);
+            pretend(None);
+        }
         app.panels.page = Some(Section::Voice);
         shot(&mut screen, app, "settings", None);
         if !fa {
@@ -676,6 +694,170 @@ fn screens() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The first screen and our drawn face. Needs no server.
+#[test]
+#[ignore = "makes pictures, tests little"]
+fn screens_of_faces() {
+    use crate::avatar::{Avatar, Part};
+    use duskhope_client_core::Pulse;
+    let fa = std::env::var("SCREENS_IN").as_deref() == Ok("fa");
+    if fa { Lang::Persian } else { Lang::English }.set();
+    let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
+    let app = &mut app(&screen.ctx);
+    let shot = |screen: &mut Screen, app: &mut App, n: &str, pointer: Option<Pos2>| {
+        if wanted(n) {
+            let drawn = screen.settle(app, pointer);
+            screen.save(&drawn, &if fa { format!("fa-{n}") } else { n.to_string() });
+        }
+    };
+    let at = |x: f32, y: f32| egui::pos2(if fa { 1080.0 - x } else { x }, y);
+    for (i, said) in [Pulse::People(4), Pulse::Up, Pulse::Down].into_iter().enumerate() {
+        app.pulses.pretend(&app.profiles[i], said);
+    }
+    let mut phone = Screen::new(PHONE);
+    shot(&mut screen, app, "faces-home-plain", None);
+    // A click on the face leads to where it is made.
+    screen.click(app, at(750.0, 330.0));
+    assert_eq!(app.panels.page, Some(Section::Avatar));
+    shot(&mut screen, app, "faces-settings-plain", None);
+    app.panels.settings.avatar = Some(Avatar::of("Amir").with(Part::Top, 9).with(Part::Eyes, 2).with_color(Part::Background, Color32::from_rgb(120, 60, 200)));
+    let tabs = if fa { [330.0, 480.0, 620.0, 760.0] } else { [330.0, 480.0, 620.0, 770.0] };
+    for (i, x) in tabs.into_iter().enumerate() {
+        screen.settle(app, None);
+        screen.click(app, at(x, 262.0));
+        shot(&mut screen, app, &format!("faces-tab-{i}"), None);
+    }
+    crate::settings::open_at(&phone.ctx, &mut app.panels, Section::Avatar);
+    shot(&mut phone, app, "faces-phone-settings", None);
+    app.panels.page = None;
+    shot(&mut screen, app, "faces-home", None);
+    shot(&mut phone, app, "faces-phone", None);
+    shot(&mut Screen::new(egui::vec2(760.0, 480.0)), app, "faces-small", None);
+    app.new_connection();
+    app.home.form = true;
+    shot(&mut screen, app, "faces-add", None);
+    app.form.save = false;
+    shot(&mut screen, app, "faces-add-off", None);
+}
+
+/// A guest's own face, from the settings to everybody else, and a picture from the clipboard, with a real server.
+#[test]
+#[ignore = "opens audio devices"]
+fn screens_of_a_guest_with_a_face() {
+    use crate::avatar::{Avatar, Part};
+    let fa = std::env::var("SCREENS_IN").as_deref() == Ok("fa");
+    let dir = std::env::temp_dir().join(format!("duskhope-guest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+    std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
+    let port = port() + 8;
+    let _server = server(&dir, port, &["--open"]);
+    if fa { Lang::Persian } else { Lang::English }.set();
+    let at = format!("127.0.0.1:{port}");
+    let sara = Client::connect(&at, "Sara", "", None, || {}).unwrap();
+    let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
+    let app = &mut app(&screen.ctx);
+    let x = |x: f32| if fa { 1080.0 - x } else { x };
+    app.panels.settings.avatar = Some(Avatar::of("Amir").with(Part::Top, 9));
+    app.session = Some(Session::new(Client::connect(&at, "Amir", "", None, || {}).unwrap(), "Test".into(), at.clone(), "Amir".into(), Default::default(), None));
+    let me = app.session.as_ref().unwrap().me;
+    // What Sara hears, while the app goes on.
+    let hears = |screen: &mut Screen, app: &mut App, what: &str, wanted: &mut dyn FnMut(duskhope_client_core::Event) -> bool| {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !sara.poll_events().any(&mut *wanted) {
+            assert!(Instant::now() < end, "timed out: {what}");
+            app.drain_background();
+            screen.frame(app, Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let face = |a: &Option<Avatar>| {
+        let code = a.clone().map(String::from);
+        move |e| matches!(e, duskhope_client_core::Event::UserAvatar { user, avatar } if user == me && avatar == code)
+    };
+    let first = app.panels.settings.avatar.clone();
+    hears(&mut screen, app, "our face", &mut face(&first));
+    sara.set_avatar(Some(Avatar::of("Sara").with(Part::Extra, 2).into()));
+    sara.send_chat("Nice face!".into());
+    app.session.as_ref().unwrap().client.send_chat("Thanks, I made it myself".into());
+    let end = Instant::now() + Duration::from_secs(5);
+    let both = |s: &Session| ["Amir", "Sara"].iter().all(|n| s.faces.dressed(&Context::default(), None, n)) && s.chat.values().flatten().filter(|l| !l.system).count() == 2;
+    while !both(app.session.as_ref().unwrap()) {
+        assert!(Instant::now() < end, "timed out: both faces");
+        app.drain_background();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shot = |screen: &mut Screen, app: &mut App, n: &str| {
+        let drawn = screen.settle(app, None);
+        screen.save(&drawn, &if fa { format!("fa-{n}") } else { n.to_string() });
+    };
+    shot(&mut screen, app, "guest-lobby");
+    // Both talk, and the mouths of both move.
+    let clip = duskhope_client_core::Clip::load(&tone(&dir)).unwrap();
+    let their = app.session.as_ref().unwrap().users.values().find(|u| u.name == "Sara").unwrap().id;
+    sara.sounds().play(1, &clip, 1.0, false);
+    app.session.as_ref().unwrap().client.sounds().play(1, &clip, 1.0, false);
+    let end = Instant::now() + Duration::from_secs(8);
+    while !app.session.as_ref().unwrap().client.speaking().contains(&their) {
+        assert!(Instant::now() < end, "timed out: Sara's voice");
+        std::thread::sleep(Duration::from_millis(10));
+        screen.frame(app, Vec::new());
+    }
+    shot(&mut screen, app, "guest-talking");
+    shot(&mut screen, app, "guest-talking-on");
+    sara.sounds().stop_all();
+    app.session.as_ref().unwrap().client.sounds().stop_all();
+
+    // Nothing counts before it is saved, and going back asks first.
+    crate::settings::open_at(&screen.ctx, &mut app.panels, Section::Avatar);
+    screen.settle(app, None);
+    screen.click(app, egui::pos2(x(303.0), 336.0));
+    shot(&mut screen, app, "guest-unsaved");
+    let new = app.panels.draft.clone().expect("another shape is chosen");
+    assert!(new != first && app.panels.settings.avatar == first);
+    let back = egui::pos2(x(26.0), 27.0);
+    screen.click(app, back);
+    shot(&mut screen, app, "guest-leaving");
+    shot(&mut Screen::new(PHONE), app, "guest-phone-leaving");
+    assert!(app.panels.page.is_some() && app.panels.leaving);
+    let (save, cancel) = (egui::pos2(x(820.0), 669.0), egui::pos2(x(690.0), 669.0));
+    screen.click(app, cancel);
+    assert!(app.panels.page.is_none() && app.panels.draft.is_none() && app.panels.settings.avatar == first);
+    crate::settings::open_at(&screen.ctx, &mut app.panels, Section::Avatar);
+    screen.settle(app, None);
+    screen.click(app, egui::pos2(x(303.0), 336.0));
+    screen.settle(app, None);
+    screen.click(app, save);
+    assert!(app.panels.page.is_some() && app.panels.settings.avatar == new);
+    hears(&mut screen, app, "our new face", &mut face(&new));
+    screen.settle(app, None);
+    screen.click(app, back);
+    assert!(app.panels.page.is_none(), "there is nothing to ask");
+
+    // A picture from the clipboard waits until it is sent.
+    let picture = egui::ColorImage::new([600, 400], (0..600 * 400).map(|i| Color32::from_rgb((i % 600 / 3) as u8, (i / 600 / 2) as u8, 160)).collect());
+    screen.frame(app, vec![egui::Event::PasteImage(std::sync::Arc::new(picture))]);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !app.session.as_ref().unwrap().pasted.ready() {
+        assert!(Instant::now() < end, "timed out: the pasted picture");
+        std::thread::sleep(Duration::from_millis(10));
+        screen.frame(app, Vec::new());
+    }
+    shot(&mut screen, app, "guest-paste");
+    screen.click(app, egui::pos2(x(1026.0), 646.0));
+    hears(&mut screen, app, "the picture", &mut |e| matches!(e, duskhope_client_core::Event::Said { line, .. } if line.file.as_ref().is_some_and(|f| f.name.starts_with("picture ") && f.name.ends_with(".png"))));
+    assert!(app.session.as_ref().unwrap().pasted.is_empty());
+    let end = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_dir(duskhope_client_core::cache_dir().join("pasted")).unwrap().count() > 0 {
+        assert!(Instant::now() < end, "our copy stays behind");
+        app.drain_background();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shot(&mut screen, app, "guest-sent");
+    app.session = None;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Our picture and that of the server, from files to the screen, and what else came with them.
 #[test]
 #[ignore = "opens audio devices"]
@@ -719,7 +901,40 @@ fn screens_with_pictures() {
     let s = app.session.as_mut().unwrap();
     s.set_picture(&Look::Person("Amir".into()), picture("me.png", 500, 700), || {});
     wait(&mut screen, app, "our picture", &|s| s.faces.has(mine(s).uid.as_deref()));
+    // Our drawn face leaves the one that we chose alone, until we say otherwise.
+    let given = |app: &mut App, screen: &mut Screen, what: &str, replace: bool, done: &dyn Fn(&Session, &store::Settings) -> bool| {
+        let end = Instant::now() + Duration::from_secs(15);
+        let mut replace = replace;
+        while !done(app.session.as_ref().unwrap(), &app.panels.settings) {
+            assert!(Instant::now() < end, "timed out: {what}");
+            let s = app.session.as_mut().unwrap();
+            s.pump();
+            // Asked for once, as with a click. It may have to wait for its turn.
+            s.give_avatar(&mut app.panels.settings, std::mem::take(&mut replace), &screen.ctx);
+            screen.frame(app, Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let there = |s: &Session| s.faces.of_account(mine(s).uid.as_deref().unwrap()).flatten();
+    let photo = there(app.session.as_ref().unwrap()).unwrap();
+    let drawn = |name: &str| Some(crate::avatar::Avatar::of(name));
+    app.panels.settings.avatar = drawn("Amir");
+    let started = Instant::now();
     // The server takes one every 5 seconds.
+    given(app, &mut screen, "nothing happens", false, &|_, _| started.elapsed() > Duration::from_secs(5));
+    let s = app.session.as_ref().unwrap();
+    assert_eq!((there(s), s.place(&app.panels.settings)), (Some(photo.clone()), crate::avatar_ui::Place::Other));
+    given(app, &mut screen, "replaced", true, &|s, set| set.given.len() == 1 && there(s) != Some(photo.clone()));
+    let first = there(app.session.as_ref().unwrap());
+    app.panels.settings.avatar = drawn("Sara");
+    given(app, &mut screen, "changed", false, &|s, set| there(s).is_some_and(|p| Some(&p) != first.as_ref() && set.given.values().all(|g| g.picture == p)));
+    wait(&mut screen, app, "our drawn face", &|s| s.faces.large(&Context::default(), mine(s).uid.as_deref()).is_some());
+    shot(&mut screen, app, "looks-drawn");
+    app.panels.settings.avatar = None;
+    given(app, &mut screen, "taken away", false, &|s, set| there(s).is_none() && set.given.is_empty());
+    // The server takes one every 5 seconds.
+    std::thread::sleep(Duration::from_secs(5));
+    app.session.as_mut().unwrap().set_picture(&Look::Person("Amir".into()), dir.join("me.png"), || {});
     std::thread::sleep(Duration::from_secs(5));
     app.session.as_mut().unwrap().set_picture(&Look::Banner, picture("banner.png", 1500, 600), || {});
     wait(&mut screen, app, "the banner", &|s| s.banner.is_some());

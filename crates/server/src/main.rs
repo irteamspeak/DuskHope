@@ -23,7 +23,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::{mpsc::Sender, Arc}, time::Durat
 
 use clap::Parser;
 use duskhope_protocol::{
-    decode_body, decode_hello, encode_for, encode_frame, ClientMsg, Hello, Role, ServerMsg, MAX_CHAT_LEN, MAX_FRAME, MAX_NAME_LEN, MAX_SECRET_LEN,
+    decode_body, decode_hello, encode_for, encode_frame, Census, ClientMsg, Hello, Role, ServerMsg, MAX_CHAT_LEN, MAX_FRAME, MAX_NAME_LEN, MAX_SECRET_LEN,
     MIN_SECRET_LEN,
 };
 use tokio::{
@@ -292,6 +292,17 @@ async fn handle_conn(state: Arc<State>, acceptor: TlsAcceptor, tcp: TcpStream, p
             files::handle(state, sock, req).await
         }
         Hello::Video(req) => video::handle(state, sock, req, admitted).await,
+        Hello::Census { password } => {
+            // Counted like a login, or this would be a way to guess the password.
+            let correct = state.password.as_ref().is_none_or(|want| ct_eq(want.as_bytes(), password.as_bytes()));
+            let may = state.password.is_none() || state.logins.attempt(peer.ip(), correct, std::time::Instant::now()) == Login::Ok;
+            let answer = if may { Census::People(state.head_count() as u32) } else { Census::Refused };
+            let send = async {
+                sock.write_all(&encode_frame(&answer)?).await?;
+                Ok(sock.shutdown().await?)
+            };
+            tokio::time::timeout(ENTER, send).await?
+        }
     }
 }
 
@@ -411,7 +422,7 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
             }
             // These also come without anybody being there.
             let by_itself = match &msg {
-                ClientMsg::Ping(_) | ClientMsg::Away(Some(_)) => true,
+                ClientMsg::Ping(_) | ClientMsg::Away(Some(_)) | ClientMsg::Avatar(_) => true,
                 ClientMsg::Muted(muted) => *session.muted.read() == *muted,
                 _ => false,
             };
@@ -428,6 +439,7 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                     }
                 }
                 ClientMsg::Away(away) => state.set_away(&session, away),
+                ClientMsg::Avatar(avatar) => state.set_avatar(&session, avatar),
                 ClientMsg::Muted(muted) => state.set_muted(&session, muted),
                 ClientMsg::Ping(n) => {
                     session.tx.send(ServerMsg::Pong(n));

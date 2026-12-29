@@ -8,7 +8,7 @@ Accounts in DuskHope belong to one server each. There is no account for the app 
 2. Press the button with the person at the bottom left (*Account*).
 3. Press **Delete my account**, and then **Delete**.
 
-It happens at once. If the button is not there, the server is older than version 0.10.0: ask as below.
+It happens at once. If the button is not there, the server is older than version 0.9.1: ask as below.
 
 ## Without the app
 

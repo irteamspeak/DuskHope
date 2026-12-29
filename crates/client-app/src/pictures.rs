@@ -212,6 +212,12 @@ pub fn decode_within(bytes: &[u8], side: u32) -> anyhow::Result<ColorImage> {
     Ok(ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw()))
 }
 
+/// What a DuskHope server calls it.
+pub fn name(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)[..12].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// What a server gets of a picture that the user chose: a square of a person, or a banner three times as wide as it is
 /// high. Without anything else that was in the file, like the place where it was taken.
 pub fn for_server(path: &std::path::Path, banner: bool, limit: u64) -> Result<Vec<u8>, String> {

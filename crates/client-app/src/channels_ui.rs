@@ -669,7 +669,7 @@ fn face(ui: &mut Ui, see: &See, u: &UserInfo, cell: Rect, side: f32, away_text: 
     }
     see.face(ui, at, u);
     // What the face can't say.
-    let pictured = s.faces.large(ui.ctx(), u.uid.as_deref()).is_some();
+    let pictured = s.faces.dressed(ui.ctx(), u.uid.as_deref(), &u.name);
     let spot = side * 0.5 * 0.74;
     if let Some(symbol) = signs::badge(u, muted, loud, pictured) {
         let at = at.center() + Vec2::splat(spot);

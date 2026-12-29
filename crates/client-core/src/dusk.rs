@@ -21,7 +21,7 @@ use duskhope_protocol::{
     encode_frame, encode_login,
     video::{VideoReq, VideoResp},
     voice::{Ears, FromServer, VoiceCipher, MAX_PACKET},
-    ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, Look, ServerMsg, UserId, DEFAULT_PORT,
+    Census, ChannelId, ClientMsg, FileId, FileReq, FileResp, Hello, Login, Look, ServerMsg, UserId, DEFAULT_PORT,
 };
 use parking_lot::Mutex;
 use tokio::{
@@ -37,7 +37,7 @@ use crate::{
     now_us, read_msg, split_address, srv,
     transfer::{self, Report},
     video::NoWay,
-    ChannelNode, Event, Shared, UserInfo, VoiceSink, VoiceWanted, Welcome,
+    ChannelNode, Event, Pulse, Shared, UserInfo, VoiceSink, VoiceWanted, Welcome,
 };
 
 const PING: Duration = Duration::from_secs(3);
@@ -160,6 +160,45 @@ pub fn has_record(address: &str, patience: Duration) -> bool {
     // A DNS lookup may still be running, on a thread that can't be stopped.
     rt.shutdown_background();
     found
+}
+
+/// How many people are on a server that we have been on, without going there.
+pub fn census(address: &str, password: &str, patience: Duration) -> Pulse {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return Pulse::Down };
+    let ask = async {
+        let mut sock = None;
+        let at = servers(address).await.ok()?;
+        for to in &at {
+            if let Ok(Ok(s)) = tokio::time::timeout(patience / 2, TcpStream::connect(to)).await {
+                sock = Some(s);
+                break;
+            }
+        }
+        let sock = sock?;
+        // From here on it is up. Servers before 0.9.1 hang up at the question.
+        let answer = async {
+            let (host, port) = crate::split_address(address, crate::DEFAULT_PORT).context("bad server address")?;
+            let name = rustls::pki_types::ServerName::try_from(host.to_string())?;
+            let connector = crate::tls::known_connector(&crate::pin_name(host, port), &at[0].to_string(), crate::tls::known_hosts_path())?;
+            let mut sock = connector.connect(name, Wire::new(sock)).await?;
+            sock.write_all(&encode_frame(&Hello::Census { password: password.into() })?).await?;
+            sock.flush().await?;
+            read_msg::<Census>(&mut sock).await
+        };
+        Some(match tokio::time::timeout(patience, answer).await {
+            Ok(Ok(Census::People(n))) => Pulse::People(n),
+            Ok(Ok(Census::Refused)) => Pulse::Refused,
+            Ok(Err(e)) => {
+                tracing::debug!("{address} does not say how many are there: {e:#}");
+                Pulse::Up
+            }
+            Err(_) => Pulse::Up,
+        })
+    };
+    let said = rt.block_on(async { tokio::time::timeout(patience * 2, ask).await.ok().flatten() }).unwrap_or(Pulse::Down);
+    // A DNS lookup may still be running, on a thread that can't be stopped.
+    rt.shutdown_background();
+    said
 }
 
 /// How to get in.
@@ -702,6 +741,7 @@ impl Line {
                 Event::UserAway { user, away }
             }
             ServerMsg::UserMuted { user, muted } => Event::UserMuted { user, muted },
+            ServerMsg::UserAvatar { user, avatar } => Event::UserAvatar { user, avatar },
             ServerMsg::History { channel, lines } => Event::History { channel, lines },
             ServerMsg::Level(l) => {
                 self.level.store(l, Ordering::Relaxed);

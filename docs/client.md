@@ -30,8 +30,30 @@ you left them. The version of the app is under **About**.
 
 The app is always dark, also on a computer set to light.
 
+Under **Voice and sound**, on a computer, *Microphone and camera access* shows whether the system lets DuskHope use them, and
+**Check access** has a Mac ask you if it did not yet. If one is blocked, **Open settings** leads to the right page of
+Windows or macOS. During a call the app warns you if the microphone is blocked, because then nobody hears you.
+
 They are in `settings.json` in the app's config folder. If one value there can't be read, only that one goes
 back to its default.
+
+## Your avatar
+
+Under **Your avatar** in the settings, or with a click on the face on the first screen, you make your own: body, eyes, mouth,
+what is on its head, pose and pattern, with colors from the list or any other one. The drawings are the same as on
+voiceteam.ir. **Surprise me** draws one at random.
+
+Nothing changes before you press **Save**, and **Cancel** goes back to the one you had. On DuskHope servers from 0.9.1 on everybody
+sees it at once, whether you have an account or not, and its mouth moves while you talk. On older ones, from 0.9.0 on, others see a
+still picture of it, if you have an account there. On TeamSpeak only you see it. A picture that you chose on a server stays until you press
+*Use this one here too*.
+
+## Servers on the first screen
+
+Every saved server has a face of its own, which sleeps while the server does not answer. Beside it is how many people are
+online, for DuskHope servers from 0.9.1 on. For older ones and for TeamSpeak it only says *Online*: TeamSpeak tells nobody how many
+there are before they join. The app asks every 45 seconds while you look at this screen, and older servers every 10 minutes. It sends
+the saved password along only to a server that it already knows.
 
 ## Voice
 
@@ -102,8 +124,9 @@ the app again. A game that takes the whole screen for itself ("exclusive fullscr
 
 On DuskHope and TeamSpeak 6 servers, the button with the screen next to *Mute* shares a screen or a window with your channel.
 The one with the camera next to it turns your camera on, on computers but not yet on phones; both can be on at the
-same time. A Mac asks you the first time. The camera only runs while somebody watches, and **See what the others see**
-shows you yourself. If Windows does not allow it, turn on *Let desktop apps access your camera* in its privacy settings.
+same time. A Mac asks you the first time. The camera only runs while somebody watches, and **See yourself**
+shows you your picture, mirrored as in a selfie. The others see it the right way round, so they can read what you hold up. If Windows does not allow it, turn on *Let desktop apps access your camera* in its privacy settings:
+[the settings](#settings) show whether it does, and open them.
 Some new laptops have cameras that Linux only offers through libcamera; those are not found yet.
 The dialog shows how each screen and window looks right now. Click one, then **Share**, or double-click it. These
 previews stay on your computer. A minimized window has none, and on Wayland and Android the system's own dialog
@@ -158,7 +181,7 @@ notification shows that you are connected. Swiping the app away ends the call.
 
 - **Account**: press the button with the person at the bottom left (*Account*) and choose a password. From then on nobody else can use your
   name on that server. The app saves the password like the others.
-- **Delete your account**: *Account → Delete my account*, on servers from 0.10.0 on. Your picture goes with it, and so do the
+- **Delete your account**: *Account → Delete my account*, on servers from 0.9.1 on. Your picture goes with it, and so do the
   messages, files and reactions that you sent with the account. What you wrote before you had one stays, and so do bans and what others reported about you.
 - **Roles**: guest (no account), member, moderator and admin. Moderators can move, kick and ban; admins can
   also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
@@ -175,7 +198,7 @@ notification shows that you are connected. Swiping the app away ends the call.
 - **Pictures**: click your own face, then *Choose a picture*. You need an account for that. The app cuts out the middle,
   makes it small, and leaves out everything else that was in the file, like the place where a photo was taken. Admins choose
   a banner for the server after a click on its name: it is three times as wide as it is high. Moderators can take away
-  the pictures of others.
+  the pictures of others. [Your avatar](#your-avatar) is there without choosing a picture.
 - **Private messages and pokes**: click a person. The server passes them on and does not keep them, so they are gone once
   you disconnect. They are encrypted on their way, but whoever runs the server could read them there.
 - **Sound quality** of a channel, when you edit it: *Low* takes half the data, *High* is for singing and instruments. It is
@@ -188,7 +211,7 @@ notification shows that you are connected. Swiping the app away ends the call.
 - **Block**: click a person, or open the menu of their message. You no longer hear them or see what they write, and their private
   messages and pokes don't reach you. They are not told. It holds for one server and on this device, for their account
   name, or on TeamSpeak for their identity. *Settings → App → Blocked people* takes it back. The list of files still shows theirs.
-- **Report**: in the same menus. Say what is wrong; what they wrote is sent along. On DuskHope servers from 0.10.0 on, moderators
+- **Report**: in the same menus. Say what is wrong; what they wrote is sent along. On DuskHope servers from 0.9.1 on, moderators
   and admins find it under *Members and bans*, with your name. Nobody sees a report about somebody of their own role or above, except admins.
   On TeamSpeak it becomes a complaint, for which the server has to give you the permission.
 
@@ -312,6 +335,10 @@ The paper clip next to the message box shares files with the channel you are in.
 them onto the window (not under Wayland, which our window library doesn't support for this). The others see the
 file in the chat, and the button above the chat lists everything shared in the channel, also after the server was
 restarted. There you can delete your own files, and moderators and admins anybody's.
+
+A picture that you copied, like a screenshot, goes into the message with Ctrl+V (Cmd+V on a Mac). It waits above the
+message box until you send it, and the X on it puts it away. On a Mac and on Linux that works with copied files too; on Windows
+drop those onto the window.
 
 On TeamSpeak servers these are the channel's own files, and TeamSpeak's own client shows ours as a download too:
 
