@@ -722,7 +722,12 @@ pub fn run(mut opts: eframe::NativeOptions) -> eframe::Result {
         opts.viewport = opts.viewport.with_transparent(true);
         SEE_THROUGH.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
+    // On a Mac there is some room around every icon, or it looks larger than the others.
+    #[cfg(target_os = "macos")]
+    let icon = include_bytes!("../assets/icon-macos.png");
+    #[cfg(not(target_os = "macos"))]
+    let icon = include_bytes!("../assets/icon.png");
+    let icon = eframe::icon_data::from_png_bytes(icon).unwrap_or_default();
     opts.viewport = opts.viewport.with_inner_size([1200.0, 700.0]).with_min_inner_size([760.0, 480.0]).with_title("DuskHope").with_app_id("VoiceTeam.DuskHope").with_icon(icon);
     let done = eframe::run_native(
         "DuskHope",
