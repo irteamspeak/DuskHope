@@ -16,7 +16,7 @@ be run by anybody. We have only what is on servers that we run ourselves, and wh
 - **Messages, reactions and files in channels.** The server stores them, the messages unencrypted, and shows them to people who
   may enter the channel. By default it keeps the last 10,000 messages of a channel.
 - **Private messages and pokes.** The server passes them on and does not store them. Whoever runs it could read them.
-- **An account, if you make one**: your name, your role, a picture if you choose one, and your password, stored only as an
+- **An account, if you make one**: your name, your role, a picture if you choose one or make an avatar, and your password, stored only as an
   Argon2id hash.
 - **Reports**: who reported whom, why, and the message in question. Moderators and admins see them.
 
@@ -31,6 +31,8 @@ Uninstalling the app deletes all of it from a phone.
 
 ## Other connections
 
+- **Saved servers**: while the first screen is open, the app asks each of them whether it is there and how many people are online.
+  They see your internet address, but not your name.
 - **voiceteam.ir**: the list of published sounds, and the music bot of servers hosted there, if you use it. The site sees your internet address.
 - **GitHub**: the app asks for the newest version. The app from Google Play does not.
 - **Links**: a picture behind a link is loaded only when you ask for it. That site then sees your internet address.

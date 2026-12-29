@@ -49,6 +49,8 @@ struct Verifier {
     resolved: String,
     path: PathBuf,
     pins: Mutex<HashMap<String, String>>,
+    /// Trust nobody new, and leave the file alone.
+    only_known: bool,
     result: Arc<Mutex<TlsTrust>>,
 }
 
@@ -83,7 +85,7 @@ impl ServerCertVerifier for Verifier {
         let mut pins = self.pins.lock();
         match pins.get(&self.host).or_else(|| pins.get(&self.resolved)) {
             Some(p) if *p == fp => {
-                if !pins.contains_key(&self.host) {
+                if !self.only_known && !pins.contains_key(&self.host) {
                     pins.insert(self.host.clone(), fp.clone());
                     self.save(&pins);
                 }
@@ -97,6 +99,7 @@ impl ServerCertVerifier for Verifier {
                     self.path.display()
                 )))
             }
+            None if self.only_known => return Err(Error::General(format!("{} is not known yet", self.host))),
             None => {
                 pins.insert(self.host.clone(), fp.clone());
                 self.save(&pins);
@@ -129,6 +132,15 @@ fn read_pins(path: &Path) -> HashMap<String, String> {
 /// Build a connector for the server typed as `host` (with its port: the pin key), which resolved to
 /// `resolved`.
 pub fn connector(host: &str, resolved: &str, path: PathBuf) -> anyhow::Result<(TlsConnector, Arc<Mutex<TlsTrust>>)> {
+    make(host, resolved, path, false)
+}
+
+/// The same for servers that we have been on: one that is new, or has another certificate, is refused.
+pub fn known_connector(host: &str, resolved: &str, path: PathBuf) -> anyhow::Result<TlsConnector> {
+    Ok(make(host, resolved, path, true)?.0)
+}
+
+fn make(host: &str, resolved: &str, path: PathBuf, only_known: bool) -> anyhow::Result<(TlsConnector, Arc<Mutex<TlsTrust>>)> {
     // Ring keeps the build free of aws-lc; moving to it is what post-quantum TLS needs.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -138,7 +150,7 @@ pub fn connector(host: &str, resolved: &str, path: PathBuf) -> anyhow::Result<(T
 
     let pins = read_pins(&path);
     let result = Arc::new(Mutex::new(TlsTrust::Unknown));
-    let verifier = Arc::new(Verifier { ca, host: host.to_string(), resolved: resolved.to_string(), path, pins: Mutex::new(pins), result: result.clone() });
+    let verifier = Arc::new(Verifier { ca, host: host.to_string(), resolved: resolved.to_string(), path, pins: Mutex::new(pins), only_known, result: result.clone() });
 
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
@@ -164,6 +176,7 @@ mod tests {
             resolved: resolved.into(),
             path: path.into(),
             pins: Mutex::new(read_pins(path)),
+            only_known: false,
             result: Arc::new(Mutex::new(TlsTrust::Unknown)),
         };
         let name = ServerName::try_from("example.com").unwrap();

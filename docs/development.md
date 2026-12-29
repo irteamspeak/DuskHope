@@ -53,6 +53,12 @@
 * Pictures of accounts and the banner are named by their hash (`server/src/looks.rs`), so an app loads each only once.
   The app makes them small before it sends them (`pictures::for_server`); the server only looks at the size and the first
   bytes. On DuskHope a picture belongs to the name of an account, on TeamSpeak to an identity (`client-app/src/faces.rs`).
+* The drawn face (`client-app/src/avatar.rs`) is the website's: ten digits, one for each part, and the same drawings as SVG.
+  Only ever add to the end of its lists, there and here, or saved faces change. Colors that are not in the
+  palette are behind the digits, and only the app knows them. Servers of level 13 pass the code
+  on (`ClientMsg::Avatar`), so apps draw it live, and it is gone when its owner leaves. Older ones get a picture of it for the account.
+* `Hello::Census` asks how many are online without joining (`client-app/src/pulses.rs`). Older servers hang up on it, and TeamSpeak has
+  nothing like it: `serverinfo` and `clientlist` need rights that guests don't have.
 * Messages of the protocol are only ever added at the end, and sent only to those whose `LEVEL` knows them, so
   older clients and servers go on working with newer ones.
 

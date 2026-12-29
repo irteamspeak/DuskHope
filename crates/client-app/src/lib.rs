@@ -1,4 +1,6 @@
 mod archive;
+mod avatar;
+mod avatar_ui;
 mod bans;
 mod bidi;
 mod channels_ui;
@@ -24,7 +26,9 @@ mod manage;
 mod message;
 mod mirror;
 mod music;
+mod paste;
 mod player;
+mod pulses;
 mod notify;
 #[cfg(not(target_os = "android"))]
 mod overlay;
@@ -129,6 +133,8 @@ struct App {
     /// The user is looking at the app, so there is nothing to notify them of.
     watched: bool,
     updates: Arc<update::Updates>,
+    /// How it looks on the servers in the list.
+    pulses: pulses::Pulses,
 }
 
 impl App {
@@ -167,6 +173,10 @@ impl App {
                 settings,
                 unsaved: false,
                 forget_chats: false,
+                avatar: Default::default(),
+                replace: false,
+                draft: None,
+                leaving: false,
                 page: None,
                 last_page: settings::Section::Voice,
                 devices: Default::default(),
@@ -174,6 +184,7 @@ impl App {
             },
             watched: true,
             updates: update::check(ctx.clone()),
+            pulses: pulses::Pulses::asking(),
         };
         // Versions before 0.8.3 did not keep it: as on the server that we were on last.
         let last = app.profiles.iter().position(|p| Some(p.id()) == app.panels.settings.last).unwrap_or_default();
@@ -461,6 +472,12 @@ impl App {
             }
             s.set_blocked(self.panels.settings.blocked.get(&s.address));
             s.pump();
+            self.panels.avatar = s.place(&self.panels.settings);
+            s.wear_avatar(&self.panels.settings);
+            let replace = std::mem::take(&mut self.panels.replace);
+            if s.give_avatar(&mut self.panels.settings, replace, &self.ctx) {
+                self.panels.settings.save();
+            }
             let news = std::mem::take(&mut s.news);
             if !self.watched {
                 notify::notes(&news, &s.title, &self.panels.settings).into_iter().for_each(notify::show);

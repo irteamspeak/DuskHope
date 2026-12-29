@@ -78,6 +78,11 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
     let talk = s.talk;
     let to = talk.map(|i| s.talks[i].user);
     let files = talk.is_none();
+    let field_id = egui::Id::unique(("composer", talk));
+    // Nobody else is typing, so it is for the message.
+    if s.editing.is_none() && ui.memory(|m| m.focused().is_none_or(|f| f == field_id)) {
+        s.pasted.take_in(ui.ctx(), files);
+    }
     let (input, hint) = match talk.map(|i| &mut s.talks[i]) {
         Some(t) => (&mut t.input, trf("Message {}", &[&t.name])),
         None => {
@@ -89,6 +94,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
     let mut editing = s.editing.is_some() && talk.is_none();
     let mut stop = false;
     let reply = &mut s.reply;
+    let pasted = &mut s.pasted;
     let kind = s.client.kind;
     egui::Panel::bottom("composer").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
         if to == Some(None) {
@@ -120,6 +126,10 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
             }
             ui.add_space(4.0);
         }
+        if !editing {
+            pasted.show(ui);
+        }
+        let with = files && !editing && !pasted.is_empty();
         const TALL: f32 = 52.0;
         let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TALL), Sense::hover());
         let field = row.with_max_x(row.right() - TALL - 8.0);
@@ -133,7 +143,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                     attach = theme::icon_button(ui, icon::PAPERCLIP, tr("Share a file in this channel"), skin.muted).clicked();
                 }
                 let width = ui.available_width() - 34.0;
-                let id = egui::Id::unique(("composer", talk));
+                let id = field_id;
                 for (key, mark) in [(egui::Key::B, "**"), (egui::Key::I, "*")] {
                     if ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
                         surround(ui.ctx(), id, input, mark);
@@ -172,7 +182,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                             emoji::insert(ui.ctx(), id, input, e);
                         }
                     });
-                let ready = !input.trim().is_empty() && message::outgoing(kind, reply.as_ref(), input).len() <= max;
+                let ready = (!input.trim().is_empty() || with) && (!with || pasted.ready()) && message::outgoing(kind, reply.as_ref(), input).len() <= max;
                 let (fill, ink) = if ready { (skin.text, theme::INK) } else { (skin.card, skin.muted) };
                 let button = theme::Block { icon: Some(icon::ARROW_UP), text: "", name: tr("Send"), fill, ink, size: 15.0 };
                 let place = row.with_min_x(row.right() - TALL);
@@ -195,10 +205,19 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
         s.save_edit(text);
     } else if send {
         s.past = None;
-        let text = message::outgoing(kind, s.reply.take().as_ref(), &std::mem::take(input));
-        match to.flatten() {
-            Some(user) => s.client.send_private(user, text),
-            None => s.client.send_chat(text),
+        let typed = std::mem::take(input);
+        if !typed.trim().is_empty() {
+            let text = message::outgoing(kind, s.reply.take().as_ref(), &typed);
+            match to.flatten() {
+                Some(user) => s.client.send_private(user, text),
+                None => s.client.send_chat(text),
+            }
+        }
+        if files {
+            for path in s.pasted.send() {
+                let ctx = ui.ctx().clone();
+                s.upload(path, move || crate::wake_app(&ctx));
+            }
         }
     }
     if attach {

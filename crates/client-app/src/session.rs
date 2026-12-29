@@ -10,6 +10,8 @@ use crossbeam_channel::Receiver;
 use crate::i18n::{problem, tr, trf};
 use crate::{
     archive::{self, Archive, Place},
+    avatar::{self, Avatar, Given, Step},
+    avatar_ui,
     faces::Faces,
     files,
     format::{self, Span, Text},
@@ -17,9 +19,9 @@ use crate::{
     manage::{AccountForm, ChannelForm},
     message::{self, Quote},
     pictures::{self, Pictures, Source},
-    store::{BlockList, Blocked, Volumes},
+    store::{BlockList, Blocked, Settings, Volumes},
 };
-use duskhope_client_core::{shared_files, text, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, Look, OldLine, Reaction, ReportInfo, Role, ServerKind, Setup, Transfer, UserId, UserInfo};
+use duskhope_client_core::{shared_files, text, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, Look, Manage, OldLine, Reaction, ReportInfo, Role, ServerKind, Setup, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -234,6 +236,15 @@ pub struct Session {
     pub banner: Option<String>,
     /// Pictures of ours that are on their way to it.
     setting: Vec<Receiver<Transfer>>,
+    /// Our drawn face, on its way there.
+    giving: Option<(Given, Receiver<Transfer>)>,
+    /// The live ones of people here, and what the server knows of ours.
+    drawn: HashMap<UserId, Avatar>,
+    told: Option<Option<Avatar>>,
+    /// What waits to be sent with the next message.
+    pub pasted: crate::paste::Pasted,
+    /// When that was last begun, and which one the server did not take.
+    gave: (Option<Instant>, Option<Avatar>),
     /// The channels in which something is not as usual.
     setups: Vec<Setup>,
     pub video: crate::video_ui::Video,
@@ -318,6 +329,11 @@ impl Session {
             pictures: Pictures::default(),
             banner: None,
             setting: Vec::new(),
+            giving: None,
+            gave: (None, None),
+            drawn: HashMap::new(),
+            told: None,
+            pasted: Default::default(),
             setups: Vec::new(),
             video: Default::default(),
             view: Default::default(),
@@ -374,6 +390,97 @@ impl Session {
             made
         };
         self.setting.push(self.client.set_look(what, make, wake));
+    }
+
+    /// What our account is remembered under, and what the server calls its picture.
+    fn account_picture(&self) -> Option<(String, Option<String>)> {
+        let me = self.users.get(&self.me).filter(|u| u.role != Role::Guest)?;
+        let uid = me.uid.as_ref().filter(|_| self.client.supports_looks())?;
+        Some((format!("{}|{uid}", self.address), self.faces.of_account(uid)?))
+    }
+
+    /// Whether others see our drawn face here.
+    pub fn place(&self, settings: &Settings) -> avatar_ui::Place {
+        use avatar_ui::Place;
+        if self.client.kind == ServerKind::TeamSpeak {
+            return Place::TeamSpeak;
+        }
+        if !self.client.supports_looks() {
+            return Place::Old;
+        }
+        if self.my_role() == Role::Guest && !self.client.supports_avatars() {
+            return Place::Guest;
+        }
+        let Some((key, there)) = self.account_picture().filter(|_| self.giving.is_none()) else { return Place::Shown };
+        match avatar::step(settings.avatar.as_ref(), settings.given.get(&key), there.as_deref()) {
+            Step::Other => Place::Other,
+            _ => Place::Shown,
+        }
+    }
+
+    /// Wear the face that the settings have, and see those of the others. Everybody sees it at once, where the server
+    /// knows of drawn faces.
+    pub fn wear_avatar(&mut self, settings: &Settings) {
+        let me = self.users.get(&self.me);
+        let photo = self.client.kind == ServerKind::TeamSpeak && self.faces.has(me.and_then(|u| u.uid.as_deref()));
+        let other = photo || self.place(settings) == avatar_ui::Place::Other;
+        let mine = settings.avatar.clone().filter(|_| !other);
+        // Before the server says who has which picture, we don't know whether ours is a photo.
+        if self.client.supports_avatars() && self.faces.of_account("").is_some() && self.told.as_ref() != Some(&mine) {
+            self.client.set_avatar(mine.clone().map(String::from));
+            self.told = Some(mine.clone());
+        }
+        let key = |u: &UserInfo| u.uid.clone().unwrap_or_else(|| text::same_name(&u.name));
+        let theirs = self.drawn.iter().filter(|(id, _)| **id != self.me).filter_map(|(id, a)| Some((key(self.users.get(id)?), a.clone())));
+        let ours = me.zip(mine).map(|(u, a)| (key(u), a));
+        self.faces.draw(theirs.chain(ours).collect());
+    }
+
+    /// Have the server show the face that the settings have. With `replace` also instead of a picture that we chose
+    /// here. True when the settings are to be saved.
+    pub fn give_avatar(&mut self, settings: &mut Settings, replace: bool, ctx: &eframe::egui::Context) -> bool {
+        /// Servers take one every 5 seconds.
+        const PAUSE: Duration = Duration::from_secs(6);
+        let Some((key, there)) = self.account_picture() else { return false };
+        if let Some((given, rx)) = &self.giving {
+            let Some(end) = rx.try_iter().find(|t| t.finished) else { return false };
+            let given = given.clone();
+            self.giving = None;
+            if let Some(e) = end.error {
+                self.system(self.my_channel(), trf("The picture was not changed: {}", &[&problem(&e)]));
+                self.gave.1 = Some(given.avatar);
+                return false;
+            }
+            // The news of it may come a moment later, on another connection.
+            if let Some(uid) = self.users.get(&self.me).and_then(|u| u.uid.clone()) {
+                self.faces.changed(uid, Some(given.picture.clone()));
+            }
+            settings.given.insert(key, given);
+            return true;
+        }
+        match avatar::step(settings.avatar.as_ref(), settings.given.get(&key), there.as_deref()) {
+            Step::Nothing => return false,
+            Step::Other if !replace => return false,
+            Step::Remove => {
+                if let Some(me) = self.users.get(&self.me) {
+                    self.client.manage(Manage::DropLook(Look::Person(me.name.clone())));
+                }
+                settings.given.remove(&key);
+                return true;
+            }
+            Step::Give | Step::Other => {}
+        }
+        let Some(avatar) = settings.avatar.clone().filter(|a| replace || self.gave.1.as_ref() != Some(a)) else { return false };
+        if let Some(left) = self.gave.0.and_then(|at| PAUSE.checked_sub(at.elapsed())) {
+            ctx.request_repaint_after(left);
+            return false;
+        }
+        let Some((picture, name)) = avatar.png().zip(self.users.get(&self.me).map(|u| u.name.clone())) else { return false };
+        let ctx = ctx.clone();
+        self.gave = (Some(Instant::now()), None);
+        let given = Given { avatar, picture: pictures::name(&picture) };
+        self.giving = Some((given, self.client.set_look(&Look::Person(name), move || Ok(picture), move || crate::wake_app(&ctx))));
+        false
     }
 
     fn save_line(&mut self, place: Option<Place>, from: &str, uid: &Option<String>, text: &str, ts_ms: u64) {
@@ -697,7 +804,7 @@ impl Session {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let now = Transfer { name, upload: true, done: 0, total: 0, finished: false, error: None };
         let progress = self.client.upload_file(path.clone(), wake);
-        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |_| files::sent(path))), ended: None });
+        self.transfers.push(Moving { progress, now, after: Some(Box::new(move |_| if crate::paste::is_ours(&path) { _ = std::fs::remove_file(path) } else { files::sent(path) })), ended: None });
     }
 
     pub fn download(&mut self, f: FileInfo, to: files::Place, wake: impl Fn() + Send + Sync + 'static) {
@@ -710,6 +817,9 @@ impl Session {
         match ev {
             Event::Snapshot { me, channels, users } => {
                 self.me = me;
+                // On DuskHope the server says it again behind this.
+                self.drawn.clear();
+                self.told = None;
                 self.snapshot(channels, users);
             }
             Event::Reconnected => {
@@ -721,6 +831,7 @@ impl Session {
                 }
                 self.client.cue(Cue::Entered);
                 self.faces.reconnected();
+                self.told = None;
                 self.video.reconnected();
                 self.player.reset();
                 self.system(self.my_channel(), tr("Connected again").into());
@@ -735,6 +846,7 @@ impl Session {
                 self.identify();
             }
             Event::UserLeft(id) => {
+                self.drawn.remove(&id);
                 self.talks.iter_mut().filter(|t| t.user == Some(id)).for_each(|t| t.user = None);
                 if let Some(u) = self.users.remove(&id) {
                     if u.channel == self.my_channel() {
@@ -853,6 +965,13 @@ impl Session {
             Event::UserAway { user, away } => {
                 if let Some(u) = self.users.get_mut(&user) {
                     u.away = away;
+                }
+            }
+            Event::UserAvatar { user, avatar } => {
+                // A newer app may know parts that we don't.
+                match avatar.and_then(|code| code.parse().ok()) {
+                    Some(a) => _ = self.drawn.insert(user, a),
+                    None => _ = self.drawn.remove(&user),
                 }
             }
             Event::UserMuted { user, muted } => {

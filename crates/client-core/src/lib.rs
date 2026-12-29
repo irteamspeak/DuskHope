@@ -93,7 +93,7 @@ use tokio::{
 
 pub use duskhope_protocol::{
     text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
-    music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
+    music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AVATAR_LEN, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
     Quality, ReportInfo, Setup, MAX_POKE_LEN, MAX_REASON_LEN, MAX_REPORTED_LEN, MAX_WHY_LEN, MAX_SECRET_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
 };
 
@@ -303,6 +303,8 @@ pub enum Event {
     /// On TeamSpeak it is part of the [`Event::Snapshot`].
     UserAway { user: UserId, away: Option<String> },
     UserMuted { user: UserId, muted: Muted },
+    /// The code of the face that somebody drew, maybe we.
+    UserAvatar { user: UserId, avatar: Option<String> },
     /// What was said in a channel we are about to be in, oldest first. Some of it we may know already.
     History { channel: ChannelId, lines: Vec<OldLine> },
     /// Something was said, or a file shared, on a server where that can be changed later. `from` may be gone.
@@ -853,6 +855,11 @@ impl Client {
         matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 11)
     }
 
+    /// Whether everybody sees the faces that people draw, also those of guests.
+    pub fn supports_avatars(&self) -> bool {
+        matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 13)
+    }
+
     /// Whether people can be reported to those who look after the server.
     pub fn supports_reports(&self) -> bool {
         self.kind == ServerKind::TeamSpeak || self.may_drop_account()
@@ -886,6 +893,15 @@ impl Client {
         match &self.net {
             Net::Dusk(n) => n.level.load(Ordering::Relaxed) >= 1,
             Net::Ts(_) => true,
+        }
+    }
+
+    /// Show everybody the face that we drew, or no longer.
+    pub fn set_avatar(&self, code: Option<String>) {
+        if let Net::Dusk(n) = &self.net {
+            if self.supports_avatars() {
+                let _ = n.ctrl.send(ClientMsg::Avatar(code));
+            }
         }
     }
 
@@ -1309,6 +1325,28 @@ fn which(found: &Receiver<Found>, patience: Duration) -> Option<ServerKind> {
         (Some(true), _) => Some(ServerKind::TeamSpeak),
         (_, Some(true)) => Some(ServerKind::Dusk),
         _ => None,
+    }
+}
+
+/// What can be known about a server without going there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pulse {
+    /// It does not answer.
+    Down,
+    /// It does, but does not say how many people are there. TeamSpeak never does.
+    Up,
+    People(u32),
+    /// The password is wrong.
+    Refused,
+}
+
+/// Ask a server that we have been on. This takes a few seconds if it is down.
+pub fn pulse(kind: ServerKind, addr: &str, password: &str) -> Pulse {
+    const PATIENCE: Duration = Duration::from_secs(4);
+    match kind {
+        ServerKind::Dusk => dusk::census(addr, password, PATIENCE),
+        ServerKind::TeamSpeak if ts::answers(addr, PATIENCE) => Pulse::Up,
+        ServerKind::TeamSpeak => Pulse::Down,
     }
 }
 

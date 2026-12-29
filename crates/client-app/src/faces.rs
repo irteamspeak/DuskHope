@@ -16,13 +16,14 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use duskhope_client_core::{Client, Look, Looks, Miss, Transfer, UserId, UserInfo, FIRST_ICON};
+use duskhope_client_core::{text, Client, Look, Looks, Miss, Transfer, UserId, UserInfo, FIRST_ICON};
 use eframe::egui::{self, emath::GuiRounding, Align2, Color32, ColorImage, CornerRadius, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, Vec2};
 use egui_phosphor::regular as icon;
 use image::{imageops, RgbaImage};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    avatar::{self, Avatar, Mood, Part},
     i18n::tr,
     pictures::{self, Source},
     theme::{self, Voice, BG, CARD_HOVER},
@@ -101,6 +102,9 @@ struct Inner {
     barred: Option<Vec<u64>>,
     /// The server's files can't be reached.
     unreachable: bool,
+    /// The faces that people here drew, which are live: by identity, or on DuskHope by name as accounts have it. A name
+    /// says no more about a guest than their face does.
+    drawn: HashMap<String, Avatar>,
     /// When the last frame began.
     frame: Option<Instant>,
 }
@@ -352,6 +356,16 @@ impl Inner {
         self.set(key, state);
     }
 
+    fn drawn(&self, uid: Option<&str>, name: &str) -> Option<&Avatar> {
+        if self.drawn.is_empty() {
+            return None;
+        }
+        match uid {
+            Some(uid) => self.drawn.get(uid),
+            None => self.drawn.get(&text::same_name(name)),
+        }
+    }
+
     /// The next one to download: something from the last frame, small ones first.
     fn next(&self, last: Instant) -> Option<(Key, u8)> {
         let wanted = self.all.iter().filter_map(|(k, (state, seen))| match state {
@@ -369,6 +383,14 @@ impl Inner {
             old.iter().take(many).filter(|(seen, _)| *seen < last).for_each(|(_, k)| drop(self.all.remove(k)));
         }
     }
+}
+
+/// Around somebody who talks.
+fn ring(ui: &Ui, rect: Rect) {
+    // The orange of a plain face that talks can't be seen on orange.
+    let c = theme::skin(ui);
+    let color = if c.bg == theme::CORAL.bg { c.text } else { c.accent };
+    ui.painter().circle_stroke(rect.center(), rect.width() * 0.5 - 0.5, Stroke::new((rect.width() * 0.05).max(2.0), color));
 }
 
 impl Faces {
@@ -398,6 +420,22 @@ impl Faces {
 
     pub fn changed(&self, uid: String, hash: Option<String>) {
         self.0.borrow_mut().known.insert(uid, hash.unwrap_or_default());
+    }
+
+    /// What the server calls the picture of an account, once it said which ones it has.
+    pub fn of_account(&self, uid: &str) -> Option<Option<String>> {
+        let inner = self.0.borrow();
+        inner.complete.then(|| inner.known.get(uid).filter(|hash| !hash.is_empty()).cloned())
+    }
+
+    /// The faces that people here drew.
+    pub fn draw(&self, drawn: HashMap<String, Avatar>) {
+        self.0.borrow_mut().drawn = drawn;
+    }
+
+    /// Whether they look like something else than the face that everybody has.
+    pub fn dressed(&self, ctx: &egui::Context, uid: Option<&str>, name: &str) -> bool {
+        self.0.borrow().drawn(uid, name).is_some() || self.large(ctx, uid).is_some()
     }
 
     /// Whether they have one for certain.
@@ -445,6 +483,18 @@ impl Faces {
     /// Somebody's picture, or the face they have without one. `uid` has to be theirs for certain.
     pub fn avatar(&self, ui: &Ui, rect: Rect, uid: Option<&str>, name: &str, voice: Voice) {
         let inner = &mut *self.0.borrow_mut();
+        if let Some(a) = inner.drawn(uid, name) {
+            let place = if voice == Voice::Talking { rect.shrink(2.5) } else { rect };
+            match voice {
+                Voice::Off => a.with(Part::Eyes, avatar::ASLEEP).paint_tinted(ui, place, Mood::Still, Color32::from_gray(140)),
+                Voice::Quiet => a.paint(ui, place, Mood::Still),
+                Voice::Talking => a.paint(ui, place, Mood::Talking((theme::mouth(ui, name) * f32::from(avatar::WIDE)).round() as u8)),
+            }
+            if voice == Voice::Talking {
+                ring(ui, rect);
+            }
+            return;
+        }
         let key = uid.and_then(|uid| inner.key(uid));
         let Some(picture) = key.and_then(|k| inner.look(ui.ctx(), k)) else {
             return theme::paint_face(ui, rect, name, voice);
@@ -457,10 +507,7 @@ impl Faces {
         let texture = picture.texture(ui.ctx(), (place.width() * zoom).round().max(1.0) as u32);
         egui::Image::new(texture).tint(if voice == Voice::Off { Color32::from_gray(140) } else { Color32::WHITE }).corner_radius(CornerRadius::same(255)).paint_at(ui, place);
         if speaking {
-            // The orange of a drawn face that talks can't be seen on orange.
-            let c = theme::skin(ui);
-            let color = if c.bg == theme::CORAL.bg { c.text } else { c.accent };
-            ui.painter().circle_stroke(rect.center(), rect.width() * 0.5 - 0.5, Stroke::new((rect.width() * 0.05).max(2.0), color));
+            ring(ui, rect);
         }
     }
 

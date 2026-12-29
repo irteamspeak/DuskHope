@@ -9,7 +9,10 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::i18n::{trf, Lang};
+use crate::{
+    avatar::{Avatar, Given},
+    i18n::{trf, Lang},
+};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Kind {
@@ -117,6 +120,10 @@ impl Blocked {
 pub struct Settings {
     /// What we are called where a saved connection doesn't say otherwise. Asked for at the first start.
     pub name: String,
+    /// Our drawn face, if we made one.
+    pub avatar: Option<Avatar>,
+    /// Where others see it, by the server's address and the name of our account.
+    pub given: BTreeMap<String, Given>,
     /// The system's, unless the user chose one.
     pub language: Option<Lang>,
     pub notify_messages: bool,
@@ -154,6 +161,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             name: String::new(),
+            avatar: None,
+            given: Default::default(),
             language: None,
             notify_messages: true,
             notify_joins: true,

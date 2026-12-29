@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
+use duskhope_client_core::Pulse;
 use egui_phosphor::regular as icon;
 
 use crate::{
@@ -14,6 +15,7 @@ use crate::{
     settings,
     store::{account_key, Profile},
     theme::{self, Block, ACCENT, BG, CARD_HOVER, CORAL, DANGER, INK, MUTED, PANEL, SURFACE, TEXT},
+    avatar::{self, Avatar, Mood, Part},
     update::Updates,
     App,
 };
@@ -67,10 +69,19 @@ struct Note {
     more: String,
 }
 
+/// A dot in the color of a state, and what it is. Returns its right end.
+fn dot(ui: &Ui, at: egui::Pos2, (color, text): &(Color32, String), size: f32, room: f32) -> f32 {
+    ui.painter().circle_filled(at + egui::vec2(4.0, 0.0), 4.0, *color);
+    theme::paint_line(ui, at + egui::vec2(14.0, 0.0), text, theme::regular(size), theme::SUBTLE, room - 14.0)
+}
+
 impl App {
     pub(crate) fn login_ui(&mut self, ui: &mut Ui) {
         if self.panels.page.is_some() {
             return settings::show(ui, &mut self.panels, None, &self.updates);
+        }
+        if self.keys_ready && self.pending.is_none() {
+            self.pulses.poll(ui.ctx(), &self.profiles, &self.passwords);
         }
         let mut pick = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
@@ -312,7 +323,18 @@ impl App {
             let face = Rect::from_min_size(egui::pos2(end - wide, rect.bottom() - wide * if small { 0.84 } else { 0.68 }), Vec2::splat(wide));
             let room = if naming && small { area.width() } else { face.left() - 16.0 - area.left() };
             if first || (!(naming && small) && room > 90.0) {
-                theme::paint_large_face(ui, face);
+                match &self.panels.settings.avatar {
+                    Some(a) => a.paint(ui, face, if theme::blinks(ui) { Mood::Blinking } else { Mood::Still }),
+                    None => theme::paint_large_face(ui, face),
+                }
+                if !first {
+                    let name = tr("Change your avatar");
+                    let resp = ui.interact(face.intersect(rect), ui.scope_id().with("avatar"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                    if resp.on_hover_text(name).clicked() {
+                        settings::open_at(ui.ctx(), &mut self.panels, settings::Section::Avatar);
+                    }
+                }
             }
             let button = if small { 44.0 } else { 48.0 };
             let logo = if small { 40.0 } else { 52.0 };
@@ -396,7 +418,10 @@ impl App {
         let p = &self.profiles[i];
         let going = self.busy() && self.selected == Some(i);
         let resp = ui.interact(rect, ui.scope_id().with(("server", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf("Join {}", &[p.title()])));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, match self.pulses.of(p) {
+            Some(Pulse::People(n)) => format!("{}, {}", trf("Join {}", &[p.title()]), trf("{} online", &[&n.to_string()])),
+            _ => trf("Join {}", &[p.title()]),
+        }));
         let side = if small { 44.0 } else { 40.0 };
         let center = if small { egui::pos2(rect.right() - 30.0, rect.center().y) } else { egui::pos2(rect.right() - 32.0, rect.top() + 32.0) };
         let more = Rect::from_center_size(center, Vec2::splat(side));
@@ -416,13 +441,42 @@ impl App {
         } else {
             p.address.clone()
         };
-        let left = rect.left() + if small { 20.0 } else { 24.0 };
+        // A face for every server, always the same one. It sleeps while the server does not answer.
+        let pulse = self.pulses.of(p);
+        let down = pulse == Some(Pulse::Down) && !going;
+        let low_card = !small && rect.height() < 120.0;
+        let beside = small || low_card;
+        let face = if beside { Rect::from_center_size(egui::pos2(rect.left() + 42.0, rect.center().y), Vec2::splat(48.0)) } else { Rect::from_min_size(rect.min + egui::vec2(20.0, 18.0), Vec2::splat(44.0)) };
+        let looks = Avatar::of(p.address.trim());
+        if down {
+            looks.with(Part::Eyes, avatar::ASLEEP).paint_tinted(ui, face, Mood::Still, Color32::from_gray(120));
+        } else {
+            looks.paint(ui, face, Mood::Still);
+        }
+        let state = match pulse {
+            _ if going => None,
+            Some(Pulse::People(0)) => Some((theme::OUTLINE, tr("Nobody there").to_string())),
+            Some(Pulse::People(n)) => Some((theme::GREEN, trf("{} online", &[&n.to_string()]))),
+            Some(Pulse::Up | Pulse::Refused) => Some((theme::GREEN, tr("Online").to_string())),
+            Some(Pulse::Down) => Some((theme::OUTLINE, tr("Not answering").to_string())),
+            None => None,
+        };
+        let left = if beside { face.right() + 14.0 } else { rect.left() + 24.0 };
         let (name, below) = if small { (19.0, 14.5) } else if rect.height() < 120.0 { (18.0, 14.0) } else { (22.0, 15.0) };
-        let low = if small { rect.center().y + if detail.is_empty() { 12.0 } else { 23.0 } } else { rect.bottom() - 20.0 };
         let room = rect.right() - left - if small { 60.0 } else { 56.0 };
+        // Beside the face it is in the line of the address.
+        let inline = state.as_ref().filter(|_| beside);
+        let low = if beside { rect.center().y + if detail.is_empty() && inline.is_none() { 12.0 } else { 23.0 } } else { rect.bottom() - 20.0 };
+        if let Some(state) = state.as_ref().filter(|_| !beside) {
+            dot(ui, egui::pos2(face.right() + 12.0, face.center().y), state, 14.0, rect.right() - face.right() - 68.0);
+        }
         let mut y = low;
-        if !detail.is_empty() {
-            theme::paint_line(ui, egui::pos2(left, y - below * 0.65), &detail, theme::regular(below), dim, room);
+        if !detail.is_empty() || inline.is_some() {
+            let line = y - below * 0.65;
+            let x = inline.map_or(left, |s| dot(ui, egui::pos2(left, line), s, below, room) + 10.0);
+            if !detail.is_empty() && left + room - x > 40.0 {
+                theme::paint_line(ui, egui::pos2(x, line), &detail, theme::regular(below), dim, left + room - x);
+            }
             y -= below * 1.5;
         }
         theme::paint_line(ui, egui::pos2(left, y - name * 0.62), p.title(), theme::semibold(name), text, room);
@@ -529,7 +583,7 @@ impl App {
             enter |= field(ui, "Server name", theirs.as_deref().unwrap_or(tr("The server's own name")), &mut self.form.name, false, false, false);
             if self.selected.is_none() {
                 ui.add_space(2.0);
-                theme::checkbox(ui, &mut self.form.save, tr("Save this connection"));
+                theme::checkbox_row(ui, &mut self.form.save, tr("Save this connection"), tr("It stays in your list. Its passwords go to your system's keychain."));
             }
         });
         enter && !busy

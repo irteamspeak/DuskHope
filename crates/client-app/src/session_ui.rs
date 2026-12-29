@@ -64,6 +64,14 @@ pub struct Panels {
     pub unsaved: bool,
     /// The user wants the saved chats deleted.
     pub forget_chats: bool,
+    /// Whether others see our drawn face here.
+    pub avatar: crate::avatar_ui::Place,
+    /// It is to replace the picture that we have here.
+    pub replace: bool,
+    /// The face that is being made, until it is saved.
+    pub draft: Option<Option<crate::avatar::Avatar>>,
+    /// The settings were about to be closed with one that is not saved.
+    pub leaving: bool,
     /// The settings are open, at this section.
     pub page: Option<Section>,
     /// The one that was open the last time.
@@ -241,22 +249,10 @@ fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, 
 /// The server, its channels, and below them what belongs to the app. Returns true when a private chat was opened.
 fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, r: Rect) -> bool {
     const ROUND: f32 = 48.0;
-    let button = |name, icon, on: bool, place: f32| {
-        let (fill, ink) = if on { (TEXT, INK) } else { (BG, SUBTLE) };
-        let r = Rect::from_center_size(Pos2::new(r.right() - 20.0 - place * 40.0, r.top() + 28.0), Vec2::splat(40.0));
-        (Block { icon: Some(icon), text: "", name, fill, ink, size: 15.0 }, r)
-    };
-    let (b, place) = button(tr("Find a channel or person"), icon::MAGNIFYING_GLASS, s.view.finding, 0.0);
-    let find = b.show(ui, place, ui.scope_id().with("find a channel"));
-    if find.clicked() {
-        s.view.search(!s.view.finding);
-        if s.view.finding {
-            ui.memory_mut(|m| m.request_focus(find_id()));
-        }
-    }
+    let place = Rect::from_center_size(Pos2::new(r.right() - 20.0, r.top() + 28.0), Vec2::splat(40.0));
     let copied = s.invited.is_some_and(|t| t.elapsed() < COPIED);
-    let (b, place) = if copied { button(tr("Invite link copied"), icon::CHECK, true, 1.0) } else { button(tr("Copy an invite link to this channel"), icon::USER_PLUS, false, 1.0) };
-    if b.show(ui, place, ui.scope_id().with("invite")).clicked() {
+    let (name, symbol, fill, ink) = if copied { (tr("Invite link copied"), icon::CHECK, TEXT, INK) } else { (tr("Copy an invite link to this channel"), icon::USER_PLUS, BG, SUBTLE) };
+    if (Block { icon: Some(symbol), text: "", name, fill, ink, size: 15.0 }).show(ui, place, ui.scope_id().with("invite")).clicked() {
         invite(ui, s);
     }
     about(ui, s, Rect::from_min_max(r.min + egui::vec2(16.0, 4.0), Pos2::new(place.left() - 6.0, r.top() + 52.0)));
