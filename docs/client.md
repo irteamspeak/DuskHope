@@ -30,6 +30,10 @@ you left them. The version of the app is under **About**.
 
 The app is always dark, also on a computer set to light.
 
+Under **Voice and sound**, on a computer, *Microphone and camera access* shows whether the system lets DuskHope use them, and
+**Check access** has a Mac ask you if it did not yet. If one is blocked, **Open settings** leads to the right page of
+Windows or macOS. During a call the app warns you if the microphone is blocked, because then nobody hears you.
+
 They are in `settings.json` in the app's config folder. If one value there can't be read, only that one goes
 back to its default.
 
@@ -121,7 +125,8 @@ the app again. A game that takes the whole screen for itself ("exclusive fullscr
 On DuskHope and TeamSpeak 6 servers, the button with the screen next to *Mute* shares a screen or a window with your channel.
 The one with the camera next to it turns your camera on, on computers but not yet on phones; both can be on at the
 same time. A Mac asks you the first time. The camera only runs while somebody watches, and **See what the others see**
-shows you yourself. If Windows does not allow it, turn on *Let desktop apps access your camera* in its privacy settings.
+shows you yourself. If Windows does not allow it, turn on *Let desktop apps access your camera* in its privacy settings:
+[the settings](#settings) show whether it does, and open them.
 Some new laptops have cameras that Linux only offers through libcamera; those are not found yet.
 The dialog shows how each screen and window looks right now. Click one, then **Share**, or double-click it. These
 previews stay on your computer. A minimized window has none, and on Wayland and Android the system's own dialog

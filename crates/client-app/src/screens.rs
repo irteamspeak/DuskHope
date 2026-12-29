@@ -456,6 +456,19 @@ fn screens() {
         shot(&mut screen, app, "muted", None);
         app.session.as_ref().unwrap().client.set_deafened(false);
         app.session.as_ref().unwrap().client.set_muted(false);
+        {
+            use crate::access::{pretend, State};
+            pretend(Some([State::Blocked, State::NotAsked]));
+            shot(&mut screen, app, "blocked", None);
+            app.panels.page = Some(Section::Voice);
+            // Down to the devices.
+            let mut tall = Screen::new(egui::vec2(1080.0, 1100.0));
+            shot(&mut tall, app, "settings-blocked", None);
+            shot(&mut Screen::new(egui::vec2(390.0, 1500.0)), app, "phone-settings-blocked", None);
+            pretend(Some([State::Allowed, State::Missing]));
+            shot(&mut tall, app, "settings-allowed", None);
+            pretend(None);
+        }
         app.panels.page = Some(Section::Voice);
         shot(&mut screen, app, "settings", None);
         if !fa {

@@ -10,6 +10,7 @@ mod dusk_people_e2e;
 mod level;
 mod link;
 mod mixer;
+mod permission;
 #[cfg(target_os = "linux")]
 pub mod portal;
 mod sound;
@@ -61,6 +62,7 @@ pub use ts::{prove_identity, saved_identity, Proof};
 pub use ts_link::{clean_name, shared_files};
 pub use ts_looks::{GroupLook, Look, Looks, Miss, FIRST_ICON};
 pub use tls::TlsTrust;
+pub use permission::{ask_permission, open_permission_page, permission, Device, Permission, PERMISSION_PAGES};
 pub use ts_bans::ServerBan;
 pub use video::{Frame, Watch, WatchStatus};
 #[cfg(target_os = "android")]

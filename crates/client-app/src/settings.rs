@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rec
 use egui_phosphor::regular as icon;
 
 use crate::{
-    avatar_ui,
+    access, avatar_ui,
     hotkeys::{self, Voice},
     i18n::{problem, tr, trf, Lang},
     mirror,
@@ -234,6 +234,10 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 card(ui, |ui| {
                     heading(ui, tr("Devices"));
                     panels.devices.ui(ui, &mut settings.audio);
+                });
+                card(ui, |ui| {
+                    heading(ui, tr("Microphone and camera access"));
+                    access::ui(ui);
                 });
             }
             toggle(ui, &mut settings.directions, tr("Hear people from different sides"), tr("Needs headphones. Everyone in the channel gets their own place."));

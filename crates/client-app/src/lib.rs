@@ -1,3 +1,4 @@
+mod access;
 mod archive;
 mod avatar;
 mod avatar_ui;
