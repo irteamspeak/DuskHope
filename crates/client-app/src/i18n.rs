@@ -851,7 +851,8 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("{} kicked you from this server", "{} تو را از این سرور بیرون کرد"),
     // Sharing the screen
     ("What the others see", "آنچه دیگران می‌بینند"),
-    ("See what the others see", "ببین دیگران چه می‌بینند"),
+    ("See yourself", "خودت را ببین"),
+    ("Your camera, mirrored only for you", "دوربینت، فقط برای خودت آینه‌ای"),
     ("Turn your camera on?", "دوربینت روشن شود؟"),
     ("Turn your camera on", "روشن کردن دوربین"),
     ("Turn the camera off", "خاموش کردن دوربین"),

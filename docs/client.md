@@ -124,8 +124,8 @@ the app again. A game that takes the whole screen for itself ("exclusive fullscr
 
 On DuskHope and TeamSpeak 6 servers, the button with the screen next to *Mute* shares a screen or a window with your channel.
 The one with the camera next to it turns your camera on, on computers but not yet on phones; both can be on at the
-same time. A Mac asks you the first time. The camera only runs while somebody watches, and **See what the others see**
-shows you yourself. If Windows does not allow it, turn on *Let desktop apps access your camera* in its privacy settings:
+same time. A Mac asks you the first time. The camera only runs while somebody watches, and **See yourself**
+shows you your picture, mirrored as in a selfie. The others see it the right way round, so they can read what you hold up. If Windows does not allow it, turn on *Let desktop apps access your camera* in its privacy settings:
 [the settings](#settings) show whether it does, and open them.
 Some new laptops have cameras that Linux only offers through libcamera; those are not found yet.
 The dialog shows how each screen and window looks right now. Click one, then **Share**, or double-click it. These
