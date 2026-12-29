@@ -160,6 +160,18 @@ pub fn system_language() -> String {
     language.ok().flatten().unwrap_or_default()
 }
 
+/// Whether Google Play installed the app, and not somebody with the APK from our page.
+pub fn from_play() -> bool {
+    let installer = here(|env, activity| {
+        let packages = env.call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
+        let ours = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+        // The newer call for this is not there before Android 11.
+        let installer = env.call_method(&packages, "getInstallerPackageName", "(Ljava/lang/String;)Ljava/lang/String;", &[(&ours).into()])?.l()?;
+        optional(env, installer)
+    });
+    installer.ok().flatten().as_deref() == Some("com.android.vending")
+}
+
 /// The language of the few texts that Java shows.
 pub fn use_persian(on: bool) {
     on_main_thread(move |env, activity| {

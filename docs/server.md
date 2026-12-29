@@ -59,6 +59,9 @@ in the same directory. Enter it in the app under *Account*: that also makes an a
 - After an admin has changed the channels in the app, `roster.json` decides, not `DUSKHOPE_CHANNELS`.
 - A ban holds for the account, if there is one, and for the internet address. So it also keeps out others
   behind the same address, except moderators and admins.
+- Whoever has an account can delete it in the app. Their messages, files, reactions and picture go with it. If the only admin does,
+  the server prints an admin key again at its next start.
+- Reports about people are in `roster.json`, too: 200 at most, and 10 from one person, until a moderator deals with them.
 - People who can't enter a channel still see that it exists and who is in it, but not its chat or files.
 
 ## Connections

@@ -158,6 +158,8 @@ notification shows that you are connected. Swiping the app away ends the call.
 
 - **Account**: press the button with the person at the bottom left (*Account*) and choose a password. From then on nobody else can use your
   name on that server. The app saves the password like the others.
+- **Delete your account**: *Account → Delete my account*, on servers from 0.10.0 on. Your picture goes with it, and so do the
+  messages, files and reactions that you sent with the account. What you wrote before you had one stays, and so do bans and what others reported about you.
 - **Roles**: guest (no account), member, moderator and admin. Moderators can move, kick and ban; admins can
   also add, change and delete channels, give roles and delete accounts. Nobody can do that to someone of
   their own role or above. The first admin is made with the server's admin key, see
@@ -183,6 +185,12 @@ notification shows that you are connected. Swiping the app away ends the call.
   does a microphone that is always open. It can't be the first channel, and people who may not enter it stay where they are.
 - Pictures, private messages, pokes, sound quality and idle people need 0.9.0 or newer, on both sides.
 - **Move, kick and ban**: click a person. *Members and bans*, under *Account*, is where bans are lifted.
+- **Block**: click a person, or open the menu of their message. You no longer hear them or see what they write, and their private
+  messages and pokes don't reach you. They are not told. It holds for one server and on this device, for their account
+  name, or on TeamSpeak for their identity. *Settings → App → Blocked people* takes it back. The list of files still shows theirs.
+- **Report**: in the same menus. Say what is wrong; what they wrote is sent along. On DuskHope servers from 0.10.0 on, moderators
+  and admins find it under *Members and bans*, with your name. Nobody sees a report about somebody of their own role or above, except admins.
+  On TeamSpeak it becomes a complaint, for which the server has to give you the permission.
 
 When the connection breaks, or you go from Wi-Fi to mobile data, the app connects again by itself and you
 stay in your channel. It gives up after a while and says so.
@@ -332,7 +340,7 @@ Nothing is installed before you click that. If you were in a call, the app goes 
 It only installs what was signed with DuskHope's key. Where that is not possible, the same places link to
 the download page instead:
 
-- on Android,
+- on Android, unless the app is from Google Play: then it does not ask GitHub, and Play updates it,
 - if you may not change the folder that the app is in,
 - on a Mac, if the app still runs from where it was downloaded: move it to Applications,
 - if you built the app yourself, for another system or without optimizations.

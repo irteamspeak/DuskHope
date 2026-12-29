@@ -453,6 +453,13 @@ impl App {
                 a.saving = self.panels.settings.save_chats;
             }
             s.directions = self.panels.settings.directions;
+            if !s.blocking.is_empty() {
+                for (key, name, on) in std::mem::take(&mut s.blocking) {
+                    self.panels.settings.block(&s.address, key, name, on);
+                }
+                self.panels.settings.save();
+            }
+            s.set_blocked(self.panels.settings.blocked.get(&s.address));
             s.pump();
             let news = std::mem::take(&mut s.news);
             if !self.watched {
@@ -468,6 +475,12 @@ impl App {
         }
         if let Some(name) = self.session.as_mut().and_then(|s| s.named.take()) {
             self.server_is(&name);
+        }
+        if self.session.as_mut().is_some_and(|s| std::mem::take(&mut s.account_gone)) {
+            self.form.account.clear();
+            if let Some(id) = self.panels.settings.last.clone() {
+                self.keep(store::account_key(&id), String::new());
+            }
         }
         if let Some(secret) = self.session.as_mut().and_then(|s| s.new_secret.take()) {
             self.form.account.clone_from(&secret);

@@ -458,6 +458,11 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                 ClientMsg::Ban { user, reason, minutes } => state.remove(&session, user, &reason, Some(minutes)),
                 ClientMsg::Unban(id) => state.unban(&session, id),
                 ClientMsg::SetRole { account, role } => state.set_role(&session, &account, role),
+                ClientMsg::Report { about, line, said, why } => {
+                    session.tx.send(ServerMsg::Reported(state.report(&session, &about, line, &said, &why)));
+                }
+                ClientMsg::CloseReport(id) => state.close_report(&session, id),
+                ClientMsg::DropMe => state.drop_me(&session),
                 ClientMsg::DropAccount(account) => state.drop_account(&session, &account),
                 ClientMsg::People => state.people(&session),
                 ClientMsg::EditLine { id, text } => {

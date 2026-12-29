@@ -12,8 +12,8 @@ use std::{
 use duskhope_protocol::{
     music::{Music, Phase, Shelf},
     video::{ShareInfo, VideoKind},
-    voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, Look, OldLine, Quality, Role, ServerMsg, Setup, ShareId, UserId,
-    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_IDLE_MINUTES, MAX_NAME_LEN, MAX_POKE_LEN, MAX_REASON_LEN, MAX_SERVER_NAME_LEN,
+    voice::{Dialect, VoiceCipher, Window, Wish}, Access, BanInfo, Branch, Change, Channel, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, Look, OldLine, Quality, ReportInfo, Role, ServerMsg, Setup, ShareId, UserId,
+    Muted, Shared, UserInfo, LEVEL, MAX_AWAY_LEN, MAX_DEPTH, MAX_EMOJI_LEN, MAX_IDLE_MINUTES, MAX_NAME_LEN, MAX_POKE_LEN, MAX_REASON_LEN, MAX_REPORTED_LEN, MAX_SERVER_NAME_LEN, MAX_WHY_LEN,
 };
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Notify};
@@ -27,6 +27,9 @@ use crate::{
     video::{Share, Shares, MAX_SHARES},
     voice::Speech,
 };
+
+/// So many changes in a channel at once are told one by one.
+const MAX_TOLD: usize = 200;
 
 /// What the writer of a connection gets to do.
 pub enum Out {
@@ -135,6 +138,8 @@ pub struct Session {
     /// When they last poked somebody, and when they last changed a picture.
     pokes: Pace,
     looks: Pace,
+    /// When they last reported somebody.
+    reports: Pace,
     /// UDP address, learned from the first authenticated voice packet.
     pub udp_addr: RwLock<Option<SocketAddr>>,
     /// Which packets came (replay protection), and which probes, which are counted apart.
@@ -468,6 +473,7 @@ impl State {
             active: Mutex::new((before.as_ref().map_or_else(Instant::now, |b| b.active.lock().0), 0)),
             pokes: Pace::default(),
             looks: Pace::default(),
+            reports: Pace::default(),
             udp_addr: RwLock::new(None),
             came: Mutex::default(),
             out_seq: AtomicU64::new(0),
@@ -542,6 +548,7 @@ impl State {
             let (people, banner) = self.roster.looks();
             s.tx.send(ServerMsg::Looks { people, banner });
         }
+        self.show_reports(&s, false);
         if level >= 8 && self.shelf.lock().is_some() {
             for u in t.sessions.values().filter(|u| u.dj()) {
                 s.tx.send(ServerMsg::UserDj { user: u.id, dj: true });
@@ -1152,6 +1159,36 @@ impl State {
         if by.role() < Role::Admin || by.account().as_deref() == Some(account) {
             return by.refuse();
         }
+        self.end_account(account);
+        self.people(by);
+    }
+
+    /// Delete their own account, and what they wrote and shared with it.
+    pub fn drop_me(&self, s: &Session) {
+        let Some(account) = s.account() else { return s.refuse() };
+        {
+            let t = self.tables.read();
+            let files: Vec<FileId> = self.files.read().files.values().filter(|f| f.owner.account.as_ref() == Some(&account)).map(|f| f.info.id).collect();
+            let talk = self.talk.lock();
+            for (channel, changes) in self.history.erase(&account) {
+                let here = || t.members.get(&channel).into_iter().flatten();
+                // The rest is too old to be on many screens, and would fill the queue of a slow connection.
+                for (id, change) in &changes[changes.len().saturating_sub(MAX_TOLD)..] {
+                    tell(here().filter(|u| u.level >= 4), &ServerMsg::Changed { channel, id: *id, change: change.clone() });
+                }
+                if changes.len() > MAX_TOLD {
+                    here().filter(|u| u.level >= 4).for_each(|u| self.send_history(u, channel));
+                }
+            }
+            drop(talk);
+            self.drop_files(&t, &files);
+        }
+        self.end_account(&account);
+        tracing::info!("{account} deleted their account");
+        s.tx.send(ServerMsg::AccountDropped);
+    }
+
+    fn end_account(&self, account: &str) {
         let picture = Look::Person(account.into());
         self.change_look(&picture, None);
         if self.roster.drop_account(account) {
@@ -1174,7 +1211,47 @@ impl State {
             self.files.write().disown(account);
             self.restand(account, None);
         }
+    }
+
+    /// Tell the moderators about somebody.
+    pub fn report(&self, by: &Session, about: &str, line: Option<LineId>, said: &str, why: &str) -> Result<(), String> {
+        let tidy = |text: &str, most| text.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(most).collect::<String>();
+        // Not only what they say about it, where we know it ourselves.
+        let kept = line.map(|id| self.history.line(by.channel.load(Ordering::Relaxed), id).ok_or("this message is not there any more")).transpose()?;
+        let sure = kept.is_some();
+        let (about, said) = match kept {
+            Some(l) => (l.from, l.file.map_or(l.text, |f| f.name)),
+            None => (about.to_string(), said.to_string()),
+        };
+        let report = ReportInfo { id: 0, about: tidy(&about, MAX_NAME_LEN), said: tidy(&said, MAX_REPORTED_LEN), sure, why: tidy(why, MAX_WHY_LEN), by: by.name.clone(), ts_ms: now_ms() };
+        if report.about.is_empty() || report.why.is_empty() {
+            return Err("say who it is about, and why".into());
+        }
+        if !by.reports.ready(Duration::from_secs(5)) {
+            return Err("you are sending too fast".into());
+        }
+        self.roster.report(report)?;
+        self.tables.read().sessions.values().for_each(|u| self.show_reports(u, false));
+        Ok(())
+    }
+
+    pub fn close_report(&self, by: &Session, id: u32) {
+        if by.role() < Role::Moderator {
+            return by.refuse();
+        }
+        self.roster.close_report(by.role(), id);
         self.people(by);
+    }
+
+    /// To those who may see any. `empty`: also that there are none.
+    fn show_reports(&self, to: &Session, empty: bool) {
+        if to.level < 12 || to.role() < Role::Moderator {
+            return;
+        }
+        let all = self.roster.reports(to.role());
+        if empty || !all.is_empty() {
+            to.tx.send(ServerMsg::Reports(all));
+        }
     }
 
     /// The role of an account changed, or, without a role, the account is gone.
@@ -1219,6 +1296,7 @@ impl State {
         if to.level >= 8 && to.role() == Role::Admin {
             to.tx.send(ServerMsg::Djs(self.roster.djs()));
         }
+        self.show_reports(to, true);
     }
 
     pub fn chat(&self, s: &Arc<Session>, text: String) {

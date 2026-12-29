@@ -324,6 +324,16 @@ impl Powers {
     }
 }
 
+const NOT_REPORTED: &str = "could not report them";
+/// Of a complaint, in characters.
+const MAX_COMPLAINT: usize = 200;
+
+/// Why, and as much of what they said as there is room for.
+fn complaint(why: &str, said: &str) -> String {
+    let all = [why, said].map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+    all.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" | ").chars().take(MAX_COMPLAINT).collect()
+}
+
 /// The command for something that only some may do, and what to say when it fails.
 fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&'static str, OutCommand)> {
     let client = |user: u32| st.clients.get(&ClientId(user as u16));
@@ -376,6 +386,12 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             cmd.write_arg("banreason", &reason);
             ("could not ban them", cmd)
         }
+        Manage::Report { user, said, why, .. } => {
+            let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "complainadd");
+            cmd.write_arg("tcldbid", &db(user?)?.0);
+            cmd.write_arg("message", &complaint(&why, &said));
+            (NOT_REPORTED, cmd)
+        }
         Manage::Group { user, group, member } => {
             let (server_group_id, client_db_id) = (ServerGroupId(group), db(user)?);
             let cmd = if member {
@@ -397,7 +413,7 @@ fn management(st: &data::Connection, powers: &Powers, what: Manage) -> Option<(&
             cmd.write_arg("client_is_talker", &u8::from(speak));
             ("could not change who may speak", cmd)
         }
-        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::Rename(_) | Manage::DropLook(_) | Manage::People => return None,
+        Manage::LiftBan(_) | Manage::Unban(_) | Manage::SetRole { .. } | Manage::SetDj { .. } | Manage::DropAccount(_) | Manage::Rename(_) | Manage::DropLook(_) | Manage::CloseReport(_) | Manage::DropMe | Manage::People => return None,
     })
 }
 
@@ -969,6 +985,7 @@ async fn run(
                             let _ = to.send(result);
                         }
                     }
+                    (Some(Pending::Manage(NOT_REPORTED)), Ok(())) => emit(Event::Reported(Ok(()))),
                     (Some(Pending::Poke { .. } | Pending::Manage(_)), Ok(())) => {}
                     (Some(Pending::Join { channel, password }), Ok(())) => files.entered(channel, password),
                     (Some(Pending::Join { channel, password }), Err(TsError::ChannelInvalidPassword)) => {

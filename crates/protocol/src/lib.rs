@@ -75,7 +75,8 @@ pub struct OldLine {
 /// * 10: giving it another name
 /// * 11: private messages, pokes, pictures of people and of the server, how good voices sound in a channel, and
 ///   the channel that idle people are moved to
-pub const LEVEL: u8 = 11;
+/// * 12: reporting people and messages, and deleting one's own account
+pub const LEVEL: u8 = 12;
 /// The longest away message, in characters. The same as TeamSpeak's.
 pub const MAX_AWAY_LEN: usize = 80;
 
@@ -86,6 +87,9 @@ pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_SERVER_NAME_LEN: usize = 60;
 /// The longest reason for a kick or a ban, in characters.
 pub const MAX_REASON_LEN: usize = 80;
+/// Of why somebody is reported, and of what they said, in characters.
+pub const MAX_WHY_LEN: usize = 300;
+pub const MAX_REPORTED_LEN: usize = 500;
 /// Of an account, in characters and in bytes.
 pub const MIN_SECRET_LEN: usize = 8;
 /// The answer to the right admin key from somebody without an account. Servers up to 0.8.1 say it about any key.
@@ -252,6 +256,20 @@ pub struct BanInfo {
     pub until_ms: Option<u64>,
 }
 
+/// Level 12. What somebody told the moderators about somebody else.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReportInfo {
+    pub id: u32,
+    pub about: String,
+    /// What it is about, if it is a message or a file.
+    pub said: String,
+    /// The server had that itself. Otherwise it is what `by` says, as with private messages.
+    pub sure: bool,
+    pub why: String,
+    pub by: String,
+    pub ts_ms: u64,
+}
+
 /// What follows the level in a login, from level 2 on.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Login {
@@ -339,6 +357,14 @@ pub enum ClientMsg {
     /// Take a picture away: ours, as a moderator also of those below, and as an admin the server's. A new one comes
     /// with [`FileReq::SetLook`].
     DropLook(Look),
+    // The rest is level 12.
+    /// Tell the moderators about somebody. With the number of a message in our channel, the server looks up itself
+    /// who wrote what. Answered by [`ServerMsg::Reported`].
+    Report { about: String, line: Option<LineId>, said: String, why: String },
+    /// A report has been dealt with.
+    CloseReport(u32),
+    /// Delete our account, and everything that we wrote and shared with it. Answered by [`ServerMsg::AccountDropped`].
+    DropMe,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,6 +459,14 @@ pub enum ServerMsg {
     Looks { people: Vec<(String, String)>, banner: Option<String> },
     /// There is another picture now, or none.
     LookChanged { what: Look, picture: Option<String> },
+    // The rest is level 12.
+    /// To [`ClientMsg::Report`].
+    Reported(Result<(), String>),
+    /// The open ones about people below us, the newest first. To moderators after the welcome if there are any, behind
+    /// [`ServerMsg::People`], and whenever there is a new one.
+    Reports(Vec<ReportInfo>),
+    /// To [`ClientMsg::DropMe`]. We are a guest now.
+    AccountDropped,
 }
 
 /// Smaller ones don't get better by packing.

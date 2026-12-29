@@ -186,6 +186,9 @@ enum Person {
     Volume(f32, bool),
     Write,
     Poke,
+    /// Hear and read nothing of them, or everything again.
+    Block(bool),
+    Report,
     /// See it large.
     Picture(Source),
 }
@@ -311,6 +314,12 @@ fn act(ctx: &egui::Context, s: &mut Session, settings: &mut Settings, acts: Acts
             return true;
         }
         Some((user, _, Person::Poke)) => s.ask(Question::Poke { user }),
+        Some((user, name, Person::Block(on))) => {
+            let uid = s.users.get(&user).and_then(|u| u.uid.clone());
+            s.block(uid.as_deref(), &name, on);
+            ctx.request_repaint();
+        }
+        Some((user, about, Person::Report)) => manage::start(s, Question::Report { about, user: Some(user), line: None, said: String::new() }),
         Some((.., Person::Picture(p))) => s.view(p),
         _ => {}
     }
@@ -781,7 +790,8 @@ fn their_menu(ui: &mut Ui, see: &See, u: &UserInfo, loud: f32, acts: &mut Acts) 
     let s = see.s;
     // DJs tell it where to go in the panel, and nobody else does.
     let bot = s.player.bot() == Some(u.id);
-    let person = person_menu(ui, u, loud, s.client.supports_private() && !bot, &s.faces);
+    let can = Can { write: s.client.supports_private() && !bot, block: !bot, report: s.client.supports_reports() && !bot, blocked: s.blocks(u.id) };
+    let person = person_menu(ui, u, loud, &can, &s.faces);
     let mut powers = if bot { manage::Powers::default() } else { manage::Powers::over(s.client.kind, see.rights, see.role, u, s.player.there()) };
     powers.picture &= s.faces.has(u.uid.as_deref());
     if manage::person(ui, u, &powers, see.rights, &mut acts.manage, &mut acts.ask) {
@@ -831,7 +841,16 @@ fn my_picture(ui: &mut Ui, see: &See, u: &UserInfo, acts: &mut Acts) {
     }
 }
 
-fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, faces: &Faces) -> Option<Person> {
+/// What everybody may do with somebody.
+struct Can {
+    write: bool,
+    block: bool,
+    report: bool,
+    /// We block them now.
+    blocked: bool,
+}
+
+fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, can: &Can, faces: &Faces) -> Option<Person> {
     let mut out = None;
     ui.set_width(202.0);
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -844,7 +863,10 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, faces: &Fa
         });
     }
     signs::details(ui, u);
-    ui.horizontal(|ui| {
+    if can.blocked {
+        ui.add(egui::Label::new(RichText::new(tr("You blocked them: you don't hear them, and don't see what they write.")).size(12.5).color(NIGHT.muted)).wrap());
+    }
+    let volume_row = |ui: &mut Ui| {
         ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(NIGHT.muted));
         let mut percent = volume * 100.0;
         ui.spacing_mut().slider_width = 126.0;
@@ -855,16 +877,25 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, private: bool, faces: &Fa
             out = Some(Person::Volume(percent / 100.0, !r.dragged()));
         }
         ui.label(RichText::new(format!("{percent:.0}%")).size(12.5).color(NIGHT.subtle));
-    });
-    if private {
-        let mut button = |symbol, text, person| {
-            let text = theme::with_icon(symbol, text, 13.5, NIGHT.text);
-            if ui.add_sized([202.0, 32.0], egui::Button::new(text)).clicked() {
-                out = Some(person);
-            }
-        };
+    };
+    if !can.blocked {
+        ui.horizontal(volume_row);
+    }
+    let mut button = |symbol, text, person| {
+        let text = theme::with_icon(symbol, text, 13.5, NIGHT.text);
+        if ui.add_sized([202.0, 32.0], egui::Button::new(text)).clicked() {
+            out = Some(person);
+        }
+    };
+    if can.write && !can.blocked {
         button(icon::CHAT_CIRCLE, tr("Private message"), Person::Write);
         button(icon::HAND_POINTING, tr("Poke"), Person::Poke);
+    }
+    if can.block {
+        button(icon::HAND_PALM, if can.blocked { tr("Unblock") } else { tr("Block") }, Person::Block(!can.blocked));
+    }
+    if can.report {
+        button(icon::FLAG, tr("Report"), Person::Report);
     }
     out
 }

@@ -2,8 +2,8 @@
 //! out; on TeamSpeak we don't always know, and the server refuses.
 
 use duskhope_client_core::{
-    Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Look, Manage, Quality, Rights, Role, ServerKind, UserInfo, MAX_DEPTH, MAX_NAME_LEN,
-    MAX_REASON_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN,
+    Access, AccountInfo, BanInfo, ChannelId, ChannelNode, ChannelWish, Client, Look, Manage, Quality, ReportInfo, Rights, Role, ServerKind, UserInfo, MAX_DEPTH, MAX_NAME_LEN,
+    MAX_REASON_LEN, MAX_SERVER_NAME_LEN, MAX_WHY_LEN, MIN_SECRET_LEN,
 };
 use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, RichText, Sense, Ui};
 use egui_phosphor::regular as icon;
@@ -445,6 +445,28 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                 ui.add(egui::Label::new(RichText::new(tr("It is gone for everyone.")).size(12.5).color(MUTED)).wrap());
                 (Some(tr("Delete")), DANGER)
             }
+            Question::Report { about, line, said, .. } => {
+                title(ui, &trf("Report {}", &[about]));
+                let to = match s.client.kind {
+                    ServerKind::Dusk => tr("The moderators of this server get this, with your name. They decide what to do."),
+                    ServerKind::TeamSpeak => tr("Those who run this server get this as a complaint, with your name."),
+                };
+                ui.add(egui::Label::new(RichText::new(to).size(12.5).color(MUTED)).wrap());
+                if !said.is_empty() {
+                    let cut: String = said.chars().take(160).collect();
+                    ui.add(egui::Label::new(RichText::new(crate::bidi::apart(&format!("“{cut}”"))).size(13.0).color(TEXT)).wrap());
+                    if line.is_none() {
+                        ui.add(egui::Label::new(RichText::new(tr("What they wrote is sent along.")).size(12.5).color(MUTED)).wrap());
+                    }
+                }
+                done |= field(ui, "report", &mut ask.input, tr("What is wrong?"), false, &mut ask.focus);
+                shorten(&mut ask.input, MAX_WHY_LEN);
+                (Some(tr("Report")), DANGER)
+            }
+            Question::Told(text) => {
+                ui.add(egui::Label::new(RichText::new(text.as_str()).size(14.0).color(TEXT)).wrap());
+                (None, TEXT)
+            }
             Question::Rename => {
                 title(ui, tr("Rename the server"));
                 ui.add(egui::Label::new(RichText::new(tr("Everyone here sees this name, unless they gave the server one of their own.")).size(12.5).color(MUTED)).wrap());
@@ -480,7 +502,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
     if cancel || moved || modal.should_close() {
         return None;
     }
-    if !done || (matches!(ask.what, Question::Channel(_) | Question::Rename) && ask.input.trim().is_empty()) {
+    if !done || (matches!(ask.what, Question::Channel(_) | Question::Rename | Question::Report { .. }) && ask.input.trim().is_empty()) {
         return Some(ask);
     }
     let reason = ask.input.trim().to_string();
@@ -489,6 +511,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
         Question::Ban { user, minutes } => s.client.manage(Manage::Ban { user, reason, minutes }),
         Question::Channel(form) => s.client.manage(form.wish(&ask.input)),
         Question::Rename => s.client.manage(Manage::Rename(reason)),
+        Question::Report { about, user, line, said } => s.client.manage(Manage::Report { about, user, line, said, why: reason }),
         Question::DropChannel { channel } => s.client.manage(Manage::DropChannel(channel)),
         Question::DropLine { id, .. } => s.client.drop_line(id),
         Question::DropFile { file } => s.client.drop_file(file.id),
@@ -507,6 +530,11 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
     let me = s.users.get(&s.me).map_or("", |u| &u.name);
     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
         ui.set_width(WIDTH - 10.0);
+        if !s.reports.is_empty() {
+            theme::section(ui, tr("Reports"));
+            s.reports.iter().for_each(|r| report(ui, r, out));
+            ui.add_space(8.0);
+        }
         for a in accounts {
             let mine = crate::session::same_name(&a.name, me);
             let dj = s.player.djs.contains(&a.name);
@@ -568,6 +596,32 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
     });
 }
 
+fn report(ui: &mut Ui, r: &ReportInfo, out: &mut Vec<Manage>) {
+    let wrapped = |ui: &mut Ui, text: &str, size, color| drop(ui.add(egui::Label::new(RichText::new(crate::bidi::apart(text)).size(size).color(color)).wrap()));
+    ui.push_id(("report", r.id), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            let line = theme::line(ui, &r.about, theme::semibold(13.5), TEXT, 200.0);
+            ui.label(line);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(RichText::new(tr("Dealt with")).size(12.5)).clicked() {
+                    out.push(Manage::CloseReport(r.id));
+                }
+            });
+        });
+        wrapped(ui, &r.why, 13.0, TEXT);
+        if !r.said.is_empty() {
+            wrapped(ui, &format!("“{}”", r.said), 12.5, MUTED);
+            if !r.sure {
+                wrapped(ui, tr("That is what the one who reported it says. The server does not have the message."), 12.0, MUTED);
+            }
+        }
+        let when = chrono::DateTime::from_timestamp_millis(r.ts_ms as i64).map_or(String::new(), |t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());
+        wrapped(ui, &trf("{}, by {}", &[&when, &r.by]), 12.0, MUTED);
+        ui.add_space(6.0);
+    });
+}
+
 fn about(b: &BanInfo) -> String {
     let until = b.until_ms.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64));
     let mut text = match until {
@@ -596,6 +650,8 @@ pub struct AccountForm {
     pub made: bool,
     /// This connection is not saved, and neither is the password.
     pub unsaved: bool,
+    /// They want to delete it, and are asked once more.
+    pub dropping: bool,
 }
 
 impl AccountForm {
@@ -651,6 +707,7 @@ pub fn opened(s: &mut Session) {
 /// It was closed: drop what was typed.
 pub fn forget(ui: &Ui, form: &mut AccountForm, key: &mut KeyForm) {
     key.forget(ui);
+    form.dropping = false;
     if !form.input.is_empty() {
         form.input.clear();
         ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(egui::Id::unique(("manage", "secret"))));
@@ -724,7 +781,37 @@ pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountFo
             ui.close();
         }
     }
+    if !guest && client.may_drop_account() {
+        ui.add_space(4.0);
+        drop_account(ui, client, me, form);
+    }
     people
+}
+
+/// Our own, once we have been asked again.
+fn drop_account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountForm) {
+    if !form.dropping {
+        let text = theme::with_icon(icon::TRASH, tr("Delete my account"), 13.5, DANGER);
+        form.dropping = ui.add_sized([292.0, 34.0], egui::Button::new(text)).clicked();
+        return;
+    }
+    let what = tr("This deletes your account on this server, your picture, and the messages and files that you sent with it. It can't be undone.");
+    ui.add(egui::Label::new(RichText::new(what).size(12.5).color(TEXT)).wrap());
+    if me.role == Role::Admin {
+        ui.add(egui::Label::new(RichText::new(tr("If you are the only admin, nobody can manage the server until somebody uses its admin key.")).size(12.5).color(DANGER)).wrap());
+    }
+    ui.horizontal(|ui| {
+        let half = egui::vec2((292.0 - 8.0) * 0.5, 38.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if theme::danger_button(ui, RichText::new(tr("Delete")).font(theme::semibold(14.0)).color(TEXT), half).clicked() {
+            client.manage(Manage::DropMe);
+            form.dropping = false;
+            ui.close();
+        }
+        if ui.add_sized(half, egui::Button::new(tr("Cancel"))).clicked() {
+            form.dropping = false;
+        }
+    });
 }
 
 /// Ask before going on, with everything the question needs.

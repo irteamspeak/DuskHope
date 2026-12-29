@@ -758,6 +758,13 @@ impl Line {
             ServerMsg::Poked { from, name, text } => Event::Poked { from, name, text },
             ServerMsg::Looks { people, banner } => Event::Looks { people, banner },
             ServerMsg::LookChanged { what, picture } => Event::LookChanged { what: what.into(), picture },
+            ServerMsg::Reported(r) => Event::Reported(r),
+            ServerMsg::Reports(all) => Event::Reports(all),
+            ServerMsg::AccountDropped => {
+                // Or we could not come back when the connection is lost.
+                *self.door.secret.lock() = None;
+                Event::AccountDropped
+            }
             ServerMsg::Removed { by, reason, banned } => Event::Removed { by, reason, banned },
         })
     }

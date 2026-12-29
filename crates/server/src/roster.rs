@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::Context;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
-use duskhope_protocol::{Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, Look, Quality, Role};
+use duskhope_protocol::{Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, Look, Quality, ReportInfo, Role};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,10 @@ use crate::{limits::network, tls::write_private};
 /// Anybody can make an account, so there has to be an end to it.
 const MAX_ACCOUNTS: usize = 5000;
 const MAX_BANS: usize = 5000;
+/// They are sent in one frame.
+const MAX_REPORTS: usize = 200;
+/// Open ones by the same person, so that nobody can push out those of others.
+const MAX_REPORTS_BY_ONE: usize = 10;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Account {
@@ -96,6 +100,17 @@ struct Saved {
     name: Option<String>,
     /// The picture of the server, see [`crate::looks`].
     banner: Option<String>,
+    /// The oldest first.
+    reports: Vec<ReportInfo>,
+    next_report: u32,
+}
+
+impl Saved {
+    /// Moderators are not told what is said about them or those above.
+    fn may_see(&self, role: Role, report: &ReportInfo) -> bool {
+        let about = self.accounts.iter().find(|a| fold(&a.name) == fold(&report.about)).map_or(Role::Guest, |a| a.role);
+        role == Role::Admin || role.over(about)
+    }
 }
 
 pub struct Roster {
@@ -293,6 +308,35 @@ impl Roster {
         self.save(&saved);
     }
 
+    /// The number it is given does not matter.
+    pub fn report(&self, mut report: ReportInfo) -> Result<(), &'static str> {
+        let mut saved = self.inner.lock();
+        if saved.reports.iter().filter(|r| fold(&r.by) == fold(&report.by)).count() >= MAX_REPORTS_BY_ONE {
+            return Err("the moderators have not looked at your other reports yet");
+        }
+        if saved.reports.len() >= MAX_REPORTS {
+            saved.reports.remove(0);
+        }
+        saved.next_report += 1;
+        report.id = saved.next_report;
+        saved.reports.push(report);
+        self.save(&saved);
+        Ok(())
+    }
+
+    /// Those that somebody with this role may see, the newest first.
+    pub fn reports(&self, role: Role) -> Vec<ReportInfo> {
+        let saved = self.inner.lock();
+        saved.reports.iter().rev().filter(|r| saved.may_see(role, r)).cloned().collect()
+    }
+
+    pub fn close_report(&self, role: Role, id: u32) {
+        let mut saved = self.inner.lock();
+        let Some(at) = saved.reports.iter().position(|r| r.id == id && saved.may_see(role, r)) else { return };
+        saved.reports.remove(at);
+        self.save(&saved);
+    }
+
     pub fn bans(&self, now_ms: u64) -> Vec<BanInfo> {
         let saved = self.inner.lock();
         saved.bans.iter().map(|b| b.info.clone()).filter(|b| b.until_ms.is_none_or(|t| t > now_ms)).collect()
@@ -382,6 +426,29 @@ mod tests {
         assert_eq!(r.bans(u64::MAX - 1).len(), 1);
         r.unban(r.bans(200)[0].id);
         assert!(r.banned(ip, None, Role::Guest, 200).is_none());
+    }
+
+    #[test]
+    fn reports_go_to_those_above() {
+        let r = Roster::empty();
+        for (name, role) in [("mod", Role::Moderator), ("ali", Role::Admin)] {
+            r.add_account(name, "x".into()).unwrap();
+            r.set_role(name, role);
+        }
+        let report = |about: &str, by: &str| ReportInfo { id: 0, about: about.into(), said: String::new(), sure: false, why: "rude".into(), by: by.into(), ts_ms: 0 };
+        r.report(report("eve", "sara")).unwrap();
+        r.report(report("Mod", "sara")).unwrap();
+        let about = |role| r.reports(role).into_iter().map(|r| r.about).collect::<Vec<_>>();
+        assert_eq!((about(Role::Admin), about(Role::Moderator)), (vec!["Mod".into(), "eve".into()], vec!["eve".to_string()]));
+        assert!(about(Role::Member).is_empty());
+        r.close_report(Role::Moderator, 2);
+        assert_eq!(about(Role::Admin).len(), 2, "not one about themselves");
+        r.close_report(Role::Moderator, 1);
+        assert_eq!(about(Role::Admin), ["Mod"]);
+        let sent = (0..20).filter(|_| r.report(report("eve", "Sara ")).is_ok()).count();
+        assert_eq!(sent, MAX_REPORTS_BY_ONE - 1);
+        (0..MAX_REPORTS).for_each(|i| r.report(report("eve", &i.to_string())).unwrap());
+        assert_eq!(about(Role::Admin).len(), MAX_REPORTS);
     }
 
     #[test]
