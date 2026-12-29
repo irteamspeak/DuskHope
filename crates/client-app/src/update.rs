@@ -45,6 +45,8 @@ pub struct Updates {
     ctx: egui::Context,
     state: Mutex<State>,
     in_call: AtomicBool,
+    /// The app came from a store, which brings new versions itself, and does not allow others to.
+    store: AtomicBool,
     /// The user wants it now, call or not.
     #[cfg(not(target_os = "android"))]
     asked: AtomicBool,
@@ -56,6 +58,11 @@ pub struct Updates {
 /// Start looking for new versions.
 pub fn check(ctx: egui::Context) -> Arc<Updates> {
     let updates = Arc::new(Updates { ctx, ..Default::default() });
+    #[cfg(target_os = "android")]
+    if crate::android::from_play() {
+        updates.store.store(true, Ordering::Relaxed);
+        return updates;
+    }
     let to = updates.clone();
     // Before anything moves the app.
     #[cfg(not(target_os = "android"))]
@@ -94,6 +101,10 @@ pub fn check(ctx: egui::Context) -> Arc<Updates> {
 impl Updates {
     pub fn state(&self) -> State {
         self.state.lock().unwrap().clone()
+    }
+
+    pub fn by_store(&self) -> bool {
+        self.store.load(Ordering::Relaxed)
     }
 
     pub fn set(&self, state: State) {

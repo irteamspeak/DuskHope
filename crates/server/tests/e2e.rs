@@ -8,7 +8,7 @@ use std::{
     net::{TcpStream, UdpSocket},
     sync::Arc,
     process::{Child, Command},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use duskhope_protocol::{
@@ -848,6 +848,77 @@ fn accounts_keep_their_name_and_the_admin_key_works_once() {
     say(&mut ali, ClientMsg::DropAccount("sara".into()));
     next(&mut ali, |m| matches!(m, ServerMsg::People { accounts, .. } if accounts.len() == 1).then_some(()));
     enter(port, "sara", &Login::default()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn people_report_others_and_delete_their_own_account() {
+    let (port, dir) = (27_860, temp("reports"));
+    let _server = serve(port, &dir, &["--open"]);
+    let key = std::fs::read_to_string(dir.join("tls/admin-key")).unwrap();
+    let (mut ali, _, _) = enter(port, "ali", &Login::default()).unwrap();
+    register(&mut ali, "correct horse");
+    use_key(&mut ali, &key).unwrap();
+    let (mut eve, eve_id, eve_token) = enter(port, "eve", &Login::default()).unwrap();
+    register(&mut eve, "battery staple");
+    let (mut sara, _, _) = enter(port, "sara", &Login::default()).unwrap();
+    let said = |s: &mut Tls| next(s, |m| if let ServerMsg::Said { line, .. } = m { Some(line) } else { None });
+    let reported = |s: &mut Tls| next(s, |m| if let ServerMsg::Reported(r) = m { Some(r) } else { None });
+    let reports = |s: &mut Tls| next(s, |m| if let ServerMsg::Reports(all) = m { Some(all) } else { None });
+
+    say(&mut eve, ClientMsg::Chat { text: "something rude".into() });
+    let rude = said(&mut sara);
+    // Who wrote what is not up to the one who reports it.
+    say(&mut sara, ClientMsg::Report { about: "ali".into(), line: Some(rude.id), said: "made up".into(), why: " insults ".into() });
+    assert_eq!(reported(&mut sara), Ok(()));
+    let all = reports(&mut ali);
+    let r = &all[0];
+    assert_eq!((all.len(), r.about.as_str(), r.said.as_str(), r.sure, r.why.as_str(), r.by.as_str()), (1, "eve", "something rude", true, "insults", "sara"));
+    say(&mut sara, ClientMsg::Report { about: "eve".into(), line: None, said: String::new(), why: "again".into() });
+    assert!(reported(&mut sara).unwrap_err().contains("too fast"));
+    say(&mut sara, ClientMsg::Report { about: "eve".into(), line: Some(1), said: String::new(), why: "x".into() });
+    assert!(reported(&mut sara).is_err(), "there is no such message");
+    say(&mut sara, ClientMsg::CloseReport(r.id));
+    assert!(error(&mut sara).contains("not allowed"));
+    say(&mut ali, ClientMsg::CloseReport(r.id));
+    assert!(reports(&mut ali).is_empty());
+
+    // Eve goes, and with her what she wrote and shared. What others wrote stays.
+    say(&mut sara, ClientMsg::Chat { text: "mine".into() });
+    let mine = next(&mut eve, |m| if let ServerMsg::Said { line, .. } = m { (line.text == "mine").then_some(line) } else { None });
+    say(&mut eve, ClientMsg::React { id: mine.id, emoji: "👍".into(), on: true });
+    next(&mut sara, |m| matches!(m, ServerMsg::Changed { change: Change::Reactions(all), .. } if all.len() == 1).then_some(()));
+    assert!(upload(port, eve_token, b"holiday"));
+    let file = next(&mut sara, |m| if let ServerMsg::Said { line, .. } = m { line.file } else { None });
+    let on_disk = dir.join(format!("{}.bin", file.id));
+    assert!(on_disk.exists());
+    say(&mut sara, ClientMsg::DropMe);
+    assert!(error(&mut sara).contains("not allowed"), "a guest has none");
+    say(&mut eve, ClientMsg::DropMe);
+    next(&mut eve, |m| matches!(m, ServerMsg::AccountDropped).then_some(()));
+    next(&mut sara, |m| matches!(m, ServerMsg::Changed { id, change: Change::Gone, .. } if id == rude.id).then_some(()));
+    next(&mut sara, |m| matches!(m, ServerMsg::Changed { id, change: Change::Reactions(all), .. } if id == mine.id && all.is_empty()).then_some(()));
+    next(&mut sara, |m| matches!(m, ServerMsg::FilesGone(ids) if ids == [file.id]).then_some(()));
+    next(&mut sara, |m| matches!(m, ServerMsg::UserRole { user, role: Role::Guest } if user == eve_id).then_some(()));
+    let gone = Instant::now() + Duration::from_secs(5);
+    while on_disk.exists() {
+        assert!(Instant::now() < gone, "the file is still there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (mut late, _, _) = enter(port, "late", &Login::default()).unwrap();
+    let left = next(&mut late, |m| if let ServerMsg::Lines { lines, .. } = m { Some(lines) } else { None });
+    assert_eq!(left.iter().map(|l| (l.text.as_str(), l.reactions.len())).collect::<Vec<_>>(), [("mine", 0)]);
+    let saved = std::fs::read_to_string(dir.join("tls/roster.json")).unwrap();
+    assert!(!saved.contains("\"eve\"") && saved.contains("\"ali\""));
+    drop(eve);
+    // The name is free again.
+    let (mut other, _, _) = loop {
+        match enter(port, "eve", &Login::default()) {
+            Ok(e) => break e,
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    register(&mut other, "tr0ub4dor&3");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

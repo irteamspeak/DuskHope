@@ -144,16 +144,17 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
         area = area.vertical_scroll_offset(0.0);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
+    let hidden = |l: &ChatLine| !l.system && !s.wrote(l) && s.blocked.has(l.uid.as_deref(), &l.from);
     let last = usize::from(s.search.more || s.search.asked);
     area.show_rows(ui, ROW, here + older + last, |ui, rows| {
         for i in rows {
             if i < here {
                 let Some(l) = lines(s).get(s.search.hits[i]) else { continue };
-                if row(ui, l, &s.search, &s.faces) {
+                if row(ui, l, &s.search, &s.faces, hidden(l)) {
                     go = Some(l.id);
                 }
             } else if let Some(l) = s.search.older.get(i - here) {
-                if row(ui, l, &s.search, &s.faces) {
+                if row(ui, l, &s.search, &s.faces, hidden(l)) {
                     look = l.kept.as_ref().map(|k| k.id);
                 }
             } else {
@@ -185,9 +186,13 @@ pub fn results(ui: &mut Ui, s: &mut Session) -> bool {
     true
 }
 
-fn row(ui: &mut Ui, l: &ChatLine, search: &Search, faces: &Faces) -> bool {
+fn row(ui: &mut Ui, l: &ChatLine, search: &Search, faces: &Faces, blocked: bool) -> bool {
     let skin = theme::skin(ui);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
+    if blocked {
+        theme::paint_line(ui, Pos2::new(r.left() + TEXT_X, r.center().y), tr("A message from somebody you blocked"), theme::regular(13.0), skin.muted, r.width() - TEXT_X - 20.0);
+        return false;
+    }
     let text = if l.text.is_empty() { l.file.as_ref().map_or("", |f| &f.name) } else { &l.text };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {text}", l.from)));
     if resp.hovered() || search.at == Some(l.id) {

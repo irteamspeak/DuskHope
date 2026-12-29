@@ -17,9 +17,9 @@ use crate::{
     manage::{AccountForm, ChannelForm},
     message::{self, Quote},
     pictures::{self, Pictures, Source},
-    store::Volumes,
+    store::{BlockList, Blocked, Volumes},
 };
-use duskhope_client_core::{shared_files, text, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, Look, OldLine, Reaction, Role, ServerKind, Setup, Transfer, UserId, UserInfo};
+use duskhope_client_core::{shared_files, text, AccountInfo, BanInfo, Change, ChannelId, ChannelNode, Client, Cue, Event, Facts, FileId, FileInfo, Line, LineId, Look, OldLine, Reaction, ReportInfo, Role, ServerKind, Setup, Transfer, UserId, UserInfo};
 
 /// Chat lines kept per channel.
 const MAX_LINES: usize = 1000;
@@ -125,6 +125,10 @@ pub enum Question {
     DropChannel { channel: ChannelId },
     DropLine { id: LineId, file: bool },
     DropFile { file: FileInfo },
+    /// Tell those who look after the server. `said` is what it is about, if it is a message.
+    Report { about: String, user: Option<UserId>, line: Option<LineId>, said: String },
+    /// Nothing to ask: this is how it went.
+    Told(String),
     People,
     /// What the server is to be called.
     Rename,
@@ -196,6 +200,16 @@ pub struct Session {
     pub new_secret: Option<String>,
     /// Accounts and bans, once asked for.
     pub people: Option<(Vec<AccountInfo>, Vec<BanInfo>)>,
+    /// What people told the moderators, if we are one.
+    pub reports: Vec<ReportInfo>,
+    /// The number of the newest that was mentioned.
+    last_report: u32,
+    /// Our account was deleted just now, so its password is of no more use.
+    pub account_gone: bool,
+    /// Whom we neither hear nor read. The settings have it.
+    pub blocked: Blocked,
+    /// Whom to block from now on, or no longer: who and what they are called.
+    pub blocking: Vec<(String, String, bool)>,
     /// Those of a TeamSpeak server, once asked for.
     pub bans: crate::bans::Bans,
     /// It is over, and this is why.
@@ -263,8 +277,14 @@ impl Session {
         users.entry(w.user).or_insert(UserInfo { id: w.user, name: nickname, ..Default::default() });
         let faces = Faces::new(w.server_uid);
         faces.note(&users);
+        let blocked = Blocked::on(client.kind);
         let mut s = Self {
             faces,
+            blocked,
+            blocking: Vec::new(),
+            reports: Vec::new(),
+            last_report: 0,
+            account_gone: false,
             client,
             me: w.user,
             title,
@@ -373,8 +393,39 @@ impl Session {
     }
 
     fn apply_volumes(&self) {
-        let volume = |u: &UserInfo| self.volumes.get(&u.name).map(|v| (u.id, *v));
+        let volume = |u: &UserInfo| match self.blocks(u.id) {
+            true => Some((u.id, 0.0)),
+            false => self.volumes.get(&u.name).map(|v| (u.id, *v)),
+        };
         self.client.set_volumes(self.users.values().filter_map(volume).collect());
+    }
+
+    pub fn blocks(&self, user: UserId) -> bool {
+        user != self.me && self.users.get(&user).is_some_and(|u| self.blocked.has(u.uid.as_deref(), &u.name))
+    }
+
+    /// Hear and read nothing of somebody from now on, or everything again.
+    pub fn block(&mut self, uid: Option<&str>, name: &str, on: bool) {
+        self.blocking.push((self.blocked.key(uid, name), name.to_string(), on));
+        if let Some(i) = self.talk.filter(|_| on) {
+            let t = &self.talks[i];
+            if self.blocked.key(t.uid.as_deref(), &t.name) == self.blocked.key(uid, name) {
+                self.close_talk(i);
+            }
+        }
+    }
+
+    /// Whom the settings say we block on this server.
+    pub fn set_blocked(&mut self, list: Option<&BlockList>) {
+        if list.map_or(!self.blocked.list.is_empty(), |l| *l != self.blocked.list) {
+            self.blocked.list = list.cloned().unwrap_or_default();
+            self.apply_volumes();
+        }
+    }
+
+    /// Whether we wrote a message.
+    pub fn wrote(&self, l: &ChatLine) -> bool {
+        l.kept.as_ref().is_some_and(|k| k.ours) || self.users.get(&self.me).is_some_and(|me| me.name == l.from)
     }
 
     pub fn volume(&self, name: &str) -> f32 {
@@ -555,7 +606,7 @@ impl Session {
             self.read = (ours, lines.last().map_or(0, |l| l.ts_ms).max(now));
         }
         let me = self.users.get(&self.me).map_or("", |u| u.name.as_str());
-        lines.iter().rev().take_while(|l| l.ts_ms > self.read.1).filter(|l| !l.system && l.from != me).count()
+        lines.iter().rev().take_while(|l| l.ts_ms > self.read.1).filter(|l| !l.system && l.from != me && !self.blocked.has(l.uid.as_deref(), &l.from)).count()
     }
 
     /// The chat is on the screen.
@@ -710,7 +761,7 @@ impl Session {
             }
             Event::Chat { from, channel, text, ts_ms } => {
                 let name = self.name(from);
-                if from != self.me {
+                if from != self.me && !self.blocks(from) {
                     self.news.push(News::Message { from: name.clone(), text: gist(&text) });
                 }
                 let seen = self.seen.entry(channel).or_default();
@@ -719,6 +770,8 @@ impl Session {
                 self.save_line(Some(Place::Channel(channel)), &name, &uid, &text, ts_ms);
                 self.push_line(channel, ChatLine { uid, ..ChatLine::new(name, &text, ts_ms, false) });
             }
+            Event::Private { with, from, .. } if from != self.me && self.blocks(with) => {}
+            Event::Poked { from, .. } if self.blocks(from) => {}
             Event::Private { with, name, from, text, ts_ms } => {
                 let i = self.talk_with(with, &name);
                 let theirs = from != self.me;
@@ -742,7 +795,7 @@ impl Session {
             }
             Event::FileShared(f) => {
                 let line = ChatLine::of_file(self.name(f.from), f.clone(), now_ms());
-                if f.from != self.me && f.channel == self.my_channel() {
+                if f.from != self.me && f.channel == self.my_channel() && !self.blocks(f.from) {
                     self.news.push(News::Message { from: line.from.clone(), text: f.name.clone() });
                 }
                 self.push_line(f.channel, line);
@@ -750,7 +803,7 @@ impl Session {
             }
             Event::Said { from, channel, line } => {
                 let gist = line.file.as_ref().map_or_else(|| gist(&line.text), |f| f.name.clone());
-                if from != self.me && channel == self.my_channel() {
+                if from != self.me && channel == self.my_channel() && !self.blocks(from) {
                     self.news.push(News::Message { from: line.from.clone(), text: gist });
                 }
                 if let Some(f) = &line.file {
@@ -876,6 +929,31 @@ impl Session {
                 self.new_secret = self.account.answer(r);
             }
             Event::People { accounts, bans } => self.people = Some((accounts, bans)),
+            Event::Reports(all) => {
+                let newest = all.iter().map(|r| r.id).max().unwrap_or(0);
+                if newest > self.last_report {
+                    self.last_report = newest;
+                    self.system(self.my_channel(), trf("Open reports: {}. They are under Account, in “Members and bans”.", &[&all.len().to_string()]));
+                }
+                self.reports = all;
+            }
+            Event::Reported(r) => {
+                let text = match r {
+                    Ok(()) => tr("It was reported to those who look after this server.").to_string(),
+                    Err(e) => trf("It was not reported: {}", &[&problem(&e)]),
+                };
+                if self.ask.is_some() {
+                    self.system(self.my_channel(), text);
+                } else {
+                    self.ask(Question::Told(text));
+                }
+            }
+            Event::AccountDropped => {
+                self.account_gone = true;
+                self.account = Default::default();
+                self.reports.clear();
+                self.ask(Question::Told(tr("Your account on this server is deleted, with the messages and files that you sent with it. You are a guest now.").into()));
+            }
             Event::Bans(r) => self.bans.listed(r),
             Event::BanLifted(r) => self.bans.lifted(r),
             Event::PrivilegeKey(r) => {

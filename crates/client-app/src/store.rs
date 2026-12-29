@@ -83,6 +83,34 @@ pub fn save(profiles: &[Profile]) {
 /// How loud people are, by name: servers give out new ids every time. Those at 1 are left out.
 pub type Volumes = BTreeMap<String, f32>;
 
+/// Those we want to hear and read nothing of: who they are, see [`Blocked::key`], and what they were called.
+pub type BlockList = BTreeMap<String, String>;
+
+/// Whom we block on one server.
+#[derive(Default)]
+pub struct Blocked {
+    teamspeak: bool,
+    pub list: BlockList,
+}
+
+impl Blocked {
+    pub fn on(kind: ServerKind) -> Self {
+        Self { teamspeak: kind == ServerKind::TeamSpeak, list: BlockList::new() }
+    }
+
+    /// On TeamSpeak their identity. On DuskHope guests have nothing but a name.
+    pub fn key(&self, uid: Option<&str>, name: &str) -> String {
+        match uid {
+            Some(uid) if self.teamspeak => uid.to_string(),
+            _ => duskhope_client_core::text::same_name(name),
+        }
+    }
+
+    pub fn has(&self, uid: Option<&str>, name: &str) -> bool {
+        !self.list.is_empty() && self.list.contains_key(&self.key(uid, name))
+    }
+}
+
 /// Settings of the app itself, not of a connection.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -118,6 +146,8 @@ pub struct Settings {
     pub hide_empty: bool,
     /// By the server's address.
     pub volumes: BTreeMap<String, Volumes>,
+    /// The same way.
+    pub blocked: BTreeMap<String, BlockList>,
 }
 
 impl Default for Settings {
@@ -140,6 +170,7 @@ impl Default for Settings {
             overlay: false,
             hide_empty: false,
             volumes: Default::default(),
+            blocked: Default::default(),
         }
     }
 }
@@ -179,6 +210,17 @@ impl Settings {
             }
         }
         serde_json::from_value(Value::Object(good)).unwrap_or_default()
+    }
+
+    /// Block somebody on a server, or no longer.
+    pub fn block(&mut self, address: &str, key: String, name: String, on: bool) {
+        let list = self.blocked.entry(address.to_string()).or_default();
+        if on {
+            list.insert(key, name);
+        } else {
+            list.remove(&key);
+        }
+        self.blocked.retain(|_, l| !l.is_empty());
     }
 
     /// Tell a new connection how we want to be heard.
@@ -313,6 +355,22 @@ mod tests {
         assert_eq!(Settings::read("{ half a fi"), Settings::default());
         let mine = Settings { mic_mode: MicMode::Ptt, mic_marker: 0.05, ..Default::default() };
         assert_eq!(Settings::read(&serde_json::to_string(&mine).unwrap()), mine);
+    }
+
+    #[test]
+    fn blocks_who_they_are_on_one_server() {
+        let mut s = Settings::default();
+        let mut dusk = Blocked::on(ServerKind::Dusk);
+        s.block("a", dusk.key(Some("whatever"), "Eve "), "Eve".into(), true);
+        dusk.list = s.blocked["a"].clone();
+        assert!(dusk.has(None, "eve") && !dusk.has(None, "ali") && !s.blocked.contains_key("b"));
+        let mut ts = Blocked::on(ServerKind::TeamSpeak);
+        s.block("b", ts.key(Some("id="), "Eve"), "Eve".into(), true);
+        ts.list = s.blocked["b"].clone();
+        assert!(ts.has(Some("id="), "Another name") && !ts.has(Some("other="), "Eve"));
+        assert_eq!(Settings::read(&serde_json::to_string(&s).unwrap()), s);
+        s.block("a", dusk.key(None, "EVE"), String::new(), false);
+        assert!(!s.blocked.contains_key("a"));
     }
 
     #[test]

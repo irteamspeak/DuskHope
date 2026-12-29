@@ -1,6 +1,8 @@
 //! The messages of a channel or private talk, and the box to write one.
 
-use duskhope_client_core::{Client, FileInfo, LineId, Reaction};
+use std::collections::HashMap;
+
+use duskhope_client_core::{Client, FileInfo, LineId, Reaction, ServerKind, UserId, UserInfo};
 use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
@@ -15,6 +17,7 @@ use crate::{
     format::Look as Style,
     human,
     i18n::{tr, trf},
+    manage,
     message::{self, Quote},
     mirror,
     pictures::{is_picture, shown, Look, Pictures, Source},
@@ -40,6 +43,9 @@ enum Act {
     Edit(LineId, String),
     Drop(LineId, bool),
     React(LineId, String, bool),
+    /// By who they are and what they are called.
+    Block(Option<String>, String),
+    Report(Question),
 }
 
 /// Those that are one click away.
@@ -51,6 +57,9 @@ struct See<'a> {
     faces: &'a Faces,
     me: String,
     moderates: bool,
+    /// In a private talk, who it is with.
+    with: Option<Option<UserId>>,
+    users: &'a HashMap<UserId, UserInfo>,
     /// Where messages start.
     text_x: f32,
 }
@@ -227,7 +236,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
             return;
         }
     }
-    let see = See { client: &s.client, faces: &s.faces, me: s.name(s.me), moderates: s.moderates(), text_x: margin(ui.available_width()) + FACE + 12.0 };
+    let see = See { client: &s.client, faces: &s.faces, me: s.name(s.me), moderates: s.moderates(), with: s.talk.map(|i| s.talks[i].user), users: &s.users, text_x: margin(ui.available_width()) + FACE + 12.0 };
     let (lines, title, hint) = match s.talk.and_then(|i| s.talks.get_mut(i)) {
         None if past => (s.past.as_mut().map(|p| &mut p.lines).unwrap(), "", ""),
         Some(t) => (&mut t.lines, tr("No messages yet"), tr("Only the two of you can read what you write here.")),
@@ -237,6 +246,7 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         theme::empty_state(ui, icon::CHATS_CIRCLE, title, hint);
         return;
     }
+    let blocked: Vec<bool> = lines.iter().map(|l| !l.system && l.from != see.me && s.blocked.has(l.uid.as_deref(), &l.from)).collect();
     let pictures = &mut s.pictures;
     pictures.poll(ui.ctx());
     let mut act = None;
@@ -262,14 +272,14 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         let height = |l: &ChatLine, first: bool| l.height.unwrap_or(if first && !l.system { 58.0 } else { 26.0 });
         let view = ui.clip_rect().height();
         let mut all = 16.0;
-        for (i, l) in lines.iter().enumerate() {
+        for (i, l) in lines.iter().enumerate().filter(|(i, _)| !blocked[*i]) {
             all += height(l, first(i, lines));
             if all >= view {
                 break;
             }
         }
         ui.add_space((view - all).max(0.0));
-        for i in 0..lines.len() {
+        for i in (0..lines.len()).filter(|i| !blocked[*i]) {
             let first = first(i, lines);
             let l = &mut lines[i];
             let h = height(l, first);
@@ -328,6 +338,11 @@ pub fn chat(ui: &mut Ui, s: &mut Session) {
         Some(Act::Save(file)) => files::save(ui.ctx(), file),
         Some(Act::Edit(id, raw)) => s.edit(id, raw),
         Some(Act::Drop(id, file)) => s.ask(Question::DropLine { id, file }),
+        Some(Act::Block(uid, name)) => {
+            s.block(uid.as_deref(), &name, true);
+            ui.ctx().request_repaint();
+        }
+        Some(Act::Report(what)) => manage::start(s, what),
         Some(Act::React(id, emoji, on)) => s.client.react(id, emoji, on),
         None => {}
     }
@@ -378,6 +393,21 @@ fn menu(ui: &mut Ui, l: &ChatLine, see: &See, act: &mut Option<Act>) {
     if let Some(file) = l.file.as_ref().filter(|_| button(ui, icon::DOWNLOAD_SIMPLE, tr("Download"))) {
         *act = Some(Act::Save(file.clone()));
         ui.close();
+    }
+    let theirs = !l.system && l.from != see.me && kept.is_none_or(|k| !k.ours);
+    if theirs {
+        // TeamSpeak only takes a report about somebody who is here.
+        let user = see.with.flatten().or_else(|| see.users.values().find(|u| u.uid.is_some() && u.uid == l.uid).map(|u| u.id));
+        let possible = see.client.supports_reports() && (see.client.kind == ServerKind::Dusk || user.is_some());
+        if possible && button(ui, icon::FLAG, tr("Report")) {
+            let said = l.file.as_ref().map_or(&l.text, |f| &f.name).clone();
+            *act = Some(Act::Report(Question::Report { about: l.from.clone(), user, line: kept.map(|k| k.id), said }));
+            ui.close();
+        }
+        if button(ui, icon::HAND_PALM, tr("Block")) {
+            *act = Some(Act::Block(l.uid.clone(), l.from.clone()));
+            ui.close();
+        }
     }
     let Some(k) = kept else { return };
     if k.ours && l.file.is_none() && button(ui, icon::PENCIL_SIMPLE, tr("Change")) {

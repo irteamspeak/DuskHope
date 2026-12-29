@@ -94,7 +94,7 @@ use tokio::{
 pub use duskhope_protocol::{
     text, video::{ShareInfo, VideoKind}, Change, Line, LineId, Reaction, ShareId, Shared as SharedFile,
     music, Access, AccountInfo, BanInfo, ChannelId, ChannelInfo, FileId, FileInfo, Muted, OldLine, Role, UserId, MAX_AWAY_LEN, MAX_DEPTH, MAX_NAME_LEN,
-    Quality, Setup, MAX_POKE_LEN, MAX_REASON_LEN, MAX_SECRET_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
+    Quality, ReportInfo, Setup, MAX_POKE_LEN, MAX_REASON_LEN, MAX_REPORTED_LEN, MAX_WHY_LEN, MAX_SECRET_LEN, MAX_SERVER_NAME_LEN, MIN_SECRET_LEN, NO_ACCOUNT,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -218,6 +218,9 @@ pub enum Manage {
     LetSpeak { user: UserId, speak: bool },
     /// Lift a ban with all its entries, which [`Event::BanLifted`] answers (TeamSpeak).
     LiftBan(Vec<u32>),
+    /// Tell those who look after the server about somebody, which [`Event::Reported`] answers. Everybody may. DuskHope
+    /// goes by the name and the number of the message, if it has one, and TeamSpeak by the user.
+    Report { about: String, user: Option<UserId>, line: Option<LineId>, said: String, why: String },
     /// Ask for [`Event::People`], or on TeamSpeak for [`Event::Bans`].
     People,
     // The rest is for DuskHope.
@@ -226,6 +229,10 @@ pub enum Manage {
     /// Let an account control the music bot, or no longer.
     SetDj { account: String, on: bool },
     DropAccount(String),
+    /// A report has been dealt with.
+    CloseReport(u32),
+    /// Delete our own account, with all that we wrote and shared with it. [`Event::AccountDropped`] answers.
+    DropMe,
     /// Give the server another name.
     Rename(String),
     /// Ours, that of somebody below, or that of the server. A new one comes with [`Client::set_look`].
@@ -340,6 +347,12 @@ pub enum Event {
     SecretSet(Result<(), String>),
     /// The answer to [`Manage::People`].
     People { accounts: Vec<AccountInfo>, bans: Vec<BanInfo> },
+    /// Those that are open, the newest first, for moderators of a DuskHope server.
+    Reports(Vec<ReportInfo>),
+    /// The answer to [`Manage::Report`]. On TeamSpeak an [`Event::ServerError`] says if it failed.
+    Reported(Result<(), String>),
+    /// Our account is gone, and we are a guest.
+    AccountDropped,
     /// The answer to [`Manage::People`] on TeamSpeak. It also comes after a ban was lifted.
     Bans(Result<Vec<ServerBan>, String>),
     /// The answer to [`Manage::LiftBan`].
@@ -840,6 +853,16 @@ impl Client {
         matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 11)
     }
 
+    /// Whether people can be reported to those who look after the server.
+    pub fn supports_reports(&self) -> bool {
+        self.kind == ServerKind::TeamSpeak || self.may_drop_account()
+    }
+
+    /// Whether we can delete our own account, if we have one.
+    pub fn may_drop_account(&self) -> bool {
+        matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 12)
+    }
+
     /// Write to one person. Comes back as [`Event::Private`] once the server has taken it.
     pub fn send_private(&self, to: UserId, text: String) {
         match &self.net {
@@ -962,6 +985,10 @@ impl Client {
             Manage::SetDj { account, on } => ClientMsg::SetDj { account, on },
             Manage::DropAccount(account) => ClientMsg::DropAccount(account),
             Manage::People => ClientMsg::People,
+            Manage::Report { .. } | Manage::CloseReport(_) | Manage::DropMe if !self.supports_reports() => return,
+            Manage::Report { about, line, said, why, .. } => ClientMsg::Report { about, line, said, why },
+            Manage::CloseReport(id) => ClientMsg::CloseReport(id),
+            Manage::DropMe => ClientMsg::DropMe,
             Manage::Rename(_) if !self.rights().rename => return,
             Manage::Rename(name) => ClientMsg::Rename(name),
             Manage::DropLook(what) => match what.on_dusk() {

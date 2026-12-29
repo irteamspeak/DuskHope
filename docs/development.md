@@ -99,7 +99,13 @@ x86_64 emulator with a Google Play image, which translates ARM code.
 
 For Google Play, set `BUNDLETOOL` to the `.jar` of [bundletool](https://github.com/google/bundletool/releases),
 and the script also makes `target/android/DuskHope.aab`. CI makes one in every build, as the artifact
-`duskhope-client-Android-bundle`. Nothing uploads it to the store.
+`duskhope-client-Android-bundle`. Nothing uploads it to the store. An app that Play installed leaves updates to Play
+(`android::from_play`).
+
+Play wants two public web pages: [privacy.md](privacy.md) and [delete-account.md](delete-account.md). Fill in the contact, put
+both on the website, and keep them true when the app or the server stores something new. When Play asks about the key for
+signing, give it the one of our own releases: otherwise the app from Play and the APK can't replace each other, and invite links
+need Play's fingerprint in `assetlinks.json`, too.
 
 ## macOS
 

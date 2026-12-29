@@ -11,7 +11,7 @@ use std::{
 
 use duskhope_protocol::{
     decode_body, encode_frame,
-    text::{fold, Query},
+    text::{fold, same_name, Query},
     Change, ChannelId, ChannelInfo, FileId, FileInfo, Line, LineId, OldLine, Reaction,
 };
 use parking_lot::Mutex;
@@ -226,6 +226,46 @@ impl History {
         inner.save(&Record::Changed(id, change.clone()));
         self.tidy(&mut inner);
         Ok((change, before.line.clone()))
+    }
+
+    /// A message as it is.
+    pub fn line(&self, channel: ChannelId, id: LineId) -> Option<Line> {
+        let inner = self.inner.lock();
+        let chat = inner.channels.get(&channel)?;
+        chat.place(id).map(|at| chat.lines[at].line.clone())
+    }
+
+    /// Delete all that an account wrote, and its reactions. Returns what happened, by channel, the oldest first.
+    pub fn erase(&self, account: &str) -> Vec<(ChannelId, Vec<(LineId, Change)>)> {
+        let mut inner = self.inner.lock();
+        let name = same_name(account);
+        let change = |l: &Arc<Stored>| {
+            if l.owner.account.as_deref() == Some(account) {
+                return Some((l.line.id, Change::Gone));
+            }
+            let theirs = |by: &String| same_name(by) == name;
+            if !l.line.reactions.iter().any(|r| r.by.iter().any(theirs)) {
+                return None;
+            }
+            let mut left = l.line.reactions.clone();
+            left.iter_mut().for_each(|r| r.by.retain(|by| !theirs(by)));
+            left.retain(|r| !r.by.is_empty());
+            Some((l.line.id, Change::Reactions(left)))
+        };
+        let mut done = Vec::new();
+        for (channel, chat) in &mut inner.channels {
+            let changes: Vec<_> = chat.lines.iter().filter_map(change).collect();
+            for (id, change) in &changes {
+                chat.change(*id, change);
+            }
+            if !changes.is_empty() {
+                done.push((*channel, changes));
+            }
+        }
+        if !done.is_empty() {
+            self.rewrite(&mut inner);
+        }
+        done
     }
 
     /// The message with this file.

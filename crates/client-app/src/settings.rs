@@ -228,6 +228,9 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
             toggle(ui, &mut settings.reconnect, tr("Reconnect to the last server"), tr("When the app opens, unless you had left that server yourself."));
             toggle(ui, &mut settings.save_chats, tr("Save chats on this device"), tr("On TeamSpeak servers, up to 1,000 messages of every channel and person. DuskHope servers keep their own."));
             card(ui, |ui| panels.forget_chats |= delete_chats(ui));
+            if !settings.blocked.is_empty() {
+                card(ui, |ui| blocked(ui, settings));
+            }
             #[cfg(not(target_os = "android"))]
             {
                 toggle(ui, &mut settings.autostart, tr("Start with the computer"), tr("In the background."));
@@ -261,6 +264,7 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                             updates.accept();
                         }
                     }
+                    None if updates.by_store() => hint(ui, tr("Google Play keeps the app up to date.")),
                     None => hint(ui, tr("The app looks for new versions by itself, and tells you here and on the connect screen.")),
                 }
                 match updates.state() {
@@ -346,6 +350,30 @@ fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Opt
     }
     for k in failed {
         theme::notice(ui, icon::WARNING, &trf("{} is used by another app or not available here", &[k]), DANGER);
+    }
+}
+
+/// Everybody who is blocked, wherever they are: they may not be there to be clicked on.
+fn blocked(ui: &mut Ui, settings: &mut Settings) {
+    heading(ui, tr("Blocked people"));
+    hint(ui, tr("You don't hear them, and don't see what they write."));
+    let mut lift = None;
+    for (address, list) in &settings.blocked {
+        for (key, name) in list {
+            ui.push_id((address, key), |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 110.0).max(80.0), 32.0), Sense::hover());
+                    let x = theme::paint_line(ui, r.left_center(), name, theme::regular(13.5), TEXT, r.width() * 0.5);
+                    theme::paint_line(ui, Pos2::new(x + 8.0, r.center().y), address, theme::regular(12.5), MUTED, r.right() - x - 8.0);
+                    if ui.button(RichText::new(tr("Unblock")).size(13.0)).clicked() {
+                        lift = Some((address.clone(), key.clone()));
+                    }
+                });
+            });
+        }
+    }
+    if let Some((address, key)) = lift {
+        settings.block(&address, key, String::new(), false);
     }
 }
 

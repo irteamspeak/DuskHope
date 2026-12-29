@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use duskhope_client_core::{AccountInfo, ChannelNode, Client, Clip, Facts, Look, ServerKind, Muted, Reaction, Role, UserInfo};
+use duskhope_client_core::{AccountInfo, ChannelNode, Client, Clip, Facts, Look, ServerKind, Muted, Reaction, ReportInfo, Role, UserInfo};
 use eframe::egui::{self, epaint::Primitive, Color32, Context, Event, Pos2, Rect, TextureId, Vec2};
 
 use crate::{
@@ -559,7 +559,10 @@ fn screens() {
             s.account.made = true;
             s.key.answer(Ok(()));
             shot(&mut screen, app, "account-key", None);
+            app.session.as_mut().unwrap().account.dropping = true;
+            shot(&mut screen, app, "account-drop", None);
             let s = app.session.as_mut().unwrap();
+            s.account.dropping = false;
             (s.users.get_mut(&me).unwrap().role, s.account.made) = (role, false);
             screen.click(app, egui::pos2(600.0, 90.0));
         }
@@ -569,6 +572,18 @@ fn screens() {
             s.ask(what);
             s.people = Some((vec![account("Amir", Role::Admin), account("Sara", Role::Moderator), account("Navid", Role::Member)], Vec::new()));
             shot(&mut screen, app, n, None);
+        }
+        {
+            let s = app.session.as_mut().unwrap();
+            let report = |id, about: &str, said: &str, sure, why: &str| ReportInfo { id, about: about.into(), said: said.into(), sure, why: why.into(), by: "Leila".into(), ts_ms: 1_790_000_000_000 };
+            s.reports = vec![report(2, "Navid", "You are all useless", true, "Insults everybody in the lobby"), report(1, "Kian", "Send me money", false, "Writes this to people in private")];
+            s.ask(Question::People);
+            shot(&mut screen, app, "reports", None);
+            let s = app.session.as_mut().unwrap();
+            s.reports.clear();
+            s.ask(Question::Report { about: "Navid".into(), user: Some(5001), line: None, said: "You are all useless".into() });
+            shot(&mut screen, app, "report", None);
+            app.session.as_mut().unwrap().ask = None;
         }
         let s = app.session.as_mut().unwrap();
         s.server_name = "Night Raiders".into();
@@ -739,6 +754,72 @@ fn screens_with_pictures() {
     wait(&mut screen, app, "no banner", &|s| s.banner.is_none());
     app.session = None;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Nothing comes from somebody who is blocked, and our account goes when we say so, with a real server.
+#[test]
+#[ignore = "opens audio devices"]
+fn blocking_reporting_and_leaving_for_good() {
+    let dir = std::env::temp_dir().join(format!("duskhope-block-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+    std::env::set_var("DUSKHOPE_KNOWN_HOSTS", dir.join("known"));
+    let port = 27_938;
+    let _server = server(&dir, port, &["--open"]);
+    let at = format!("127.0.0.1:{port}");
+    let eve = Client::connect(&at, "Eve", "", None, || {}).unwrap();
+    let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
+    let app = &mut app(&screen.ctx);
+    let client = Client::connect(&at, "Amir", "", None, || {}).unwrap();
+    app.session = Some(Session::new(client, "Test".into(), at.clone(), "Amir".into(), Default::default(), None));
+    let wait = |screen: &mut Screen, app: &mut App, what: &str, done: &dyn Fn(&Session) -> bool| {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !done(app.session.as_ref().unwrap()) {
+            assert!(Instant::now() < end, "timed out: {what}");
+            app.drain_background();
+            screen.frame(app, Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (me, her) = (app.session.as_ref().unwrap().me, eve.welcome.user);
+    wait(&mut screen, app, "eve", &|s| s.users.contains_key(&her) && s.client.supports_reports());
+    eve.send_private(me, "one".into());
+    wait(&mut screen, app, "a private message", &|s| s.talks.first().is_some_and(|t| t.lines.len() == 1));
+    let s = app.session.as_mut().unwrap();
+    s.open_talk(0);
+    s.block(None, "Eve", true);
+    assert!(s.talk.is_none() && s.talks.is_empty());
+    wait(&mut screen, app, "blocked", &|s| s.blocks(her));
+    assert!(store::Settings::load().blocked.contains_key(&at));
+    eve.send_private(me, "two".into());
+    eve.poke(me, "three".into());
+    eve.send_chat("four".into());
+    let has = |s: &Session, text: &str| s.chat.get(&s.my_channel()).is_some_and(|all| all.iter().any(|l| l.text == text));
+    wait(&mut screen, app, "what she says to all", &|s| has(s, "four"));
+    let s = app.session.as_mut().unwrap();
+    assert!(s.talks.is_empty() && s.news.is_empty());
+    s.block(None, "eve", false);
+    wait(&mut screen, app, "no longer blocked", &|s| !s.blocks(her));
+    eve.send_private(me, "five".into());
+    wait(&mut screen, app, "another private message", &|s| s.talks.first().is_some_and(|t| t.lines.len() == 1 && t.lines[0].text == "five"));
+
+    let report = duskhope_client_core::Manage::Report { about: "Eve".into(), user: Some(her), line: None, said: "five".into(), why: "a test".into() };
+    app.session.as_ref().unwrap().client.manage(report);
+    wait(&mut screen, app, "the answer", &|s| matches!(&s.ask, Some(a) if matches!(a.what, Question::Told(_))));
+    app.session.as_mut().unwrap().ask = None;
+
+    let role = |s: &Session| s.users[&s.me].role;
+    let s = app.session.as_mut().unwrap();
+    s.account.sent = Some("correct horse".into());
+    s.client.set_secret("correct horse".into());
+    wait(&mut screen, app, "account", &|s| role(s) == Role::Member && s.account.answer.is_some());
+    assert_eq!(app.form.account, "correct horse");
+    app.session.as_ref().unwrap().client.manage(duskhope_client_core::Manage::DropMe);
+    wait(&mut screen, app, "a guest again", &|s| role(s) == Role::Guest && s.ask.is_some());
+    app.drain_background();
+    assert!(app.form.account.is_empty());
+    app.session = None;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// From the first start to being on a server, with the keyboard, at a real one.
