@@ -188,13 +188,19 @@ fn dock(ui: &mut Ui, s: &mut Session, panels: &mut Panels, dock: Dock) {
             Some(Ask::Close) => true,
             None => false,
         },
-        Dock::Music if s.client.kind == ServerKind::Dusk => crate::player::ui(ui, s, &mut panels.settings),
         Dock::Music => {
+            // The owner has the same panel as on TeamSpeak. DJs have a better one.
+            let dusk = s.client.kind == ServerKind::Dusk;
+            let dj = dusk && s.users.get(&s.me).is_some_and(|u| u.dj);
             let names = |id| s.channels.iter().find(|c| c.id == id).map_or_else(String::new, |c| c.name.clone());
             let channel = s.my_channel();
             let bot_here = s.users.values().any(|u| u.channel == channel && is_bot(&u.name));
             let here = Here { client: &s.client, address: &s.address, channel, channel_name: &names(channel), names: &names, bot_here };
-            panels.music.ui(ui, &here)
+            if dj || (dusk && !panels.music.ready(&here)) {
+                crate::player::ui(ui, s, &mut panels.settings, &mut panels.music)
+            } else {
+                panels.music.ui(ui, &here)
+            }
         }
     };
     if close {
@@ -232,8 +238,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Upd
         }
     }
     drop_files(&ctx, s, panels);
-    // Push-to-talk: hold ` (backtick) while no text box has focus.
-    let ptt = ctx.input(|i| i.key_down(egui::Key::Backtick)) && !ctx.egui_wants_keyboard_input();
+    let typed = s.talk.map_or(&s.input, |i| &s.talks[i].input);
+    let ptt = voice_ui::holds(s) && talk_key(&ctx, writes(&ctx, chat_ui::field(s.talk), typed));
     s.client.set_ptt(ptt);
     if panels.page.is_some() {
         settings::show(ui, panels, Some(&s.client), updates);
@@ -251,6 +257,33 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Upd
     let open: Vec<Dock> = panels.dock.0.iter().copied().filter(|d| *d != Dock::Music || has_music(s)).collect();
     // A phone has room for one.
     if all.width() < PHONE { phone(screen, s, panels, updates, open.last().copied(), all) } else { window(screen, s, panels, updates, &open, all) }
+}
+
+/// Whether a key now belongs to a text. The message box has the focus again after every message, so an empty one doesn't count.
+fn writes(ctx: &egui::Context, message: egui::Id, typed: &str) -> bool {
+    if ctx.memory(|m| m.has_focus(message)) { !typed.is_empty() } else { ctx.text_edit_focused() }
+}
+
+/// Push-to-talk: whether ` (backtick) is held, wherever the focus is. One that is part of a text is only written, and one
+/// that talks is not written.
+fn talk_key(ctx: &egui::Context, writes: bool) -> bool {
+    let id = egui::Id::unique("talk key");
+    let held = ctx.data(|d| d.get_temp(id)).unwrap_or(false);
+    let talks = ctx.input_mut(|i| {
+        if !i.key_down(egui::Key::Backtick) || (writes && !held) {
+            return false;
+        }
+        // What the key writes comes right behind it, also when it repeats. On another keyboard layout it is another character.
+        let mut ours = false;
+        i.events.retain(|e| {
+            let written = ours && matches!(e, egui::Event::Text(_));
+            ours = matches!(e, egui::Event::Key { key: egui::Key::Backtick, pressed: true, .. });
+            !written
+        });
+        true
+    });
+    ctx.data_mut(|d| d.insert_temp(id, talks));
+    talks
 }
 
 /// Whether there can be a music bot: that of VoiceTeam on TeamSpeak, or the server's own.
@@ -1095,6 +1128,52 @@ mod tests {
         assert_eq!(halves(&both, place(500.0, 300.0)), [(Dock::Sounds, place(500.0, 300.0))]);
         assert_eq!(halves(&both[..1], r), [(Dock::Music, r)]);
         assert_eq!(halves(&[], r), []);
+    }
+
+    #[test]
+    fn the_key_talks_unless_it_is_written() {
+        use egui::{Event, Key, Modifiers, RawInput};
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("message");
+        let key = |pressed| Event::Key { key: Key::Backtick, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let down = |c: &str| vec![key(true), Event::Text(c.into())];
+        // One frame with the box in it, or with the focus on something else.
+        let frame = |text: &mut String, focus: Option<egui::Id>, events: Vec<Event>| {
+            let mut talks = false;
+            let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                talks = talk_key(ui.ctx(), writes(ui.ctx(), field, text));
+                ui.add(egui::TextEdit::singleline(text).id(field));
+                let button = ui.button("Mute");
+                match focus {
+                    Some(id) if id == field => ui.memory_mut(|m| m.request_focus(field)),
+                    Some(_) => button.request_focus(),
+                    None => ui.memory_mut(|m| m.surrender_focus(field)),
+                }
+            });
+            out.textures_delta.clear();
+            talks
+        };
+        let button = Some(egui::Id::unique("a button"));
+        // The focus is nowhere, on a button and in the empty box, also when the key repeats and with a Persian keyboard.
+        for focus in [None, button, Some(field)] {
+            for c in ["`", "\u{200d}"] {
+                let mut text = String::new();
+                frame(&mut text, focus, vec![]);
+                frame(&mut text, focus, vec![]);
+                assert!(frame(&mut text, focus, down(c)));
+                assert!(frame(&mut text, focus, down(c)));
+                assert!(frame(&mut text, focus, vec![]));
+                assert!(!frame(&mut text, focus, vec![key(false)]));
+                assert_eq!(text, "");
+            }
+        }
+        // Behind something that was typed it is a character.
+        let mut text = "run ".to_string();
+        frame(&mut text, Some(field), vec![]);
+        frame(&mut text, Some(field), vec![Event::Key { key: Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert!(!frame(&mut text, Some(field), down("`")));
+        assert!(!frame(&mut text, Some(field), vec![key(false)]));
+        assert_eq!(text, "run `");
     }
 
     #[test]

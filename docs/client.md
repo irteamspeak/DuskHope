@@ -66,7 +66,7 @@ is, so a door or a keyboard can still open the microphone. To set it by hand, tu
 automatically** in the settings under **Voice and sound**. Whoever had moved the marker before 0.9.3 keeps theirs.
 
 For push-to-talk, pick it in the settings under **Voice and sound**, then
-hold `` ` `` in the client window.
+hold `` ` `` in the client window, whatever you clicked last. Only behind a text that you are writing it is a character.
 
 **Keys that work in games too**, in the same place, are for while another app is in front: one to hold for
 push-to-talk, one that mutes the microphone and one that deafens. An F key can be used alone, a letter or
@@ -405,6 +405,10 @@ song. A click on a song in the queue plays it, and its handle or arrows move it.
 A click puts a song at the end, and its play button plays it at once. *Playlists* keeps the queue under a name on the
 server, for all its DJs. The bot plays in one channel at a time; *Bring the bot here* moves it to yours. It waits
 while nobody is there to listen, and leaves after 20 minutes without music.
+
+The owner of the server needs no DJ role: *Sign in with the browser* in the panel, with their account at voiceteam.ir, gives
+them the search, the queue and the controls, as on [TeamSpeak servers](#music-bot-on-teamspeak-servers). That works on older
+servers too.
 
 From 0.9.3 on, the owner has the same bot on the server's music and soundboard pages at voiceteam.ir: the same queue, and a short
 sound from there stops the song for as long as it takes. There the owner can also let everybody in the channel control it
