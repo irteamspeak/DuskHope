@@ -164,10 +164,10 @@ fn explain(code: &str) -> String {
         "musicVoice" | "voice" => tr("The bot could not play in the channel. Check the passwords, free slots and talk permission."),
         "musicAudio" | "audio" => tr("This file could not be played. Pick another song."),
         "musicBusy" => tr("The bot is busy. Stop it first."),
-        "musicServer" => tr("The TeamSpeak server does not answer voiceteam.ir. Try again in a few minutes, or restart the server there."),
+        "musicServer" => tr("The server does not answer voiceteam.ir. Try again in a few minutes, or restart it there."),
         "djChannel" => tr("You can start the bot only in the channel you are in. Try again in a moment."),
         "djOnly" => tr("You need the DJ role on this server to use the bot."),
-        "musicFull" => tr("The queue is full (20 songs)."),
+        "musicFull" => tr("The queue is full."),
         "musicEnded" => tr("Playback has changed in the meantime. Try again."),
         _ => tr("The music service did not answer. Try again in a moment."),
     }
@@ -471,8 +471,8 @@ impl Music {
         self.run(move |s| Msg::Found(s.music(&token, body)));
     }
 
-    /// Draw the panel. Returns true to close it.
-    pub fn ui(&mut self, ui: &mut Ui, here: &Here) -> bool {
+    /// Finds out how we may control the bot here, and keeps what is on screen current. Returns the server, if it is ours.
+    fn settle(&mut self, here: &Here) -> Option<Server> {
         let mine = self.servers.as_ref().and_then(|all| all.iter().find(|s| same_server(s, here.address))).cloned();
         let owner = mine.as_ref().filter(|s| s.premium && s.running).and_then(|s| Some((self.token.clone()?, s.id.clone())));
         if !here.client.is_dj() {
@@ -487,7 +487,47 @@ impl Music {
             self.next_poll = Instant::now();
         }
         self.refresh(here);
+        mine
+    }
 
+    /// On DuskHope servers, where DJs have a panel of their own: whether this one is for us, as the server's owner.
+    pub fn ready(&mut self, here: &Here) -> bool {
+        self.settle(here);
+        self.link.is_some() || self.using.is_some()
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub fn sign_out(&mut self) {
+        if let Some(t) = self.token.clone() {
+            let site = self.site.clone();
+            thread::spawn(move || site.sign_out(&t));
+        }
+        self.forget();
+    }
+
+    /// The way to it. Returns false if we are signed in, and this server is not ours.
+    pub fn sign_in(&mut self, ui: &mut Ui) -> bool {
+        self.problem(ui);
+        if self.token.is_none() {
+            self.welcome(ui);
+        }
+        self.token.is_none() || self.servers.is_none()
+    }
+
+    fn problem(&mut self, ui: &mut Ui) {
+        if let Some(e) = self.error.clone() {
+            if theme::notice(ui, icon::WARNING, &e, base().danger).interact(Sense::click()).on_hover_text(tr("Click to dismiss")).clicked() {
+                self.error = None;
+            }
+        }
+    }
+
+    /// Draw the panel. Returns true to close it.
+    pub fn ui(&mut self, ui: &mut Ui, here: &Here) -> bool {
+        let mine = self.settle(here);
         let (mut close, mut sign_out) = (false, false);
         dock_header(ui, tr("Music bot"), |ui| {
             close = theme::icon_button(ui, icon::X, tr("Close"), base().muted).clicked();
@@ -496,18 +536,10 @@ impl Music {
             }
         });
         if sign_out {
-            if let Some(t) = self.token.clone() {
-                let site = self.site.clone();
-                thread::spawn(move || site.sign_out(&t));
-            }
-            self.forget();
+            self.sign_out();
         }
         Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
-            if let Some(e) = self.error.clone() {
-                if theme::notice(ui, icon::WARNING, &e, base().danger).interact(Sense::click()).on_hover_text(tr("Click to dismiss")).clicked() {
-                    self.error = None;
-                }
-            }
+            self.problem(ui);
             if self.link.is_some() {
                 self.linking(ui);
             } else if let Some((_, id)) = self.using.clone() {
@@ -936,6 +968,78 @@ mod tests {
         assert_eq!(by("other:1", ""), "");
         assert_eq!(by("direct", "files.example.com"), "");
         assert_eq!(by("https://files.example.com/a.mp3", "files.example.com"), "");
+    }
+
+    /// Needs the server binary (`cargo build -p duskhope-server` first).
+    #[test]
+    #[ignore]
+    fn the_owner_of_a_duskhope_server_signs_in_and_searches() {
+        use std::io::{Read, Write};
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                _ = self.0.kill();
+                _ = self.0.wait();
+            }
+        }
+        let at = "127.0.0.1:27934";
+        // Stands in for the website.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", l.local_addr().unwrap());
+        thread::spawn(move || for mut s in l.incoming().flatten() {
+            let (mut asked, mut part) = (String::new(), [0; 4096]);
+            _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+            while let Ok(n @ 1..) = s.read(&mut part) {
+                asked += &String::from_utf8_lossy(&part[..n]);
+            }
+            assert!(asked.to_lowercase().contains("authorization: bearer owner"), "{asked}");
+            let answer = if asked.starts_with("GET /api/app/servers") {
+                json!({ "servers": [{ "id": "7", "name": "Mine", "addresses": [at], "premium": true, "running": true }] })
+            } else if asked.contains("\"search\"") {
+                json!({ "tracks": [{ "id": "site:1", "title": "Nightcall", "artist": "Kavinsky", "seconds": 258 }] })
+            } else {
+                json!({ "state": null })
+            };
+            let answer = answer.to_string();
+            _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
+        });
+        let dir = std::env::temp_dir().join(format!("duskhope-owner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+        let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/duskhope-server");
+        let mut server = std::process::Command::new(bin);
+        server.args(["--open", "--bind", at]).arg("--files-dir").arg(dir.join("f")).arg("--tls-dir").arg(dir.join("tls"));
+        let _server = Server(server.spawn().expect("server binary"));
+        while std::net::TcpStream::connect(at).is_err() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let client = Client::connect(at, "Amir", "", None, || {}).unwrap();
+        let names = |_| String::new();
+        let mut m = Music::new(egui::Context::default());
+        m.site = Site::at(site);
+        let ready = |m: &mut Music, address: &str| {
+            let here = Here { client: &client, address, channel: 0, channel_name: "Lobby", names: &names, bot_here: false };
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end && !m.ready(&here) {
+                m.poll();
+                thread::sleep(Duration::from_millis(10));
+            }
+            m.ready(&here)
+        };
+        assert!(!ready(&mut m, at), "nobody signed in");
+        m.restore("owner".into());
+        assert!(ready(&mut m, at));
+        m.query = "nightcall".into();
+        m.search("7");
+        let end = Instant::now() + Duration::from_secs(5);
+        while m.results.is_none() && Instant::now() < end {
+            m.poll();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(m.results.as_ref().map(|r| r[0].title.as_str()), Some("Nightcall"), "{:?}", m.error);
+        // Somebody else's server.
+        assert!(!ready(&mut m, "other.example.com"));
+        _ = std::fs::remove_dir_all(dir);
     }
 
     fn songs(keys: &str) -> Vec<Queued> {

@@ -406,6 +406,10 @@ A click puts a song at the end, and its play button plays it at once. *Playlists
 server, for all its DJs. The bot plays in one channel at a time; *Bring the bot here* moves it to yours. It waits
 while nobody is there to listen, and leaves after 20 minutes without music.
 
+The owner of the server needs no DJ role: *Sign in with the browser* in the panel, with their account at voiceteam.ir, gives
+them the search, the queue and the controls, as on [TeamSpeak servers](#music-bot-on-teamspeak-servers). That works on older
+servers too.
+
 From 0.9.3 on, the owner has the same bot on the server's music and soundboard pages at voiceteam.ir: the same queue, and a short
 sound from there stops the song for as long as it takes. There the owner can also let everybody in the channel control it
 with chat commands such as `!play`. On older servers the website sends another bot, which this panel does not control.

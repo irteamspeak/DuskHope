@@ -702,8 +702,8 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ),
     ("Could not get the song. Try again, or pick another one.", "آهنگ دریافت نشد. دوباره امتحان کن یا آهنگ دیگری بردار."),
     (
-        "The TeamSpeak server does not answer voiceteam.ir. Try again in a few minutes, or restart the server there.",
-        "سرور تیم‌اسپیک به voiceteam.ir جواب نمی‌دهد. چند دقیقه بعد دوباره امتحان کن یا سرور را آنجا ری‌استارت کن.",
+        "The server does not answer voiceteam.ir. Try again in a few minutes, or restart it there.",
+        "سرور به voiceteam.ir جواب نمی‌دهد. چند دقیقه بعد دوباره امتحان کن یا سرور را آنجا ری‌استارت کن.",
     ),
     (
         "The bot could not play in the channel. Check the passwords, free slots and talk permission.",
@@ -713,7 +713,7 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ("The bot is busy. Stop it first.", "ربات مشغول است. اول متوقفش کن."),
     ("You can start the bot only in the channel you are in. Try again in a moment.", "ربات را فقط در کانالی که خودت هستی می‌توانی روشن کنی. کمی بعد دوباره امتحان کن."),
     ("You need the DJ role on this server to use the bot.", "برای استفاده از ربات باید در این سرور نقش DJ داشته باشی."),
-    ("The queue is full (20 songs).", "صف پر است (۲۰ آهنگ)."),
+    ("The queue is full.", "صف پر است."),
     ("Playback has changed in the meantime. Try again.", "در این فاصله پخش عوض شد. دوباره امتحان کن."),
     ("The music service did not answer. Try again in a moment.", "سرویس موسیقی جواب نداد. کمی بعد دوباره امتحان کن."),
     ("You were signed out. Sign in again.", "از حسابت خارج شدی. دوباره وارد شو."),

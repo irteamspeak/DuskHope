@@ -188,13 +188,19 @@ fn dock(ui: &mut Ui, s: &mut Session, panels: &mut Panels, dock: Dock) {
             Some(Ask::Close) => true,
             None => false,
         },
-        Dock::Music if s.client.kind == ServerKind::Dusk => crate::player::ui(ui, s, &mut panels.settings),
         Dock::Music => {
+            // The owner has the same panel as on TeamSpeak. DJs have a better one.
+            let dusk = s.client.kind == ServerKind::Dusk;
+            let dj = dusk && s.users.get(&s.me).is_some_and(|u| u.dj);
             let names = |id| s.channels.iter().find(|c| c.id == id).map_or_else(String::new, |c| c.name.clone());
             let channel = s.my_channel();
             let bot_here = s.users.values().any(|u| u.channel == channel && is_bot(&u.name));
             let here = Here { client: &s.client, address: &s.address, channel, channel_name: &names(channel), names: &names, bot_here };
-            panels.music.ui(ui, &here)
+            if dj || (dusk && !panels.music.ready(&here)) {
+                crate::player::ui(ui, s, &mut panels.settings, &mut panels.music)
+            } else {
+                panels.music.ui(ui, &here)
+            }
         }
     };
     if close {

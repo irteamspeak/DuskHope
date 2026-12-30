@@ -13,7 +13,7 @@ use egui_phosphor::regular as icon;
 use crate::{
     channels_ui,
     i18n::{problem, tr, trf},
-    music::{clock, is_bot, paint_song, remote, rows, Change, Held, Row},
+    music::{self as website, clock, is_bot, paint_song, remote, rows, Change, Held, Row},
     session::Session,
     session_ui::{self, dock_header},
     store::Settings,
@@ -145,7 +145,8 @@ fn of_link(link: &str) -> Option<Wanted> {
 }
 
 /// The panel. Returns true to close it.
-pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
+/// The owner of the server signs in with `site`.
+pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings, site: &mut website::Music) -> bool {
     let dj = s.users.get(&s.me).is_some_and(|u| u.dj);
     let on = s.player.music.is_some();
     let low = session_ui::low(ui);
@@ -157,6 +158,9 @@ pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
         if dj && on && theme::icon_button(ui, icon::SIGN_OUT, tr("Send the bot away, and clear the queue"), c.muted).clicked() {
             asks.push(Ask::Leave);
         }
+        if !dj && site.signed_in() && theme::icon_button(ui, icon::SIGN_OUT, tr("Sign out of voiceteam.ir"), c.muted).clicked() {
+            site.sign_out();
+        }
     });
     let mut inside = |ui: &mut Ui| {
         now_playing(ui, s, settings, dj, low, &mut asks);
@@ -165,7 +169,7 @@ pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
             let queue = trf("Queue ({})", &[&count.to_string()]);
             theme::segmented(ui, &mut s.player.tab, &[(Tab::Queue, &queue), (Tab::Add, tr("Add songs")), (Tab::Lists, tr("Playlists"))]);
         } else {
-            no_dj(ui, s);
+            no_dj(ui, s, site);
         }
         let tab = if dj { s.player.tab } else { Tab::Queue };
         // What is typed into stays above what scrolls.
@@ -212,9 +216,13 @@ fn hint(ui: &mut Ui, text: &str) {
 }
 
 /// Why there are no buttons, and what to do about it.
-fn no_dj(ui: &mut Ui, s: &mut Session) {
+fn no_dj(ui: &mut Ui, s: &mut Session, site: &mut website::Music) {
     let me = s.users.get(&s.me).map(|u| (u.name.clone(), u.role));
     let c = skin(ui).muted;
+    // As on TeamSpeak servers: then the owner has the search and the controls here.
+    if !matches!(me, Some((_, Role::Admin))) && site.sign_in(ui) {
+        return;
+    }
     let text = match me {
         Some((account, Role::Admin)) => {
             if theme::primary_button(ui, tr("Make me a DJ"), egui::vec2(ui.available_width(), 38.0), true).clicked() {
@@ -742,6 +750,7 @@ mod tests {
         let mut s = Session::new(Client::connect(at, "Amir", "", None, || {}).unwrap(), "Test".into(), at.into(), "Amir".into(), Default::default(), None);
         let mut settings = Settings::default();
         let ctx = egui::Context::default();
+        let mut site = website::Music::new(ctx.clone());
         theme::apply(&ctx);
         ctx.enable_accesskit();
         let mut labels: std::collections::HashMap<egui::accesskit::NodeId, (String, Pos2)> = Default::default();
@@ -778,7 +787,7 @@ mod tests {
                 let me = s.users[&s.me].clone();
                 let mut out = ctx.run_ui(input, |u| {
                     if me.dj {
-                        super::ui(u, s, &mut settings);
+                        super::ui(u, s, &mut settings, &mut site);
                     } else {
                         crate::manage::account(u, &s.client, &me, &mut s.account, &mut s.key);
                     }
