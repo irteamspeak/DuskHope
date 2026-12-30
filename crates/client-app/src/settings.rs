@@ -213,13 +213,26 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 heading(ui, tr("Send my voice"));
                 theme::segmented(ui, &mut settings.mic_mode, &[(MicMode::Vad, tr("Voice")), (MicMode::Ptt, tr("Push to talk")), (MicMode::Open, tr("Always"))]);
                 hint(ui, match settings.mic_mode {
+                    MicMode::Vad if settings.mic_auto => tr("Sends when you are louder than the background noise. The marker follows it by itself."),
                     MicMode::Vad => tr("Sends when you are louder than the marker. Drag it just above your background noise."),
                     MicMode::Ptt => tr("Sends only while you hold the ` key or the button."),
                     MicMode::Open => tr("Sends all the time."),
                 });
-                let marker = settings.mic_mode == MicMode::Vad;
-                if client.is_some() || marker {
-                    level_meter(ui, client.map(Client::input_level), marker.then_some(&mut settings.mic_marker));
+                let level = client.map(Client::input_level);
+                if settings.mic_mode != MicMode::Vad {
+                    if level.is_some() {
+                        level_meter(ui, level, None, false);
+                    }
+                } else {
+                    if theme::checkbox(ui, &mut settings.mic_auto, tr("Set the marker automatically")).changed() && !settings.mic_auto {
+                        // Go on from where it is.
+                        settings.mic_marker = client.map_or(settings.mic_marker, Client::vad_threshold);
+                    }
+                    if !settings.mic_auto {
+                        level_meter(ui, level, Some(&mut settings.mic_marker), true);
+                    } else if let Some(client) = client {
+                        level_meter(ui, level, Some(&mut client.vad_threshold()), false);
+                    }
                 }
                 if client.is_none() {
                     hint(ui, tr("Connect to a server to see how loud you are."));
@@ -505,11 +518,12 @@ fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
 }
 
 /// How loud the microphone is, and on the same scale the marker from which on it is sent.
-fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>) {
+/// The marker can be dragged if it is `loose`.
+fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>, loose: bool) {
     const MIN: f32 = 0.002;
     const RANGE: f32 = 100.0; // 40 dB
     let pos = |rms: f32| ((rms.max(1e-6) / MIN).ln() / RANGE.ln()).clamp(0.0, 1.0);
-    let sense = if marker.is_some() { Sense::click_and_drag() } else { Sense::hover() };
+    let sense = if loose { Sense::click_and_drag() } else { Sense::hover() };
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), sense);
     let bar = Rect::from_center_size(r.center(), egui::vec2(r.width(), 8.0));
     let round = CornerRadius::same(4);
@@ -522,13 +536,15 @@ fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>) {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
     if let Some(marker) = marker {
-        if let Some(p) = resp.interact_pointer_pos() {
+        if let Some(p) = resp.interact_pointer_pos().filter(|_| loose) {
             let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
             *marker = MIN * RANGE.powf(t);
         }
         let x = bar.left() + bar.width() * pos(*marker);
         let knob = Rect::from_center_size(Pos2::new(x.clamp(bar.left() + 3.0, bar.right() - 3.0), r.center().y), egui::vec2(6.0, 22.0));
-        ui.painter().rect_filled(knob, CornerRadius::same(3), if resp.hovered() || resp.dragged() { base().text } else { base().subtle });
-        resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        ui.painter().rect_filled(knob, CornerRadius::same(3), if loose && (resp.hovered() || resp.dragged()) { base().text } else { base().subtle });
+        if loose {
+            resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        }
     }
 }

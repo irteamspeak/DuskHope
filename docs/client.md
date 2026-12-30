@@ -60,7 +60,12 @@ the saved password along only to a server that it already knows.
 
 ## Voice
 
-Voice activation is the default. For push-to-talk, pick it in the settings under **Voice and sound**, then
+Voice activation is the default. How loud you have to be follows the background noise by itself: it is about
+11 dB above it, goes down within a second when it gets quieter, and up by 3 dB a second. It only knows how loud something
+is, so a door or a keyboard can still open the microphone. To set it by hand, turn off **Set the marker
+automatically** in the settings under **Voice and sound**. Whoever had moved the marker before 0.9.3 keeps theirs.
+
+For push-to-talk, pick it in the settings under **Voice and sound**, then
 hold `` ` `` in the client window.
 
 **Keys that work in games too**, in the same place, are for while another app is in front: one to hold for
