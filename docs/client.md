@@ -382,7 +382,7 @@ Applications, in place of an older DuskHope if there is one, and starts from the
 It only installs what was signed with DuskHope's key. Where that is not possible, the same places link to
 the download page instead:
 
-- on Android, unless the app is from Google Play: then it does not ask GitHub, and Play updates it,
+- on Android, where the link is the APK itself. An app from Google Play does not ask GitHub, as Play updates it,
 - if you may not change the folder that the app is in,
 - if you built the app yourself, for another system or without optimizations.
 
