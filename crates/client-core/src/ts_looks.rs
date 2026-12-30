@@ -52,8 +52,9 @@ pub enum Look {
     Person(String),
     /// Of a TeamSpeak server.
     Icon(u32),
-    /// Of a DuskHope server, about itself.
+    /// Of a DuskHope server, about itself: wide, and small.
     Banner,
+    Server,
 }
 
 impl From<duskhope_protocol::Look> for Look {
@@ -61,6 +62,7 @@ impl From<duskhope_protocol::Look> for Look {
         match l {
             duskhope_protocol::Look::Person(name) => Self::Person(name),
             duskhope_protocol::Look::Banner => Self::Banner,
+            duskhope_protocol::Look::Server => Self::Server,
         }
     }
 }
@@ -70,6 +72,7 @@ impl Look {
         match self {
             Self::Person(name) => Some(duskhope_protocol::Look::Person(name.clone())),
             Self::Banner => Some(duskhope_protocol::Look::Banner),
+            Self::Server => Some(duskhope_protocol::Look::Server),
             Self::Icon(_) => None,
         }
     }
@@ -85,7 +88,7 @@ impl Look {
             Self::Person(uid) => format!("/avatar_{}", uid.chars().filter_map(|c| c.to_digit(16)).map(|d| (b'a' + d as u8) as char).collect::<String>()),
             Self::Icon(id) => format!("/icon_{id}"),
             // TeamSpeak's is on some website.
-            Self::Banner => String::new(),
+            Self::Banner | Self::Server => String::new(),
         }
     }
 }
@@ -125,9 +128,9 @@ impl Client {
     pub fn download_look(&self, what: &Look, dest: PathBuf, limit: u64, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
         let (mut report, rx) = Report::new(String::new(), false, 0, Arc::new(wake));
         match &self.net {
-            Net::Ts(_) if *what == Look::Banner => report.end(Err("no such file".into())),
+            Net::Ts(_) if matches!(what, Look::Banner | Look::Server) => report.end(Err("no such file".into())),
             Net::Ts(tx) => drop(tx.send(ts::TsCmd::Files(ts_files::Ask::Look { path: what.path(), dest, limit, report }))),
-            Net::Dusk(n) => match what.on_dusk().filter(|_| self.supports_looks()) {
+            Net::Dusk(n) => match what.on_dusk().filter(|_| self.supports_look(what)) {
                 Some(what) => {
                     let (door, place) = (n.door.clone(), *n.place.lock());
                     n.rt.spawn(async move {
@@ -145,8 +148,8 @@ impl Client {
     pub fn set_look(&self, what: &Look, make: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static, wake: impl Fn() + Send + Sync + 'static) -> Receiver<Transfer> {
         let (report, rx) = Report::new(String::new(), true, 0, Arc::new(wake));
         match (&self.net, what.on_dusk()) {
-            (Net::Dusk(n), Some(what)) if self.supports_looks() => {
-                let (door, place) = (n.door.clone(), *n.place.lock());
+            (Net::Dusk(n), Some(on_dusk)) if self.supports_look(what) => {
+                let (door, place, what) = (n.door.clone(), *n.place.lock(), on_dusk);
                 n.rt.spawn(async move {
                     let made = tokio::task::spawn_blocking(make).await.unwrap_or_else(|_| Err("the picture could not be read".into()));
                     report.end(match made {

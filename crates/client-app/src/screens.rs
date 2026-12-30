@@ -30,9 +30,11 @@ use crate::{
     App, Form,
 };
 
-/// The languages can be drawn at the same time, by two runs with `SCREENS_IN=en` and `SCREENS_IN=fa`.
+/// The languages and looks can be drawn at the same time, by runs with `SCREENS_IN=en` and `SCREENS_IN=fa`, and with
+/// `SCREENS_LOOK=light`.
 fn port() -> u16 {
-    if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 27_932 } else { 27_931 }
+    let light = if look() == theme::Look::Light { 20 } else { 0 };
+    light + if std::env::var("SCREENS_IN").as_deref() == Ok("fa") { 27_932 } else { 27_931 }
 }
 const ZOOM: f32 = 2.0;
 /// Whether `SCREENS_ONLY` leaves it out.
@@ -66,7 +68,7 @@ fn server(dir: &std::path::Path, port: u16, args: &[&str]) -> Server {
 /// The app with nothing of this computer in it: no saved passwords, and it does not look for updates.
 pub fn app(ctx: &Context) -> App {
     let (tx, key_rx) = channel();
-    let profile = |name: &str, address: &str| Profile { kind: Default::default(), name: name.into(), server: String::new(), address: address.into(), nickname: "Amir".into() };
+    let profile = |name: &str, address: &str| Profile { kind: Default::default(), name: name.into(), server: String::new(), address: address.into(), nickname: "Amir".into(), moved: false, face: None, picture: None };
     let profiles = vec![profile("Night Raiders", "raiders.example.com"), profile("Design team", "voice.example.org"), profile("", "192.168.1.20:7878")];
     let form = Form { name: profiles[0].name.clone(), address: profiles[0].address.clone(), nickname: "Amir".into(), ..Default::default() };
     App {
@@ -87,7 +89,7 @@ pub fn app(ctx: &Context) -> App {
         key_rx,
         session: None,
         panels: Panels {
-            dock: None,
+            dock: Default::default(),
             chat: false,
             sounds: crate::sounds::Sounds::load(ctx.clone()),
             music: crate::music::Music::new(ctx.clone()),
@@ -106,7 +108,13 @@ pub fn app(ctx: &Context) -> App {
         watched: true,
         updates: Default::default(),
         pulses: Default::default(),
+        server_faces: Default::default(),
     }
+}
+
+/// SCREENS_LOOK=light makes the pictures in the light.
+fn look() -> theme::Look {
+    if std::env::var("SCREENS_LOOK").as_deref() == Ok("light") { theme::Look::Light } else { theme::Look::Dark }
 }
 
 /// A busy server: `people` in its channels, and `lines` of chat in ours.
@@ -206,8 +214,9 @@ impl Screen {
 
     fn frame(&mut self, app: &mut App, events: Vec<Event>) -> Drawn {
         self.time += 1.0 / 60.0;
-        // As on a computer set to light: the app is dark all the same.
+        // As on a computer set to light: the app is dark all the same, unless it is told otherwise.
         let system = egui::Theme::Light;
+        theme::follow(&self.ctx, app.panels.settings.look);
         let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), system_theme: Some(system), focused: true, events, ..Default::default() };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ZOOM);
         let start = Instant::now();
@@ -377,6 +386,7 @@ fn screens() {
         let name = |n: &str| if fa { format!("fa-{n}") } else { n.to_string() };
         let mut screen = Screen::new(desk);
         let app = &mut app(&screen.ctx);
+        app.panels.settings.look = look();
         let shot = |screen: &mut Screen, app: &mut App, n: &str, pointer: Option<Pos2>| {
             if !wanted(n) {
                 return;
@@ -427,11 +437,37 @@ fn screens() {
         app.select(1);
         app.home.form = true;
         screen.settle(app, None);
-        let bin = egui::pos2(if fa { 627.0 } else { 453.0 }, 541.0);
+        let bin = egui::pos2(if fa { 663.0 } else { 417.0 }, 516.0);
         screen.click(app, bin);
         shot(&mut screen, app, "login-remove", Some(bin));
         assert_eq!(app.profiles.len(), kept, "one click deletes nothing");
+        // Save, next to it.
+        let was = std::mem::replace(&mut app.form.name, "Designers".into());
+        screen.click(app, egui::pos2(540.0, bin.y));
+        assert!(app.profiles[1].name == "Designers" && !app.home.form && app.pending.is_none());
+        app.profiles[1].name = was;
+        // The cross in the corner changes nothing.
+        app.home.form = true;
+        app.select(1);
+        app.form.name = "Nobody".into();
+        screen.click(app, egui::pos2(if fa { 376.0 } else { 704.0 }, 176.0));
+        assert!(app.profiles[1].name != "Nobody" && !app.home.form);
+        // Another face for it, which is there at once.
+        app.home.form = true;
+        app.select(1);
+        screen.settle(app, None);
+        screen.click(app, egui::pos2(if fa { 698.0 } else { 382.0 }, 176.0));
+        shot(&mut screen, app, "login-face", None);
+        shot(&mut Screen::new(PHONE), app, "phone-login-face", None);
+        shot(&mut Screen::new(egui::vec2(760.0, 480.0)), app, "login-face-low", None);
+        app.home.make_face(crate::avatar::Avatar::of("Amir").with(crate::avatar::Part::Top, 9));
+        shot(&mut screen, app, "login-face-made", None);
+        screen.click(app, egui::pos2(540.0, 598.0));
+        assert!(app.profiles[1].face.is_some() && app.home.form && app.form.face == app.profiles[1].face);
+        shot(&mut screen, app, "login-face-form", None);
         app.home.form = false;
+        shot(&mut screen, app, "login-face-home", None);
+        app.profiles[1].face = None;
         // The keyboard goes to the first in the list.
         screen.settle(app, None);
         let tab = |pressed| Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
@@ -506,7 +542,7 @@ fn screens() {
         screen.click(app, egui::pos2(if fa { 852.0 } else { 228.0 }, 664.0));
         shot(&mut screen, app, "key", None);
         screen.click(app, egui::pos2(540.0, 90.0));
-        app.panels.dock = Some(Dock::Music);
+        app.panels.dock.open(Dock::Music);
         app.panels.music.pretend("raiders.example.com");
         shot(&mut screen, app, "queue", None);
         let (row, handle) = if fa { (egui::pos2(150.0, 400.0), 304.0) } else { (egui::pos2(930.0, 400.0), 776.0) };
@@ -520,9 +556,9 @@ fn screens() {
         screen.save(&drawn, &name("queue-drag"));
         screen.frame(app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         screen.frame(app, vec![Event::PointerButton { pos: egui::pos2(handle, 496.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
-        app.panels.dock = None;
+        app.panels.dock.clear();
         app.session.as_mut().unwrap().client.kind = ServerKind::Dusk;
-        app.panels.dock = Some(Dock::Music);
+        app.panels.dock.open(Dock::Music);
         {
             let s = app.session.as_mut().unwrap();
             let channel = s.my_channel();
@@ -545,13 +581,24 @@ fn screens() {
         // As large as the window is at first.
         shot(&mut Screen::new(egui::vec2(1200.0, 700.0)), app, "side-music", None);
         shot(&mut Screen::new(PHONE), app, "phone-music", None);
-        app.panels.dock = None;
+        app.panels.dock.open(Dock::Sounds);
+        app.panels.sounds.pretend(&tone(&dir), false);
+        shot(&mut Screen::new(egui::vec2(1200.0, 700.0)), app, "both", None);
+        shot(&mut Screen::new(egui::vec2(1600.0, 1000.0)), app, "both-wide", None);
+        shot(&mut screen, app, "both-narrow", None);
+        shot(&mut Screen::new(egui::vec2(900.0, 1100.0)), app, "both-high", None);
+        shot(&mut Screen::new(PHONE), app, "phone-both", None);
+        app.panels.sounds.pretend_site();
+        shot(&mut Screen::new(egui::vec2(1200.0, 700.0)), app, "both-site", None);
+        shot(&mut Screen::new(egui::vec2(1200.0, 600.0)), app, "both-site-low", None);
+        shot(&mut Screen::new(egui::vec2(1600.0, 1000.0)), app, "both-site-wide", None);
+        app.panels.dock.clear();
         app.session.as_mut().unwrap().users.remove(&4999);
         channels(&mut screen, app, &shot);
         if fa {
             continue;
         }
-        app.panels.dock = Some(Dock::Sounds);
+        app.panels.dock.open(Dock::Sounds);
         shot(&mut screen, app, "sounds", None);
         app.panels.sounds.pretend(&tone(&dir), false);
         shot(&mut screen, app, "sounds-some", Some(egui::pos2(820.0, 260.0)));
@@ -560,7 +607,7 @@ fn screens() {
         app.panels.sounds.pretend_site();
         shot(&mut screen, app, "sounds-site", None);
         app.panels.sounds.pretend(&tone(&dir), false);
-        app.panels.dock = None;
+        app.panels.dock.clear();
         for (at, n) in [(egui::pos2(228.0, 664.0), "account"), (egui::pos2(966.0, 646.0), "emoji")] {
             screen.click(app, at);
             shot(&mut screen, app, n, None);
@@ -632,9 +679,9 @@ fn screens() {
         phone.click(app, egui::pos2(352.0, 34.0));
         shot(&mut phone, app, "phone-more", None);
         phone.click(app, egui::pos2(100.0, 800.0));
-        app.panels.dock = Some(Dock::Sounds);
+        app.panels.dock.open(Dock::Sounds);
         shot(&mut phone, app, "phone-sounds", None);
-        app.panels.dock = None;
+        app.panels.dock.clear();
         app.session.as_ref().unwrap().client.set_mode(duskhope_client_core::MicMode::Ptt);
         shot(&mut phone, app, "phone-hold", None);
         app.updates.set(State::Page { version: "9.0.0".into(), problem: None });
@@ -683,9 +730,9 @@ fn screens() {
         let mut small = Screen::new(egui::vec2(760.0, 480.0));
         shot(&mut small, app, "small", None);
         let mut wide = Screen::new(egui::vec2(1600.0, 900.0));
-        app.panels.dock = Some(Dock::Sounds);
+        app.panels.dock.open(Dock::Sounds);
         shot(&mut wide, app, "wide", None);
-        app.panels.dock = None;
+        app.panels.dock.clear();
         app.session = Some(session(60, 1000));
         measure(&mut screen, app, "busy session");
         shot(&mut screen, app, "crowd", None);
@@ -704,6 +751,7 @@ fn screens_of_faces() {
     if fa { Lang::Persian } else { Lang::English }.set();
     let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
     let app = &mut app(&screen.ctx);
+    app.panels.settings.look = look();
     let shot = |screen: &mut Screen, app: &mut App, n: &str, pointer: Option<Pos2>| {
         if wanted(n) {
             let drawn = screen.settle(app, pointer);
@@ -757,6 +805,7 @@ fn screens_of_a_guest_with_a_face() {
     let sara = Client::connect(&at, "Sara", "", None, || {}).unwrap();
     let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
     let app = &mut app(&screen.ctx);
+    app.panels.settings.look = look();
     let x = |x: f32| if fa { 1080.0 - x } else { x };
     app.panels.settings.avatar = Some(Avatar::of("Amir").with(Part::Top, 9));
     app.session = Some(Session::new(Client::connect(&at, "Amir", "", None, || {}).unwrap(), "Test".into(), at.clone(), "Amir".into(), Default::default(), None));
@@ -872,6 +921,7 @@ fn screens_with_pictures() {
     if fa { Lang::Persian } else { Lang::English }.set();
     let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
     let app = &mut app(&screen.ctx);
+    app.panels.settings.look = look();
     let shot = |screen: &mut Screen, app: &mut App, n: &str| {
         if wanted(n) {
             let drawn = screen.settle(app, None);
@@ -938,6 +988,21 @@ fn screens_with_pictures() {
     std::thread::sleep(Duration::from_secs(5));
     app.session.as_mut().unwrap().set_picture(&Look::Banner, picture("banner.png", 1500, 600), || {});
     wait(&mut screen, app, "the banner", &|s| s.banner.is_some());
+    std::thread::sleep(Duration::from_secs(5));
+    // The small one gets into the list of servers.
+    let at = format!("127.0.0.1:{port}");
+    app.profiles[1] = Profile { address: at, ..app.profiles[1].clone() };
+    app.selected = Some(1);
+    app.session.as_mut().unwrap().set_picture(&Look::Server, picture("small.png", 600, 500), || {});
+    let end = Instant::now() + Duration::from_secs(8);
+    while app.profiles[1].picture.is_none() {
+        assert!(Instant::now() < end, "timed out: the server's picture");
+        app.session.as_mut().unwrap().pump();
+        app.check_picture();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let kept = || std::fs::read_dir(duskhope_client_core::config_dir().join("servers")).unwrap().count();
+    assert_eq!((kept(), store::load()[1].picture.clone()), (1, app.profiles[1].picture.clone()));
     wait(&mut screen, app, "our face", &|s| s.faces.large(&Context::default(), mine(s).uid.as_deref()).is_some());
     std::thread::sleep(Duration::from_millis(500));
     shot(&mut screen, app, "looks");
@@ -967,6 +1032,17 @@ fn screens_with_pictures() {
     shot(&mut screen, app, "looks-private");
     app.session.as_ref().unwrap().client.manage(duskhope_client_core::Manage::DropLook(Look::Banner));
     wait(&mut screen, app, "no banner", &|s| s.banner.is_none());
+    let there = app.session.take();
+    shot(&mut screen, app, "looks-home");
+    app.select(1);
+    app.home.form = true;
+    shot(&mut screen, app, "looks-form");
+    app.home.form = false;
+    app.session = there;
+    app.session.as_ref().unwrap().client.manage(duskhope_client_core::Manage::DropLook(Look::Server));
+    wait(&mut screen, app, "no picture", &|s| s.picture == Some(None));
+    app.check_picture();
+    assert_eq!((kept(), app.profiles[1].picture.is_none()), (0, true));
     app.session = None;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -985,6 +1061,7 @@ fn blocking_reporting_and_leaving_for_good() {
     let eve = Client::connect(&at, "Eve", "", None, || {}).unwrap();
     let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
     let app = &mut app(&screen.ctx);
+    app.panels.settings.look = look();
     let client = Client::connect(&at, "Amir", "", None, || {}).unwrap();
     app.session = Some(Session::new(client, "Test".into(), at.clone(), "Amir".into(), Default::default(), None));
     let wait = |screen: &mut Screen, app: &mut App, what: &str, done: &dyn Fn(&Session) -> bool| {
@@ -1049,6 +1126,7 @@ fn the_first_server() {
     let _server = server(&dir, 27_934, &["--password", "secret", "--name", "Night Raiders"]);
     let mut screen = Screen::new(egui::vec2(1080.0, 700.0));
     let app = &mut app(&screen.ctx);
+    app.panels.settings.look = look();
     (app.profiles, app.selected, app.home) = (Vec::new(), None, crate::login::Home::of(""));
     let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec();
     let write = |screen: &mut Screen, app: &mut App, text: &str, then| {
@@ -1084,7 +1162,7 @@ fn the_first_server() {
     assert_eq!(s.users[&s.me].name, "Amir");
 
     // A saved one keeps what the server is called, unless it has a name from us.
-    app.profiles = vec![Profile { kind: Default::default(), name: String::new(), server: String::new(), address: at.into(), nickname: "Amir".into() }];
+    app.profiles = vec![Profile { kind: Default::default(), name: String::new(), server: String::new(), address: at.into(), nickname: "Amir".into(), moved: false, face: None, picture: None }];
     app.selected = Some(0);
     app.server_is("Night\u{7} Raiders");
     assert_eq!(store::load()[0].title(), "Night Raiders");

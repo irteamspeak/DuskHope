@@ -128,6 +128,14 @@ impl Updates {
         })
     }
 
+    /// Whether it is put somewhere else than where the app was started from.
+    pub fn moves(&self) -> bool {
+        #[cfg(not(target_os = "android"))]
+        return self.package.lock().unwrap().as_ref().is_some_and(|(_, place)| place.moves());
+        #[cfg(target_os = "android")]
+        false
+    }
+
     /// The user clicked on the offer.
     pub fn accept(self: &Arc<Self>) {
         match self.state() {

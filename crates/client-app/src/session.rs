@@ -234,6 +234,8 @@ pub struct Session {
     pub faces: Faces,
     /// Which picture the server has, if any.
     pub banner: Option<String>,
+    /// The same for its small one, once it said so.
+    pub picture: Option<Option<String>>,
     /// Pictures of ours that are on their way to it.
     setting: Vec<Receiver<Transfer>>,
     /// Our drawn face, on its way there.
@@ -328,6 +330,7 @@ impl Session {
             player: Default::default(),
             pictures: Pictures::default(),
             banner: None,
+            picture: None,
             setting: Vec::new(),
             giving: None,
             gave: (None, None),
@@ -1022,6 +1025,7 @@ impl Session {
             }
             Event::LookChanged { what: Look::Person(name), picture } => self.faces.changed(text::same_name(&name), picture),
             Event::LookChanged { what: Look::Banner, picture } => self.new_banner(picture),
+            Event::LookChanged { what: Look::Server, picture } => self.picture = Some(picture),
             Event::LookChanged { .. } => {}
             Event::UserDj { user, dj } => {
                 if let Some(u) = self.users.get_mut(&user) {

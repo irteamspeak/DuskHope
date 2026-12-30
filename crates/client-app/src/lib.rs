@@ -51,6 +51,7 @@ mod theme;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod update;
+mod server_faces;
 mod server_info;
 mod video_ui;
 mod voice_ui;
@@ -92,12 +93,14 @@ struct Form {
     invite: Option<Invite>,
     /// [`Profile::id`] of the saved connection that this is to become.
     replaces: Option<String>,
+    /// The face that we give the server.
+    face: Option<avatar::Avatar>,
 }
 
 impl Default for Form {
     fn default() -> Self {
         let empty = String::new;
-        Self { name: empty(), server: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None, replaces: None }
+        Self { name: empty(), server: empty(), address: empty(), nickname: empty(), password: empty(), account: empty(), save: true, invite: None, replaces: None, face: None }
     }
 }
 
@@ -136,6 +139,7 @@ struct App {
     updates: Arc<update::Updates>,
     /// How it looks on the servers in the list.
     pulses: pulses::Pulses,
+    server_faces: server_faces::ServerFaces,
 }
 
 impl App {
@@ -167,7 +171,7 @@ impl App {
             key_rx,
             session: None,
             panels: session_ui::Panels {
-                dock: None,
+                dock: Default::default(),
                 chat: false,
                 sounds: sounds::Sounds::load(ctx.clone()),
                 music: music::Music::new(ctx.clone()),
@@ -186,6 +190,7 @@ impl App {
             watched: true,
             updates: update::check(ctx.clone()),
             pulses: pulses::Pulses::asking(),
+            server_faces: Default::default(),
         };
         // Versions before 0.8.3 did not keep it: as on the server that we were on last.
         let last = app.profiles.iter().position(|p| Some(p.id()) == app.panels.settings.last).unwrap_or_default();
@@ -206,6 +211,7 @@ impl App {
             save: true,
             invite: None,
             replaces: None,
+            face: p.face,
         };
         self.selected = Some(i);
         self.show_missing = false;
@@ -226,7 +232,24 @@ impl App {
             self.keys.delete(id);
         }
         store::save(&self.profiles);
+        self.tidy_faces();
         self.selected = None;
+    }
+
+    fn tidy_faces(&self) {
+        self.server_faces.keep(self.profiles.iter().filter_map(|p| p.picture.as_deref()));
+    }
+
+    /// Have the picture of the server we are on in our list, too.
+    fn check_picture(&mut self) {
+        let Some(s) = &self.session else { return };
+        let Some(picture) = s.picture.clone() else { return };
+        let Some(i) = self.selected.filter(|i| self.profiles.get(*i).is_some_and(|p| p.picture != picture)) else { return };
+        if picture.as_ref().is_none_or(|name| self.server_faces.fetch(&self.ctx, &s.client, name)) {
+            self.profiles[i].picture = picture;
+            store::save(&self.profiles);
+            self.tidy_faces();
+        }
     }
 
     /// Follow a link. Only to a server the user knows: a web page must not open the microphone to strangers.
@@ -342,6 +365,11 @@ impl App {
     }
 
     fn start_connect(&mut self) {
+        let known = self.selected.map(|i| &self.profiles[i]);
+        // Once it turns out to be of the other kind, it has another id.
+        if let Some(p) = known.filter(|p| p.moved) {
+            self.form.replaces.get_or_insert(p.id());
+        }
         let mut f = self.form.clone();
         if f.nickname.trim().is_empty() {
             f.nickname.clone_from(&self.home.me);
@@ -349,7 +377,7 @@ impl App {
         f.server = self.known_as().to_string();
         let form = f.clone();
         // A saved connection knows what it is, as long as it is the same address.
-        let saved = self.selected.map(|i| &self.profiles[i]).filter(|p| p.address.trim() == f.address.trim()).map(|p| p.kind);
+        let saved = known.filter(|p| !p.moved && p.address.trim() == f.address.trim()).map(|p| p.kind);
         let (tx, rx) = channel();
         let (c1, c2) = (self.ctx.clone(), self.ctx.clone());
         thread::spawn(move || {
@@ -368,6 +396,57 @@ impl App {
         self.error = None;
     }
 
+    /// Save a connection, in the place of the one with the id `replaces` if there is one. Returns its id, under which
+    /// the passwords are still to be kept.
+    fn put(&mut self, p: Profile, replaces: Option<String>) -> String {
+        let id = p.id();
+        let replaced = replaces.filter(|was| *was != id);
+        let at = |id: &String| self.profiles.iter().position(|q| q.id() == *id);
+        match replaced.as_ref().and_then(at).or_else(|| at(&id)) {
+            Some(i) => self.profiles[i] = p,
+            None => self.profiles.push(p),
+        }
+        // It may have become the same as another one.
+        let mut there = false;
+        self.profiles.retain(|q| q.id() != id || !std::mem::replace(&mut there, true));
+        for old in replaced.into_iter().flat_map(|was| [store::account_key(&was), was]) {
+            self.passwords.remove(&old);
+            self.keys.delete(old);
+        }
+        self.selected = self.profiles.iter().position(|q| q.id() == id);
+        store::save(&self.profiles);
+        id
+    }
+
+    /// Save what the form says about the selected connection, without going there.
+    fn save_form(&mut self) {
+        let Some(old) = self.selected.map(|i| self.profiles[i].clone()) else { return };
+        let f = self.form.clone();
+        let (address, nickname) = (f.address.trim(), Some(f.nickname.trim()).filter(|n| !n.is_empty()).unwrap_or(&self.home.me));
+        let p = Profile {
+            kind: old.kind,
+            name: f.name.trim().into(),
+            server: self.known_as().into(),
+            address: address.into(),
+            nickname: nickname.into(),
+            moved: old.moved || address != old.address.trim(),
+            face: f.face,
+            // That is another server.
+            picture: old.picture.clone().filter(|_| invite::same_address(address, &old.address)),
+        };
+        let was = old.id();
+        let id = self.put(p, Some(was.clone()));
+        if id != was && self.panels.settings.last.as_ref() == Some(&was) {
+            self.remember(Some(id.clone()));
+        }
+        for (key, password) in [(store::account_key(&id), f.account), (id, f.password)] {
+            // One that could not be read is empty here, and stays what it is.
+            if self.passwords.get(&key).map_or("", String::as_str) != password {
+                self.keep(key, password);
+            }
+        }
+    }
+
     fn finish_connect(&mut self, f: Form, client: Client) {
         self.form = Form { invite: None, ..f.clone() };
         self.selected = None;
@@ -376,26 +455,13 @@ impl App {
             self.call_me(&f.nickname);
         }
         self.home.arrived();
+        self.server_faces.connected();
+        let picture = self.profiles.iter().find(|p| invite::same_address(&p.address, &f.address)).and_then(|p| p.picture.clone());
         let mut last = None;
-        let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), server: f.server.clone(), address: f.address.trim().into(), nickname: f.nickname.trim().into() };
+        let p = Profile { kind: client.kind.into(), name: f.name.trim().into(), server: f.server.clone(), address: f.address.trim().into(), nickname: f.nickname.trim().into(), moved: false, face: f.face.clone(), picture };
         let title = p.title().to_string();
         if f.save {
-            let id = p.id();
-            let replaced = f.replaces.filter(|was| *was != id);
-            let at = |id: &String| self.profiles.iter().position(|q| q.id() == *id);
-            match replaced.as_ref().and_then(at).or_else(|| at(&id)) {
-                Some(i) => self.profiles[i] = p,
-                None => self.profiles.push(p),
-            }
-            // It may have become the same as another one.
-            let mut there = false;
-            self.profiles.retain(|q| q.id() != id || !std::mem::replace(&mut there, true));
-            for old in replaced.into_iter().flat_map(|was| [store::account_key(&was), was]) {
-                self.passwords.remove(&old);
-                self.keys.delete(old);
-            }
-            self.selected = self.profiles.iter().position(|q| q.id() == id);
-            store::save(&self.profiles);
+            let id = self.put(p, f.replaces);
             last = Some(id.clone());
             self.keep(store::account_key(&id), f.account);
             self.keep(id, f.password);
@@ -494,6 +560,7 @@ impl App {
         if let Some(name) = self.session.as_mut().and_then(|s| s.named.take()) {
             self.server_is(&name);
         }
+        self.check_picture();
         if self.session.as_mut().is_some_and(|s| std::mem::take(&mut s.account_gone)) {
             self.form.account.clear();
             if let Some(id) = self.panels.settings.last.clone() {
@@ -620,6 +687,7 @@ impl eframe::App for Window {
         let mut app = self.app.lock().unwrap();
         app.watched = cfg!(target_os = "android") || ctx.input(|i| i.focused);
         app.drain_background();
+        theme::follow(ctx, app.panels.settings.look);
         #[cfg(not(target_os = "android"))]
         self.background.check(ctx, &mut app);
     }
@@ -661,7 +729,7 @@ impl App {
         // The window reaches under the status bar and the keyboard; the app stays between them.
         #[cfg(target_os = "android")]
         let ui = &mut {
-            ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, theme::BG);
+            ui.painter().rect_filled(ui.ctx().viewport_rect(), 0, theme::NIGHT.bg);
             ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()))
         };
         match &mut self.session {
@@ -672,7 +740,7 @@ impl App {
                 if self.panels.settings.overlay && see_through() && overlay::possible() {
                     overlay::show(ui.ctx(), s);
                 }
-                if session_ui::show(ui, s, &mut self.panels, &self.updates) || answer == Some(true) {
+                if session_ui::show(ui, s, &mut self.panels, &self.updates, &self.server_faces) || answer == Some(true) {
                     self.leave();
                 } else if answer == Some(false) {
                     self.invite = None;

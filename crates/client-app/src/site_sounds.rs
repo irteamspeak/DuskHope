@@ -14,7 +14,7 @@ use crate::{
     i18n::{problem, tr, trf},
     library::{Library, Published},
     site::{Error, Site},
-    theme::{self, ACCENT_DEEP, BG, CARD, CARD_HOVER, DANGER, INK, MUTED, SUBTLE, TEXT},
+    theme::{self, base},
 };
 
 /// Decoded clips kept in memory.
@@ -188,19 +188,20 @@ impl SiteSounds {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, player: &SoundPlayer, hear: bool) {
+    /// `low`: there is little room, so the categories keep to one row.
+    pub fn ui(&mut self, ui: &mut Ui, player: &SoundPlayer, hear: bool, low: bool) {
         if !self.asked {
             self.refresh();
         }
         if let Some(why) = self.problem {
             let text = if self.list.is_empty() { why.to_string() } else { trf("{}. Downloaded sounds still play.", &[why]) };
-            theme::notice(ui, icon::CLOUD_SLASH, &text, DANGER);
+            theme::notice(ui, icon::CLOUD_SLASH, &text, base().danger);
         }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.asking {
                     ui.spinner();
-                } else if theme::icon_button(ui, icon::ARROW_CLOCKWISE, tr("Get the latest list"), SUBTLE).clicked() {
+                } else if theme::icon_button(ui, icon::ARROW_CLOCKWISE, tr("Get the latest list"), base().subtle).clicked() {
                     self.refresh();
                 }
                 theme::icon_field(ui, icon::MAGNIFYING_GLASS, &mut self.search, tr("Find a sound"), false);
@@ -216,21 +217,34 @@ impl SiteSounds {
         let categories: BTreeSet<&str> = self.list.iter().map(|s| s.category.as_str()).filter(|c| !c.is_empty()).collect();
         if !categories.is_empty() {
             let mut chosen = self.category.clone();
-            ui.horizontal_wrapped(|ui| {
+            let row = |ui: &mut Ui| {
                 for c in std::iter::once("").chain(categories) {
                     let text = if c.is_empty() { tr("All") } else { c };
                     let on = chosen == c;
-                    let (fill, color) = if on { (TEXT, INK) } else { (CARD, TEXT) };
+                    let (fill, color) = if on { (base().text, base().bg) } else { (base().card, base().text) };
                     let r = ui.add(egui::Button::new(RichText::new(text).size(13.0).color(color)).fill(fill));
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, text));
                     if r.clicked() {
                         chosen = c.to_string();
                     }
                 }
-            });
+            };
+            if low {
+                ui.scope(|ui| {
+                    // The wheel moves it sideways.
+                    ui.style_mut().always_scroll_the_only_direction = true;
+                    let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+                    let source = egui::scroll_area::ScrollSource::ALL;
+                    egui::ScrollArea::horizontal().id_salt("categories").scroll_bar_visibility(bar).scroll_source(source).show(ui, |ui| ui.horizontal(row));
+                });
+            } else {
+                ui.horizontal_wrapped(row);
+            }
             self.category = chosen;
         }
-        ui.add_space(4.0);
+        if !low {
+            ui.add_space(4.0);
+        }
         let find = fold(self.search.trim());
         let hits: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
@@ -239,11 +253,11 @@ impl SiteSounds {
             })
             .collect();
         if hits.is_empty() {
-            ui.label(RichText::new(tr("Nothing found")).color(MUTED));
+            ui.label(RichText::new(tr("Nothing found")).color(base().muted));
             return;
         }
         let mut act = None;
-        egui::ScrollArea::vertical().id_salt("site-sounds").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("site-sounds").auto_shrink([false, false]).min_scrolled_height(0.0).show(ui, |ui| {
             let w = (ui.available_width() - 8.0) / 2.0;
             for pair in hits.chunks(2) {
                 ui.horizontal(|ui| {
@@ -270,17 +284,17 @@ impl SiteSounds {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &s.title));
         let id = sound_id(&s.id);
         let round = CornerRadius::same(theme::ROUND);
-        ui.painter().rect_filled(rect, round, if ui.rect_contains_pointer(rect) { CARD_HOVER } else { CARD });
+        ui.painter().rect_filled(rect, round, if ui.rect_contains_pointer(rect) { base().hover } else { base().card });
         let progress = player.progress(id);
         if let Some(p) = progress {
-            ui.painter().rect_filled(rect, round, ACCENT_DEEP.gamma_multiply(0.5));
+            ui.painter().rect_filled(rect, round, base().marked.gamma_multiply(0.5));
             let done = rect.with_max_x(rect.left() + rect.width() * p);
-            ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, ACCENT_DEEP);
+            ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, round, base().marked);
         }
         let failed = self.failed.get(&s.id);
         // Offline, what was never downloaded can't be played.
         let away = self.problem.is_some() && !self.on_disk.contains(&s.id);
-        let color = if failed.is_some() { DANGER } else if away { MUTED } else { TEXT };
+        let color = if failed.is_some() { base().danger } else if away { base().muted } else { base().text };
         let name = theme::lines(ui, &s.title, theme::regular(13.0), color, rect.width() - 20.0, 2);
         ui.painter().galley(Pos2::new(rect.left() + 10.0, rect.top() + 6.0), name, color);
 
@@ -289,10 +303,10 @@ impl SiteSounds {
         let ear = Rect::from_center_size(Pos2::new(rect.right() - 17.0, y), Vec2::splat(22.0));
         let ear_resp = ui.interact(ear, ui.scope_id().with(&s.id), Sense::click()).on_hover_text(tr("Preview, only you hear it"));
         if ear_resp.hovered() {
-            ui.painter().rect_filled(ear, CornerRadius::same(theme::ROUND), BG);
+            ui.painter().rect_filled(ear, CornerRadius::same(theme::ROUND), base().bg);
         }
         let mark = if previewing { icon::STOP } else { icon::EAR };
-        ui.painter().text(ear.center(), Align2::CENTER_CENTER, mark, theme::icons(15.0), if progress.is_some() { TEXT } else { SUBTLE });
+        ui.painter().text(ear.center(), Align2::CENTER_CENTER, mark, theme::icons(15.0), if progress.is_some() { base().text } else { base().subtle });
 
         let info = match self.clips.get(&s.id) {
             _ if self.busy.get(&s.id).is_some_and(Option::is_some) => tr("Downloading…").into(),
@@ -302,7 +316,7 @@ impl SiteSounds {
             None if away => tr("Not downloaded").into(),
             None => format!("{} KB", s.size.div_ceil(1024)),
         };
-        let info_color = if progress.is_some() { TEXT } else { MUTED };
+        let info_color = if progress.is_some() { base().text } else { base().muted };
         theme::paint_line(ui, Pos2::new(rect.left() + 10.0, y), &info, theme::regular(11.0), info_color, rect.width() - 44.0);
         let tip = failed.map_or_else(|| s.title.clone(), |e| format!("{}: {e}", s.title));
         let resp = resp.on_hover_text(tip);
@@ -326,7 +340,7 @@ impl SiteSounds {
     /// A list as the site sends it. For pictures.
     pub fn pretend(&mut self) {
         let sound = |(i, (title, category)): (usize, (&str, &str))| Published { id: format!("{i:024x}"), title: title.into(), category: category.into(), mime: "audio/mpeg".into(), size: 48_000, sha256: String::new() };
-        self.list = [("Victory", "Games"), ("صدای خنده", "Funny"), ("Boom", "Games"), ("Sad violin", "Funny")].into_iter().enumerate().map(sound).collect();
+        self.list = [("Victory", "Games"), ("صدای خنده", "Funny"), ("Boom", "Games"), ("Sad violin", "Funny"), ("شکستن سپر", "بازی"), ("ضربه‌های پیاپی", "طبل و ساز"), ("Rain", "طبیعت"), ("Alarm", "هشدار"), ("Wow", "واکنش"), ("Level up", "Games")].into_iter().enumerate().map(sound).collect();
         (self.asked, self.asking, self.problem) = (true, false, None);
         self.category = "Games".into();
         self.failed.insert(self.list[2].id.clone(), "no answer".into());

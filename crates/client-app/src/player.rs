@@ -15,7 +15,7 @@ use crate::{
     i18n::{problem, tr, trf},
     music::{clock, paint_song, rows, Change, Held, Row},
     session::Session,
-    session_ui::dock_header,
+    session_ui::{self, dock_header},
     store::Settings,
     theme::{self, skin},
 };
@@ -148,6 +148,7 @@ fn of_link(link: &str) -> Option<Wanted> {
 pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
     let dj = s.users.get(&s.me).is_some_and(|u| u.dj);
     let on = s.player.music.is_some();
+    let low = session_ui::low(ui);
     let mut asks = Vec::new();
     let mut close = false;
     dock_header(ui, tr("Music"), |ui| {
@@ -157,8 +158,8 @@ pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
             asks.push(Ask::Leave);
         }
     });
-    Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
-        now_playing(ui, s, settings, dj, &mut asks);
+    let mut inside = |ui: &mut Ui| {
+        now_playing(ui, s, settings, dj, low, &mut asks);
         if dj {
             let count = s.player.music.as_ref().map_or(0, |m| m.songs.len());
             let queue = trf("Queue ({})", &[&count.to_string()]);
@@ -173,7 +174,7 @@ pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
             Tab::Lists => keep(ui, s, &mut asks),
             Tab::Queue => {}
         }
-        egui::ScrollArea::vertical().id_salt(tab as u8).auto_shrink([false, false]).show(ui, |ui| {
+        let mut list = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             match tab {
                 Tab::Queue => queue(ui, &mut s.player, dj, &mut asks),
@@ -181,7 +182,20 @@ pub fn ui(ui: &mut Ui, s: &mut Session, settings: &mut Settings) -> bool {
                 Tab::Lists => lists(ui, &mut s.player, &mut asks),
             }
             ui.add_space(8.0);
-        });
+        };
+        if low {
+            list(ui);
+        } else {
+            egui::ScrollArea::vertical().id_salt(tab as u8).auto_shrink([false, false]).show(ui, list);
+        }
+    };
+    Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
+        if low {
+            // The player would leave nothing for the songs: it goes up with them.
+            egui::ScrollArea::vertical().id_salt("low").auto_shrink([false, false]).show(ui, inside);
+        } else {
+            inside(ui);
+        }
     });
     for ask in asks {
         s.player.expect(&ask);
@@ -263,7 +277,7 @@ fn buttons(ui: &mut Ui, m: &Music, r: Rect, asks: &mut Vec<Ask>) {
     }
 }
 
-fn now_playing(ui: &mut Ui, s: &mut Session, settings: &mut Settings, dj: bool, asks: &mut Vec<Ask>) {
+fn now_playing(ui: &mut Ui, s: &mut Session, settings: &mut Settings, dj: bool, low: bool, asks: &mut Vec<Ask>) {
     let c = skin(ui);
     let ours = s.my_channel();
     let Some(m) = s.player.music.clone() else {
@@ -288,11 +302,11 @@ fn now_playing(ui: &mut Ui, s: &mut Session, settings: &mut Settings, dj: bool, 
         }
     }
     let song = m.now.and_then(|id| m.songs.iter().find(|x| x.id == id));
-    Frame::new().fill(c.card).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(14.0).show(ui, |ui| {
+    Frame::new().fill(c.card).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(if low { 10.0 } else { 14.0 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.spacing_mut().item_spacing.y = if low { 3.0 } else { 8.0 };
         // Where there is room, everything is in one row, and the queue gets the rest.
-        let row = ui.available_width() >= 560.0;
+        let row = ui.available_width() >= 660.0;
         let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TILE), Sense::hover());
         let r = if !row { all } else if dj { all.with_max_x(all.center().x - 130.0) } else { all.with_max_x(all.right() - LOUD - 16.0) };
         // The song, beside a tile in its own color.
@@ -376,7 +390,7 @@ fn time(ui: &mut Ui, player: &mut Player, song: Option<&Song>, phase: Phase, dj:
     if !dj {
         let bar = Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 4.0));
         ui.painter().rect_filled(bar, CornerRadius::same(2), c.outline);
-        ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * at / whole), CornerRadius::same(2), c.accent);
+        ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * at / whole), CornerRadius::same(2), theme::lit());
         return;
     }
     let mut to = shown;

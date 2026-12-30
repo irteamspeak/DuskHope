@@ -22,10 +22,11 @@ use crate::{
     files::{self, Chosen},
     devices::Devices,
     settings::{self, Section},
+    server_faces::ServerFaces,
     session::{Question, Session, SAVED},
     sounds::{Ask, Sounds},
     store::Settings,
-    theme::{self, Block, ACCENT, BG, CORAL, DANGER, HEADER, INK, MUTED, NIGHT, PANEL, SLATE, SUBTLE, SURFACE, TEXT},
+    theme::{self, base, slate, Block, CORAL, HEADER, INK, SURFACE},
     server_info,
     update::Updates,
     video_ui,
@@ -52,9 +53,59 @@ pub enum Dock {
     Music,
 }
 
+impl Dock {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sounds => "sounds dock",
+            Self::Music => "music dock",
+        }
+    }
+}
+
+/// Which of them are open. The one that was opened last is at the end.
+#[derive(Default)]
+pub struct Docks(Vec<Dock>);
+
+impl Docks {
+    pub fn has(&self, d: Dock) -> bool {
+        self.0.contains(&d)
+    }
+
+    pub fn open(&mut self, d: Dock) {
+        self.close(d);
+        self.0.push(d);
+    }
+
+    pub fn close(&mut self, d: Dock) {
+        self.0.retain(|o| *o != d);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn switch(&mut self, d: Dock) {
+        if self.has(d) { self.close(d) } else { self.open(d) }
+    }
+}
+
+/// Where the open panels go in `r`, in the order they are in there: the sounds are always first. Each gets half, one
+/// above the other, or beside it where that would be too low. Where neither fits, only the newest is there.
+fn halves(open: &[Dock], r: Rect) -> Vec<(Dock, Rect)> {
+    const LOW: f32 = 280.0;
+    const THIN: f32 = 300.0;
+    let Some(newest) = open.last() else { return Vec::new() };
+    let half = (r.size() - Vec2::splat(GAP)) * 0.5;
+    if open.len() < 2 || (half.y < LOW && half.x < THIN) {
+        return vec![(*newest, r)];
+    }
+    let (first, second) = if half.y >= LOW { (r.with_max_y(r.top() + half.y), r.with_min_y(r.bottom() - half.y)) } else { (r.with_max_x(r.left() + half.x), r.with_min_x(r.right() - half.x)) };
+    vec![(Dock::Sounds, first), (Dock::Music, second)]
+}
+
 /// Panels that outlive a connection.
 pub struct Panels {
-    pub dock: Option<Dock>,
+    pub dock: Docks,
     /// On a phone: show the chat, not the channels.
     pub chat: bool,
     pub sounds: Sounds,
@@ -88,7 +139,7 @@ impl Panels {
         if self.page.is_none() && s.video.full() {
             return s.video.back();
         }
-        if self.page.take().is_some() || s.viewing.take().is_some() || s.reply.take().is_some() || s.ask.take().is_some() || self.dock.take().is_some() {
+        if self.page.take().is_some() || s.viewing.take().is_some() || s.reply.take().is_some() || s.ask.take().is_some() || self.dock.0.pop().is_some() {
             return true;
         }
         if s.search.open {
@@ -108,10 +159,16 @@ impl Panels {
     }
 }
 
+/// Whether this panel is so low that it has to do with less, like one of two.
+pub fn low(panel: &Ui) -> bool {
+    panel.max_rect().height() < 400.0
+}
+
 /// Title row of a docked panel. `buttons` go on the right, starting from the edge.
 pub fn dock_header(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEADER), Sense::hover());
-    theme::paint_line(ui, Pos2::new(rect.left() + 14.0, rect.center().y), title, theme::semibold(18.0), TEXT, rect.width() - 130.0);
+    let high = if low(ui) { 44.0 } else { HEADER };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), high), Sense::hover());
+    theme::paint_line(ui, Pos2::new(rect.left() + 14.0, rect.center().y), title, theme::semibold(18.0), base().text, rect.width() - 130.0);
     theme::hline(ui, rect.x_range(), rect.bottom() - 0.5);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 2.0;
@@ -141,18 +198,28 @@ fn dock(ui: &mut Ui, s: &mut Session, panels: &mut Panels, dock: Dock) {
         }
     };
     if close {
-        panels.dock = None;
+        panels.dock.close(dock);
+    }
+}
+
+/// The open panels in `r`, each on a surface of its own.
+fn docks(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: &[Dock], r: Rect) {
+    for (d, r) in halves(open, r) {
+        ui.painter().rect_filled(r, CornerRadius::same(SURFACE), base().panel);
+        let ui = &mut part(ui, d.name(), r);
+        slate().wear(ui);
+        dock(ui, s, panels, d);
     }
 }
 
 /// Draw the session. Returns true when the user wants to leave.
-pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Updates>) -> bool {
+pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Updates>, faces: &ServerFaces) -> bool {
     let ctx = ui.ctx().clone();
     s.faces.poll(&ctx, &s.client, s.users.get(&s.me).map_or(&[], |u| &u.groups));
     if panels.page.is_none() && search_ui::keys(&ctx, s) {
         show_chat(ui, panels);
     }
-    question(&ctx, s);
+    question(&ctx, s, faces);
     chat_ui::viewer(&ctx, s);
     for c in files::take() {
         let ctx = ctx.clone();
@@ -177,12 +244,13 @@ pub fn show(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Arc<Upd
     }
 
     let all = ui.max_rect();
-    ui.painter().rect_filled(all, CornerRadius::ZERO, NIGHT.bg);
+    ui.painter().rect_filled(all, CornerRadius::ZERO, base().bg);
     let screen = &mut part(ui, "connected", all);
-    NIGHT.wear(screen);
+    base().wear(screen);
     screen.spacing_mut().item_spacing = Vec2::ZERO;
-    let open = panels.dock.filter(|d| *d != Dock::Music || has_music(s));
-    if all.width() < PHONE { phone(screen, s, panels, updates, open, all) } else { window(screen, s, panels, updates, open, all) }
+    let open: Vec<Dock> = panels.dock.0.iter().copied().filter(|d| *d != Dock::Music || has_music(s)).collect();
+    // A phone has room for one.
+    if all.width() < PHONE { phone(screen, s, panels, updates, open.last().copied(), all) } else { window(screen, s, panels, updates, &open, all) }
 }
 
 /// Whether there can be a music bot: that of VoiceTeam on TeamSpeak, or the server's own.
@@ -199,26 +267,22 @@ fn part(ui: &mut Ui, name: &str, r: Rect) -> Ui {
 
 // ───────────────────────── in a window ─────────────────────────
 
-fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, open: Option<Dock>, all: Rect) -> bool {
+fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, open: &[Dock], all: Rect) -> bool {
     let area = all.shrink(GAP);
     let side = area.with_max_x(area.left() + (area.width() * 0.28).clamp(236.0, 296.0).round());
     let mut main = area.with_min_x(side.right() + GAP);
-    let round = CornerRadius::same(SURFACE);
-    let mut below = open;
-    if let Some(d) = open.filter(|_| all.width() >= ALL_THREE) {
+    let mut below = !open.is_empty();
+    if below && all.width() >= ALL_THREE {
         let r = main.with_min_x(main.right() - DOCK);
         main.max.x = r.left() - GAP;
-        ui.painter().rect_filled(r, round, PANEL);
-        let ui = &mut part(ui, "dock", r);
-        SLATE.wear(ui);
-        dock(ui, s, panels, d);
-        below = None;
+        docks(ui, s, panels, open, r);
+        below = false;
     }
     let mut chat = sidebar(&mut part(ui, "sidebar", side), s, panels, updates, side);
     let mut leave = false;
     // A low window may only have room for what is being written.
     if main.height() >= 300.0 {
-        let (used, left, talk) = ours(ui, s, panels, main, below.is_some());
+        let (used, left, talk) = ours(ui, s, panels, main, below);
         main.min.y += used + GAP;
         (leave, chat) = (left, chat || talk);
     }
@@ -226,18 +290,13 @@ fn window(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, 
     voice_ui::cards(rest, s, Margin { bottom: GAP as i8, ..Margin::ZERO });
     video_ui::above(rest, s, Margin { bottom: GAP as i8, ..Margin::ZERO });
     let r = rest.available_rect_before_wrap();
-    rest.painter().rect_filled(r, round, PANEL);
-    match below {
-        Some(d) => {
-            let ui = &mut part(rest, "dock", r);
-            SLATE.wear(ui);
-            dock(ui, s, panels, d);
-        }
-        None => {
-            let ui = &mut part(rest, "chat", r);
-            SLATE.wear(ui);
-            chat_column(ui, s, false);
-        }
+    if below {
+        docks(rest, s, panels, open, r);
+    } else {
+        rest.painter().rect_filled(r, CornerRadius::same(SURFACE), base().panel);
+        let ui = &mut part(rest, "chat", r);
+        slate().wear(ui);
+        chat_column(ui, s, false);
     }
     if chat {
         show_chat(ui, panels);
@@ -251,7 +310,7 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates,
     const ROUND: f32 = 48.0;
     let place = Rect::from_center_size(Pos2::new(r.right() - 20.0, r.top() + 28.0), Vec2::splat(40.0));
     let copied = s.invited.is_some_and(|t| t.elapsed() < COPIED);
-    let (name, symbol, fill, ink) = if copied { (tr("Invite link copied"), icon::CHECK, TEXT, INK) } else { (tr("Copy an invite link to this channel"), icon::USER_PLUS, BG, SUBTLE) };
+    let (name, symbol, fill, ink) = if copied { (tr("Invite link copied"), icon::CHECK, base().text, base().bg) } else { (tr("Copy an invite link to this channel"), icon::USER_PLUS, base().bg, base().subtle) };
     if (Block { icon: Some(symbol), text: "", name, fill, ink, size: 15.0 }).show(ui, place, ui.scope_id().with("invite")).clicked() {
         invite(ui, s);
     }
@@ -282,7 +341,7 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates,
         x -= 8.0;
         r
     };
-    let grey = |icon, name, on: bool| Block { icon: Some(icon), text: "", name, fill: if on { TEXT } else { PANEL }, ink: if on { INK } else { TEXT }, size: 15.0 };
+    let grey = |icon, name, on: bool| Block { icon: Some(icon), text: "", name, fill: if on { base().text } else { base().panel }, ink: if on { base().bg } else { base().text }, size: 15.0 };
     if grey(icon::SLIDERS_HORIZONTAL, tr("Settings"), false).show(ui, place(), ui.scope_id().with("settings")).clicked() {
         settings::open(ui.ctx(), panels);
     }
@@ -295,15 +354,15 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates,
         people = manage::account_button(ui, &b, &s.client, me, &mut s.account, &mut s.key);
     }
     if has_music(s) {
-        let on = panels.dock == Some(Dock::Music);
+        let on = panels.dock.has(Dock::Music);
         if grey(icon::MUSIC_NOTES, tr("Music"), on).show(ui, place(), ui.scope_id().with("music")).clicked() {
-            panels.dock = (!on).then_some(Dock::Music);
+            panels.dock.switch(Dock::Music);
         }
     }
-    let on = panels.dock == Some(Dock::Sounds);
+    let on = panels.dock.has(Dock::Sounds);
     let sounds = Block { text: tr("Sounds"), name: tr("Soundboard"), ..grey(icon::CONFETTI, "", on) };
     if sounds.show(ui, foot.with_max_x(x), ui.scope_id().with("sounds")).clicked() {
-        panels.dock = (!on).then_some(Dock::Sounds);
+        panels.dock.switch(Dock::Sounds);
     }
     if people {
         manage::start(s, Question::People);
@@ -315,7 +374,7 @@ fn sidebar(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates,
 fn newer(ui: &Ui, panels: &mut Panels, updates: &Updates, r: Rect) -> f32 {
     let Some((text, true)) = updates.offer() else { return r.bottom() };
     let r = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 44.0), r.max);
-    let b = Block { icon: Some(icon::ARROW_CIRCLE_UP), text: &text, name: &text, fill: PANEL, ink: ACCENT, size: 13.5 };
+    let b = Block { icon: Some(icon::ARROW_CIRCLE_UP), text: &text, name: &text, fill: base().panel, ink: base().accent, size: 13.5 };
     // Not done right here, as it may interrupt the call: the page says so.
     if b.show(ui, r, ui.scope_id().with("newer")).clicked() {
         panels.last_page = Section::About;
@@ -427,10 +486,24 @@ fn phone(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, o
     }
 
     let sheet = all.with_min_y(top);
-    ui.painter().rect_filled(sheet, CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, BG);
+    ui.painter().rect_filled(sheet, CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, if inside { theme::sheet().bg } else { base().bg });
     if let Some(d) = open {
-        dock(&mut part(ui, "dock", sheet), s, panels, d);
+        theme::sheet().wear(ui);
+        let mut place = sheet;
+        if has_music(s) {
+            // The way to the other one, which is only a tap away.
+            let r = Rect::from_min_size(sheet.min + egui::vec2(16.0, 14.0), egui::vec2(sheet.width() - 32.0, 34.0));
+            let mut to = d;
+            theme::segmented(&mut part(ui, "which dock", r), &mut to, &[(Dock::Sounds, tr("Soundboard")), (Dock::Music, tr("Music"))]);
+            if to != d {
+                panels.dock.open(to);
+                ui.ctx().request_repaint();
+            }
+            place.min.y = r.bottom() + 2.0;
+        }
+        dock(&mut part(ui, d.name(), place), s, panels, d);
     } else if panels.chat {
+        theme::sheet().wear(ui);
         chat_column(&mut part(ui, "chat", sheet), s, true);
     } else {
         const BUTTON: f32 = 56.0;
@@ -451,7 +524,7 @@ fn phone(ui: &mut Ui, s: &mut Session, panels: &mut Panels, updates: &Updates, o
         let r = next(BUTTON);
         let n = unread(s) + s.not_read();
         let text = if n > 0 { format!("{} · {}", tr("Chat"), trf("{} new", &[&n.to_string()])) } else { tr("Chat").to_string() };
-        let b = Block { icon: Some(icon::CHAT_CIRCLE), text: "", name: &text, fill: PANEL, ink: TEXT, size: 15.0 };
+        let b = Block { icon: Some(icon::CHAT_CIRCLE), text: "", name: &text, fill: base().panel, ink: base().text, size: 15.0 };
         chat |= b.show(ui, r, ui.scope_id().with("chat")).clicked();
         badge(ui, r.right_top() + egui::vec2(-7.0, 8.0), n);
         let r = next(BUTTON + voice_ui::arrow(BUTTON));
@@ -485,7 +558,7 @@ fn inside_top(ui: &mut Ui, s: &mut Session, panels: &mut Panels, open: Option<Do
     let b = Block { icon: Some(icon::ARROW_LEFT), text: "", name: tr("Back"), fill: CORAL.panel, ink: INK, size: 15.0 };
     if b.show(ui, back, ui.scope_id().with("back")).clicked() {
         if open.is_some() {
-            panels.dock = None;
+            panels.dock.clear();
         } else {
             panels.chat = false;
         }
@@ -536,7 +609,7 @@ fn more_menu(ui: &mut Ui, s: &mut Session, panels: &mut Panels, button: &Respons
     let (mut picked, mut people) = (None, false);
     let popup = egui::Popup::menu(button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).width(340.0).frame(theme::menu_frame());
     let open = popup.show(|ui| {
-        NIGHT.wear(ui);
+        base().wear(ui);
         if ui.data(|d| d.get_temp::<bool>(me_id)).is_some() {
             if teamspeak {
                 people = crate::key::popup(ui, &s.client, &mut s.key);
@@ -577,10 +650,10 @@ fn more_menu(ui: &mut Ui, s: &mut Session, panels: &mut Panels, button: &Respons
             let (r, resp) = ui.allocate_exact_size(egui::vec2(wide, 46.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
             if resp.hovered() || resp.has_focus() {
-                ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), NIGHT.card);
+                ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().card);
             }
-            theme::paint_icon(ui, Pos2::new(r.left() + 20.0, r.center().y), symbol, 20.0, NIGHT.subtle);
-            theme::paint_line(ui, Pos2::new(r.left() + 42.0, r.center().y), text, theme::regular(15.0), NIGHT.text, r.width() - 48.0);
+            theme::paint_icon(ui, Pos2::new(r.left() + 20.0, r.center().y), symbol, 20.0, base().subtle);
+            theme::paint_line(ui, Pos2::new(r.left() + 42.0, r.center().y), text, theme::regular(15.0), base().text, r.width() - 48.0);
             if resp.clicked() {
                 picked = Some(what);
                 if what != More::Me {
@@ -594,7 +667,7 @@ fn more_menu(ui: &mut Ui, s: &mut Session, panels: &mut Panels, button: &Respons
     }
     match picked {
         Some(More::Share(kind)) => video_ui::switch(ui.ctx(), s, kind),
-        Some(More::Dock(d)) => panels.dock = Some(d),
+        Some(More::Dock(d)) => panels.dock.open(d),
         Some(More::Find) => {
             s.view.search(true);
             ui.memory_mut(|m| m.request_focus(find_id()));
@@ -618,12 +691,14 @@ fn more_menu(ui: &mut Ui, s: &mut Session, panels: &mut Panels, button: &Respons
 /// Bring the chat to the front, where something else is in its place.
 fn show_chat(ui: &Ui, panels: &mut Panels) {
     panels.chat = true;
-    panels.dock = panels.dock.filter(|_| ui.max_rect().width() >= ALL_THREE);
+    if ui.max_rect().width() < ALL_THREE {
+        panels.dock.clear();
+    }
 }
 
 /// Files dragged into the window are shared in our channel. The soundboard takes them itself when it is open.
 fn drop_files(ctx: &egui::Context, s: &mut Session, panels: &Panels) {
-    if s.talk.is_some() || panels.page.is_some() || panels.dock == Some(Dock::Sounds) {
+    if s.talk.is_some() || panels.page.is_some() || panels.dock.has(Dock::Sounds) {
         return;
     }
     let (hovers, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
@@ -634,9 +709,9 @@ fn drop_files(ctx: &egui::Context, s: &mut Session, panels: &Panels) {
     if hovers {
         let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop files")));
         let all = ctx.content_rect();
-        paint.rect_filled(all, CornerRadius::ZERO, BG.gamma_multiply(0.9));
-        paint.text(all.center() - egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, icon::PAPERCLIP, theme::icons(40.0), ACCENT);
-        paint.text(all.center() + egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, tr("Share a file in this channel"), theme::semibold(16.0), TEXT);
+        paint.rect_filled(all, CornerRadius::ZERO, base().bg.gamma_multiply(0.9));
+        paint.text(all.center() - egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, icon::PAPERCLIP, theme::icons(40.0), base().accent);
+        paint.text(all.center() + egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, tr("Share a file in this channel"), theme::semibold(16.0), base().text);
     }
 }
 
@@ -655,9 +730,9 @@ fn find_id() -> egui::Id {
 /// The box to look for a channel or person, and to put it away again.
 fn find_field(ui: &mut Ui, s: &mut Session, r: Rect) {
     let cross = Rect::from_center_size(Pos2::new(r.right() - r.height() * 0.5, r.center().y), Vec2::splat(32.0));
-    let field = theme::pill_field(ui, r, find_id(), &mut s.view.find, tr("Find a channel or person"), PANEL, false);
+    let field = theme::pill_field(ui, r, find_id(), &mut s.view.find, tr("Find a channel or person"), base().panel, false);
     let mut child = part(ui, "clear", cross);
-    let close = theme::icon_button(&mut child, icon::X, tr("Clear search"), NIGHT.subtle).clicked();
+    let close = theme::icon_button(&mut child, icon::X, tr("Clear search"), base().subtle).clicked();
     if close || ((field.has_focus() || field.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
         s.view.search(false);
         ui.ctx().request_repaint();
@@ -719,7 +794,7 @@ pub fn ask_to_switch(ctx: &egui::Context, from: &str, to: &str) -> Option<bool> 
     let modal = egui::Modal::new(egui::Id::unique("switch")).frame(theme::menu_frame()).show(ctx, |ui| {
         ui.set_width(280.0);
         ui.spacing_mut().item_spacing.y = 10.0;
-        ui.add(egui::Label::new(RichText::new(trf("Leave {} and go to {}?", &[from, to])).font(theme::semibold(18.0)).color(TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(trf("Leave {} and go to {}?", &[from, to])).font(theme::semibold(18.0)).color(base().text)).wrap());
         ui.horizontal(|ui| {
             if theme::primary_button(ui, tr("Switch"), egui::vec2(136.0, 40.0), true).clicked() {
                 answer = Some(true);
@@ -733,10 +808,10 @@ pub fn ask_to_switch(ctx: &egui::Context, from: &str, to: &str) -> Option<bool> 
 }
 
 /// The dialog for something that has to be typed first.
-fn question(ctx: &egui::Context, s: &mut Session) {
+fn question(ctx: &egui::Context, s: &mut Session, faces: &ServerFaces) {
     let Some(mut ask) = s.ask.take() else { return };
     if matches!(ask.what, Question::Server) {
-        match server_info::dialog(ctx, s) {
+        match server_info::dialog(ctx, s, faces) {
             server_info::Then::Stay => s.ask = Some(ask),
             server_info::Then::Close => {}
             server_info::Then::Rename => manage::start(s, Question::Rename),
@@ -759,11 +834,11 @@ fn question(ctx: &egui::Context, s: &mut Session) {
     let modal = egui::Modal::new(egui::Id::unique("question")).frame(theme::menu_frame()).show(ctx, |ui| {
         ui.set_width(280.0);
         ui.spacing_mut().item_spacing.y = 10.0;
-        let line = theme::line(ui, &title, theme::semibold(18.0), TEXT, 280.0);
+        let line = theme::line(ui, &title, theme::semibold(18.0), base().text, 280.0);
         ui.label(line);
-        let r = Frame::new().fill(BG).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
+        let r = Frame::new().fill(base().bg).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
             theme::text_box(ui, Some(egui::Id::unique("question text")), &mut ask.input, password, |edit| {
-                edit.hint_text(RichText::new(hint).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
+                edit.hint_text(RichText::new(hint).color(base().muted)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
             })
         });
         theme::field_edge(ui, r.response.rect, r.inner.has_focus(), false);
@@ -778,7 +853,7 @@ fn question(ctx: &egui::Context, s: &mut Session) {
             }
         }
         if let Some(note) = note {
-            ui.label(RichText::new(note).size(12.5).color(DANGER));
+            ui.label(RichText::new(note).size(12.5).color(base().danger));
         }
         done = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
@@ -854,7 +929,7 @@ fn talks(ui: &mut Ui, s: &mut Session) {
             let all = std::iter::once((None, channel.as_str(), None, 0)).chain(s.talks.iter().enumerate().map(|(i, t)| (Some(i), t.name.as_str(), t.uid.as_deref(), t.unread)));
             for (i, name, uid, unread) in all {
                 let on = s.talk == i;
-                let (fill, ink) = if on { (c.text, INK) } else { (c.card, c.text) };
+                let (fill, ink) = if on { (c.text, c.bg) } else { (c.card, c.text) };
                 let g = theme::line(ui, name, theme::semibold(14.0), ink, most);
                 let face = if i.is_some() { 26.0 } else { 0.0 };
                 let more = if unread > 0 { 28.0 } else { 0.0 };
@@ -917,7 +992,7 @@ fn files_button(ui: &mut Ui, s: &mut Session) {
     let b = if files.is_empty() {
         theme::icon_button(ui, icon::FILE, tr("Files shared here"), theme::skin(ui).subtle)
     } else {
-        ui.button(theme::with_icon(icon::FILE, &count, 14.0, TEXT)).on_hover_text(tr("Files shared here"))
+        ui.button(theme::with_icon(icon::FILE, &count, 14.0, base().text)).on_hover_text(tr("Files shared here"))
     };
     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} · {count}", tr("Files shared here"))));
     if look && b.clicked() {
@@ -926,7 +1001,7 @@ fn files_button(ui: &mut Ui, s: &mut Session) {
     egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(320.0).frame(theme::menu_frame()).show(|ui| {
         if files.is_empty() {
             let text = s.no_files.as_deref().map_or_else(|| tr("No files yet").to_string(), problem);
-            ui.label(RichText::new(text).color(MUTED));
+            ui.label(RichText::new(text).color(base().muted));
         }
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for f in files.iter().rev() {
@@ -938,7 +1013,7 @@ fn files_button(ui: &mut Ui, s: &mut Session) {
                         download = Some((*f).clone());
                         ui.close();
                     }
-                    if may_drop && theme::icon_button(ui, icon::TRASH, tr("Delete the file"), MUTED).clicked() {
+                    if may_drop && theme::icon_button(ui, icon::TRASH, tr("Delete the file"), base().muted).clicked() {
                         drop_file = Some((*f).clone());
                         ui.close();
                     }
@@ -996,5 +1071,40 @@ fn transfers(ui: &mut Ui, s: &mut Session) {
     }
     if let Some(i) = dismiss {
         s.transfers.remove(i);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_panels_share_the_room() {
+        let both = [Dock::Music, Dock::Sounds];
+        let place = |w, h| Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(w, h));
+        // At the side of the window as it is at first: one above the other, whatever was opened first.
+        let r = place(DOCK, 676.0);
+        let got = halves(&both, r);
+        assert_eq!([got[0].0, got[1].0], [Dock::Sounds, Dock::Music]);
+        assert_eq!(got[0].1.size(), got[1].1.size());
+        assert_eq!((got[0].1.min, got[1].1.max, got[1].1.top() - got[0].1.bottom()), (r.min, r.max, GAP));
+        // Low but wide: side by side.
+        let got = halves(&both, place(700.0, 400.0));
+        assert_eq!((got[0].1.height(), got[1].1.left() - got[0].1.right()), (400.0, GAP));
+        // Neither: the one that was opened last, and one alone has everything.
+        assert_eq!(halves(&both, place(500.0, 300.0)), [(Dock::Sounds, place(500.0, 300.0))]);
+        assert_eq!(halves(&both[..1], r), [(Dock::Music, r)]);
+        assert_eq!(halves(&[], r), []);
+    }
+
+    #[test]
+    fn the_newest_panel_is_the_last() {
+        let mut d = Docks::default();
+        d.switch(Dock::Sounds);
+        d.switch(Dock::Music);
+        d.open(Dock::Sounds);
+        assert_eq!(d.0, [Dock::Music, Dock::Sounds]);
+        d.switch(Dock::Music);
+        assert_eq!(d.0, [Dock::Sounds]);
     }
 }

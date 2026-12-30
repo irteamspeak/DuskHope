@@ -48,7 +48,7 @@ fn signs(u: &UserInfo, muted: Muted, volume: f32, skin: &theme::Skin) -> Vec<Sig
 
 /// All of it in words.
 pub fn words(u: &UserInfo, muted: Muted) -> String {
-    signs(u, muted, 1.0, &theme::NIGHT).iter().map(|s| s.text).collect::<Vec<_>>().join(" · ")
+    signs(u, muted, 1.0, theme::base()).iter().map(|s| s.text).collect::<Vec<_>>().join(" · ")
 }
 
 fn fit(signs: &mut Vec<Sign>, room: f32) {
@@ -62,7 +62,7 @@ fn fit(signs: &mut Vec<Sign>, room: f32) {
 /// The most important one that a face does not show by itself: the eyes are shut of whoever is muted, unless it is
 /// their own picture.
 pub fn badge(u: &UserInfo, muted: Muted, volume: f32, pictured: bool) -> Option<&'static str> {
-    let all = signs(u, muted, volume, &theme::NIGHT);
+    let all = signs(u, muted, volume, theme::base());
     all.iter().filter(|s| s.rank < 9 && (pictured || s.symbol != icon::MICROPHONE_SLASH)).min_by_key(|s| s.rank).map(|s| s.symbol)
 }
 
@@ -162,7 +162,7 @@ mod tests {
     fn keeps_the_important_signs() {
         let status = Status { recording: true, commander: true, priority: true, silent: true, asks: Some(String::new()), ..Default::default() };
         let u = UserInfo { away: Some(String::new()), ..user(1, 1, status) };
-        let all = || signs(&u, Muted { microphone: true, speakers: true }, 0.5, &theme::NIGHT);
+        let all = || signs(&u, Muted { microphone: true, speakers: true }, 0.5, theme::base());
         assert_eq!(all().len(), 8);
         let kept = |room| {
             let mut s = all();
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(kept(400.0).len(), 8);
         assert_eq!(kept(3.5 * STEP), [2, 0, 1]);
         assert_eq!(kept(0.0), [0], "never without the most important one");
-        assert!(signs(&user(1, 1, Status::default()), Muted::default(), 1.0, &theme::NIGHT).is_empty());
+        assert!(signs(&user(1, 1, Status::default()), Muted::default(), 1.0, theme::base()).is_empty());
     }
 
     #[test]

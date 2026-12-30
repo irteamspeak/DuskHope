@@ -8,7 +8,7 @@ use crate::{
     i18n::{problem, tr, trf},
     manage::{self, WIDTH},
     search::{fold, Query},
-    theme::{self, DANGER, GREEN, MUTED, SUBTLE, TEXT},
+    theme::{self, base},
 };
 
 const ROW: f32 = 66.0;
@@ -65,8 +65,8 @@ impl Bans {
 pub fn show(ui: &mut Ui, s: &mut Bans, out: &mut Vec<Manage>) {
     manage::title(ui, tr("Bans"));
     match &s.said {
-        Some(Ok(text)) => drop(theme::notice(ui, icon::CHECK, text, GREEN)),
-        Some(Err(e)) => drop(theme::notice(ui, icon::WARNING, &trf("The ban was not lifted: {}", &[e]), DANGER)),
+        Some(Ok(text)) => drop(theme::notice(ui, icon::CHECK, text, base().green)),
+        Some(Err(e)) => drop(theme::notice(ui, icon::WARNING, &trf("The ban was not lifted: {}", &[e]), base().danger)),
         None => {}
     }
     let many = s.texts.len() > FEW;
@@ -75,12 +75,12 @@ pub fn show(ui: &mut Ui, s: &mut Bans, out: &mut Vec<Manage>) {
     }
     let found = s.found();
     let list = match &s.list {
-        None => return drop(ui.label(RichText::new(tr("Loading…")).color(MUTED))),
-        Some(Err(e)) => return drop(ui.label(RichText::new(e).color(DANGER))),
+        None => return drop(ui.label(RichText::new(tr("Loading…")).color(base().muted))),
+        Some(Err(e)) => return drop(ui.label(RichText::new(e).color(base().danger))),
         Some(Ok(list)) => list,
     };
     if found.is_empty() {
-        ui.label(RichText::new(if list.is_empty() { tr("Nobody is banned.") } else { tr("Nothing found") }).size(12.5).color(MUTED));
+        ui.label(RichText::new(if list.is_empty() { tr("Nobody is banned.") } else { tr("Nothing found") }).size(12.5).color(base().muted));
     }
     let mut lift = None;
     let now = ui.input(|i| i.time);
@@ -103,7 +103,7 @@ pub fn show(ui: &mut Ui, s: &mut Bans, out: &mut Vec<Manage>) {
     });
     if list.iter().any(|b| !b.ours) {
         let text = if list.iter().any(|b| b.ours) { tr("You may lift only your own bans.") } else { tr("You may not lift these bans.") };
-        ui.label(RichText::new(text).size(12.5).color(MUTED));
+        ui.label(RichText::new(text).size(12.5).color(base().muted));
     }
     if let Some(ban) = lift {
         out.push(Manage::LiftBan(ban.ids.clone()));
@@ -125,9 +125,9 @@ fn row(ui: &mut Ui, b: &ServerBan, busy: bool) -> bool {
     }
     let button = egui::Rect::from_min_max(egui::pos2(r.right() - 106.0, r.top()), egui::pos2(r.right() - 8.0, r.bottom() - 22.0));
     let width = r.width() - if b.ours { 116.0 } else { 12.0 };
-    theme::paint_line(ui, egui::pos2(r.left(), r.top() + 12.0), who(b), theme::semibold(13.5), TEXT, width);
-    theme::paint_line(ui, egui::pos2(r.left(), r.top() + 31.0), &why, theme::regular(12.0), SUBTLE, width);
-    theme::paint_line(ui, egui::pos2(r.left(), r.top() + 48.0), &when, theme::regular(12.0), MUTED, r.width() - 12.0);
+    theme::paint_line(ui, egui::pos2(r.left(), r.top() + 12.0), who(b), theme::semibold(13.5), base().text, width);
+    theme::paint_line(ui, egui::pos2(r.left(), r.top() + 31.0), &why, theme::regular(12.0), base().subtle, width);
+    theme::paint_line(ui, egui::pos2(r.left(), r.top() + 48.0), &when, theme::regular(12.0), base().muted, r.width() - 12.0);
     resp.on_hover_text([who(b), &why, &b.whom.join("\n")].join("\n"));
     if !b.ours {
         return false;

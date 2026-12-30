@@ -52,14 +52,14 @@ pub fn show(ctx: &egui::Context, s: &Session) {
     ctx.show_viewport_immediate(ViewportId::from_hash_of("overlay"), window, |ui, _| {
         for (i, u) in who.iter().enumerate() {
             let y = ROW * i as f32 + i as f32 * 4.0;
-            let galley = theme::line(ui, &u.name, theme::semibold(13.5), theme::TEXT, SIZE.x - 54.0);
+            let galley = theme::line(ui, &u.name, theme::semibold(13.5), theme::NIGHT.text, SIZE.x - 54.0);
             // The usual finishing of a frame does not reach this window.
             let galley = mirror::in_order(&galley);
             let row = Rect::from_min_size(Pos2::new(0.0, y), Vec2::new(galley.size().x + 50.0, ROW));
-            ui.painter().rect_filled(row, CornerRadius::same(theme::ROUND), theme::BG.gamma_multiply(0.85));
+            ui.painter().rect_filled(row, CornerRadius::same(theme::ROUND), theme::NIGHT.bg.gamma_multiply(0.85));
             s.faces.avatar(ui, Rect::from_center_size(Pos2::new(17.0, row.center().y), Vec2::splat(24.0)), u.uid.as_deref(), &u.name, theme::Voice::Talking);
             let at = Align2::LEFT_CENTER.anchor_size(Pos2::new(36.0, row.center().y), galley.size()).min;
-            ui.painter().galley(at, galley, theme::TEXT);
+            ui.painter().galley(at, galley, theme::NIGHT.text);
         }
     });
 }

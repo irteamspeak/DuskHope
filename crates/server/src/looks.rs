@@ -38,8 +38,8 @@ impl Album {
         if !is_picture(bytes) {
             return Err("this is not a picture");
         }
-        // There is only one of the server, so that always has room.
-        if *what != Look::Banner && self.used() + bytes.len() as u64 > MAX_ALL {
+        // There are only two of the server, so they always have room.
+        if matches!(what, Look::Person(_)) && self.used() + bytes.len() as u64 > MAX_ALL {
             return Err("this server has no room for more pictures");
         }
         let name: String = Sha256::digest(bytes)[..12].iter().map(|b| format!("{b:02x}")).collect();

@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use duskhope_client_core::{Client, MicMode};
-use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2, WidgetInfo};
+use eframe::egui::{self, Align2, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2, WidgetInfo};
 use egui_phosphor::regular as icon;
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     mirror,
     session_ui::{Panels, NARROW},
     store::Settings,
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, HEADER, INK, MUTED, PANEL, SUBTLE, TEXT},
+    theme::{self, base, Look, HEADER},
     update::{State, Updates},
 };
 
@@ -97,9 +97,9 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
     let narrow = ui.available_width() < NARROW;
     let mut close = panels.choosing.is_none() && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if narrow {
-        egui::Panel::top("settings title").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| close |= title(ui));
+        egui::Panel::top("settings title").exact_size(HEADER).show_separator_line(false).frame(Frame::new().fill(base().bg).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| close |= title(ui));
     } else {
-        egui::Panel::left("settings sections").exact_size(230.0).resizable(false).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| {
+        egui::Panel::left("settings sections").exact_size(230.0).resizable(false).frame(Frame::new().fill(base().panel).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| {
             ui.allocate_ui(egui::vec2(ui.available_width(), HEADER), |ui| close |= title(ui));
             ui.spacing_mut().item_spacing.y = 4.0;
             Section::all().for_each(|s| tab(ui, s, &mut section));
@@ -109,7 +109,7 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
     if avatar_ui::changed(&panels.settings, &panels.draft) {
         // It is not lost with one wrong key: the bar asks first.
         panels.leaving |= std::mem::take(&mut close);
-        egui::Panel::bottom("save the avatar").resizable(false).show_separator_line(false).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(side, 12))).show(ui, |ui| {
+        egui::Panel::bottom("save the avatar").resizable(false).show_separator_line(false).frame(Frame::new().fill(base().panel).inner_margin(Margin::symmetric(side, 12))).show(ui, |ui| {
             if let Some(save) = avatar_ui::bar(ui, panels.leaving) {
                 if let Some(new) = panels.draft.take().filter(|_| save) {
                     panels.settings.avatar = new;
@@ -120,7 +120,7 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
     } else {
         (panels.draft, panels.leaving) = (None, false);
     }
-    egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| {
+    egui::CentralPanel::default().frame(Frame::new().fill(base().bg)).show(ui, |ui| {
         // Every section starts at its top.
         egui::ScrollArea::vertical().id_salt(("settings", section as u8)).auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: side, right: side, top: if narrow { 0 } else { 14 }, bottom: 24 }).show(ui, |ui| {
@@ -178,7 +178,7 @@ pub fn show(ui: &mut Ui, panels: &mut Panels, client: Option<&Client>, updates: 
 
 fn title(ui: &mut Ui) -> bool {
     ui.horizontal_centered(|ui| {
-        let back = theme::icon_button(ui, icon::ARROW_LEFT, tr("Back"), TEXT).clicked();
+        let back = theme::icon_button(ui, icon::ARROW_LEFT, tr("Back"), base().text).clicked();
         ui.label(RichText::new(tr("Settings")).font(theme::semibold(18.0)));
         back
     })
@@ -191,12 +191,12 @@ fn tab(ui: &mut Ui, section: Section, chosen: &mut Section) {
     let on = *chosen == section;
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, name));
     if on || resp.hovered() || resp.has_focus() {
-        let fill = if on { TEXT } else if resp.is_pointer_button_down_on() { theme::PRESSED } else { CARD };
+        let fill = if on { base().text } else if resp.is_pointer_button_down_on() { theme::base().pressed } else { base().card };
         ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), fill);
     }
     let y = r.center().y;
-    ui.painter().text(Pos2::new(r.left() + 12.0, y), Align2::LEFT_CENTER, symbol, theme::icons(18.0), if on { INK } else { MUTED });
-    theme::paint_line(ui, Pos2::new(r.left() + 40.0, y), name, if on { theme::semibold(14.0) } else { theme::regular(14.0) }, if on { INK } else { SUBTLE }, r.width() - 50.0);
+    ui.painter().text(Pos2::new(r.left() + 12.0, y), Align2::LEFT_CENTER, symbol, theme::icons(18.0), if on { base().bg } else { base().muted });
+    theme::paint_line(ui, Pos2::new(r.left() + 40.0, y), name, if on { theme::semibold(14.0) } else { theme::regular(14.0) }, if on { base().bg } else { base().subtle }, r.width() - 50.0);
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         *chosen = section;
     }
@@ -207,7 +207,7 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
     match section {
         Section::Voice => {
             for e in client.map(|c| c.audio_errors()).unwrap_or_default() {
-                theme::notice(ui, icon::WARNING, &problem(&e), DANGER);
+                theme::notice(ui, icon::WARNING, &problem(&e), base().danger);
             }
             card(ui, |ui| {
                 heading(ui, tr("Send my voice"));
@@ -252,9 +252,9 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
             card(ui, |ui| {
                 // In both languages, or whoever needs it can't find it.
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::GLOBE_SIMPLE).font(theme::icons(18.0)).color(MUTED));
+                    ui.label(RichText::new(icon::GLOBE_SIMPLE).font(theme::icons(18.0)).color(base().muted));
                     heading(ui, "Language");
-                    ui.label(RichText::new("·").color(MUTED));
+                    ui.label(RichText::new("·").color(base().muted));
                     heading(ui, "زبان");
                 });
                 let mut language = Lang::now();
@@ -262,6 +262,10 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 if language != Lang::now() {
                     speak(ui.ctx(), settings, language);
                 }
+            });
+            card(ui, |ui| {
+                heading(ui, tr("Look"));
+                theme::segmented(ui, &mut settings.look, &[(Look::Dark, tr("Dark")), (Look::Light, tr("Light")), (Look::System, tr("Like the system"))]);
             });
             toggle(ui, &mut settings.reconnect, tr("Reconnect to the last server"), tr("When the app opens, unless you had left that server yourself."));
             toggle(ui, &mut settings.save_chats, tr("Save chats on this device"), tr("On TeamSpeak servers, up to 1,000 messages of every channel and person. DuskHope servers keep their own."));
@@ -280,7 +284,7 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
             {
                 toggle(ui, &mut settings.overlay, tr("Show who is talking over other windows"), tr("In the corner of the screen. Set the game to “borderless window” if you can't see it."));
                 if settings.overlay && !crate::see_through() {
-                    theme::notice(ui, icon::INFO, tr("Open DuskHope again to see it."), theme::AMBER);
+                    theme::notice(ui, icon::INFO, tr("Open DuskHope again to see it."), theme::base().amber);
                 }
             }
         }
@@ -305,12 +309,15 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                     None if updates.by_store() => hint(ui, tr("Google Play keeps the app up to date.")),
                     None => hint(ui, tr("The app looks for new versions by itself, and tells you here and on the connect screen.")),
                 }
+                if updates.moves() {
+                    hint(ui, tr("It is put into your Applications folder, and from then on you open it there."));
+                }
                 match updates.state() {
                     State::Page { problem: Some(e), .. } => hint(ui, &trf("It could not be installed by itself: {}", &[&problem(&e)])),
                     State::Ready { .. } if client.is_some() => hint(ui, tr("This interrupts the call. The app comes back to this server by itself.")),
                     _ => {}
                 }
-                let text = theme::with_icon(icon::GITHUB_LOGO, tr("DuskHope on GitHub"), 14.0, ACCENT);
+                let text = theme::with_icon(icon::GITHUB_LOGO, tr("DuskHope on GitHub"), 14.0, base().accent);
                 if ui.add(egui::Button::new(text).frame(false)).on_hover_text(SOURCE).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(SOURCE));
                 }
@@ -325,7 +332,7 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                 let now = ui.input(|i| i.time);
                 let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|at| now - at < 2.0);
                 let (symbol, text) = if done { (icon::CHECK, tr("Copied")) } else { (icon::COPY, tr("Copy the report")) };
-                if ui.button(theme::with_icon(symbol, text, 14.0, TEXT)).clicked() {
+                if ui.button(theme::with_icon(symbol, text, 14.0, base().text)).clicked() {
                     ui.copy_text(crate::report::text());
                     ui.data_mut(|d| d.insert_temp(id, now));
                     ui.request_repaint_after(std::time::Duration::from_secs(2));
@@ -362,32 +369,32 @@ fn keys(ui: &mut Ui, keys: &mut hotkeys::Keys, choosing: &mut Option<(Voice, Opt
     for what in Voice::ALL {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - if keys.of(what).is_some() { 208.0 } else { 168.0 }).max(80.0), 32.0), Sense::hover());
-            theme::paint_line(ui, r.left_center(), what.name(), theme::regular(13.5), TEXT, r.width());
+            theme::paint_line(ui, r.left_center(), what.name(), theme::regular(13.5), base().text, r.width());
             let waits = choosing.is_some_and(|(w, _)| w == what);
             let text = match keys.of(what) {
                 _ if waits => tr("Press the keys…").to_string(),
                 Some(k) => k.clone(),
                 None => tr("Set a hotkey").to_string(),
             };
-            let button = egui::Button::new(RichText::new(text).size(13.0).color(if waits { ACCENT } else { TEXT }));
+            let button = egui::Button::new(RichText::new(text).size(13.0).color(if waits { base().accent } else { base().text }));
             let button = ui.add_sized([160.0, 32.0], button);
             button.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, what.name()));
             if button.clicked() {
                 *choosing = (!waits).then_some((what, None));
             }
-            if keys.of(what).is_some() && theme::icon_button(ui, icon::X, tr("Remove the hotkey"), MUTED).clicked() {
+            if keys.of(what).is_some() && theme::icon_button(ui, icon::X, tr("Remove the hotkey"), base().muted).clicked() {
                 *keys.of(what) = None;
             }
         });
     }
     if let Some((_, Some(wrong))) = choosing {
-        theme::notice(ui, icon::WARNING, wrong, DANGER);
+        theme::notice(ui, icon::WARNING, wrong, base().danger);
     }
     if let Some(problem) = problem {
-        theme::notice(ui, icon::WARNING, problem, DANGER);
+        theme::notice(ui, icon::WARNING, problem, base().danger);
     }
     for k in failed {
-        theme::notice(ui, icon::WARNING, &trf("{} is used by another app or not available here", &[k]), DANGER);
+        theme::notice(ui, icon::WARNING, &trf("{} is used by another app or not available here", &[k]), base().danger);
     }
 }
 
@@ -401,8 +408,8 @@ fn blocked(ui: &mut Ui, settings: &mut Settings) {
             ui.push_id((address, key), |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 110.0).max(80.0), 32.0), Sense::hover());
-                    let x = theme::paint_line(ui, r.left_center(), name, theme::regular(13.5), TEXT, r.width() * 0.5);
-                    theme::paint_line(ui, Pos2::new(x + 8.0, r.center().y), address, theme::regular(12.5), MUTED, r.right() - x - 8.0);
+                    let x = theme::paint_line(ui, r.left_center(), name, theme::regular(13.5), base().text, r.width() * 0.5);
+                    theme::paint_line(ui, Pos2::new(x + 8.0, r.center().y), address, theme::regular(12.5), base().muted, r.right() - x - 8.0);
                     if ui.button(RichText::new(tr("Unblock")).size(13.0)).clicked() {
                         lift = Some((address.clone(), key.clone()));
                     }
@@ -429,9 +436,9 @@ fn delete_chats(ui: &mut Ui) -> bool {
     let mut next = step;
     let button = |ui: &mut Ui, text, color| ui.add(egui::Button::new(theme::with_icon(icon::TRASH, text, 14.0, color))).clicked();
     ui.horizontal_wrapped(|ui| match step {
-        Step::Offer if button(ui, tr("Delete saved chats"), TEXT) => next = Step::Ask,
+        Step::Offer if button(ui, tr("Delete saved chats"), base().text) => next = Step::Ask,
         Step::Ask => {
-            if button(ui, tr("Delete them all, of every server"), DANGER) {
+            if button(ui, tr("Delete them all, of every server"), base().danger) {
                 next = Step::Done;
             }
             if ui.button(tr("Cancel")).clicked() {
@@ -453,11 +460,11 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(base().muted)).wrap());
 }
 
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(PANEL).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+    Frame::new().fill(base().panel).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -468,7 +475,7 @@ fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
     const SWITCH: Vec2 = Vec2::new(40.0, 22.0);
     let id = ui.scope_id().with(("switch", name));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
-    let frame = Frame::new().fill(if hovered { CARD } else { PANEL }).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12));
+    let frame = Frame::new().fill(if hovered { base().card } else { base().panel }).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(14, 12));
     let r = frame.show(ui, |ui| {
         let width = ui.available_width();
         ui.set_width(width);
@@ -489,12 +496,12 @@ fn toggle(ui: &mut Ui, on: &mut bool, name: &str, about: &str) {
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Switch, true, *on, name));
     let track = Rect::from_center_size(Pos2::new(r.right() - 14.0 - SWITCH.x * 0.5, r.center().y), SWITCH);
     let t = ui.ctx().animate_bool_responsive(id, *on);
-    ui.painter().rect_filled(track, CornerRadius::same(11), CARD_HOVER.lerp_to_gamma(ACCENT, t));
+    ui.painter().rect_filled(track, CornerRadius::same(11), base().hover.lerp_to_gamma(theme::lit(), t));
     if !*on {
-        ui.painter().rect_stroke(track, CornerRadius::same(11), egui::Stroke::new(1.0, theme::OUTLINE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(track, CornerRadius::same(11), egui::Stroke::new(1.0, theme::base().outline), egui::StrokeKind::Inside);
     }
     let x = egui::lerp(track.left() + 11.0..=track.right() - 11.0, t);
-    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, SUBTLE.lerp_to_gamma(INK, t));
+    ui.painter().circle_filled(Pos2::new(x, track.center().y), 8.0, base().subtle.lerp_to_gamma(theme::INK, t));
 }
 
 /// How loud the microphone is, and on the same scale the marker from which on it is sent.
@@ -506,12 +513,12 @@ fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>) {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), sense);
     let bar = Rect::from_center_size(r.center(), egui::vec2(r.width(), 8.0));
     let round = CornerRadius::same(4);
-    ui.painter().rect_filled(bar, round, CARD_HOVER);
+    ui.painter().rect_filled(bar, round, base().hover);
     if let Some(level) = level {
         let sent = marker.as_ref().is_none_or(|m| level > **m);
         let mut fill = bar;
         fill.set_width(bar.width() * pos(level));
-        ui.painter().rect_filled(fill, round, if sent { GREEN } else { MUTED });
+        ui.painter().rect_filled(fill, round, if sent { base().green } else { base().muted });
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
     if let Some(marker) = marker {
@@ -521,7 +528,7 @@ fn level_meter(ui: &mut Ui, level: Option<f32>, marker: Option<&mut f32>) {
         }
         let x = bar.left() + bar.width() * pos(*marker);
         let knob = Rect::from_center_size(Pos2::new(x.clamp(bar.left() + 3.0, bar.right() - 3.0), r.center().y), egui::vec2(6.0, 22.0));
-        ui.painter().rect_filled(knob, CornerRadius::same(3), if resp.hovered() || resp.dragged() { Color32::WHITE } else { SUBTLE });
+        ui.painter().rect_filled(knob, CornerRadius::same(3), if resp.hovered() || resp.dragged() { base().text } else { base().subtle });
         resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     }
 }

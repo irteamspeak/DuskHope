@@ -11,7 +11,7 @@ use egui_phosphor::regular as icon;
 
 use crate::{
     i18n::tr,
-    theme::{self, AMBER, DANGER, GREEN, MUTED, SUBTLE, TEXT},
+    theme::{self, base},
 };
 
 const BOTH: [Device; 2] = [Device::Microphone, Device::Camera];
@@ -32,12 +32,12 @@ struct Seen {
     states: Option<[State; 2]>,
     at: Option<Instant>,
     busy: bool,
-    /// The user pressed the button.
-    asking: bool,
+    /// The user pressed the button of this one.
+    asking: Option<Device>,
 }
 
 /// The same for the whole app, as it is for the system.
-static SEEN: Mutex<Seen> = Mutex::new(Seen { states: None, at: None, busy: false, asking: false });
+static SEEN: Mutex<Seen> = Mutex::new(Seen { states: None, at: None, busy: false, asking: None });
 
 fn state(device: Device, permission: Permission) -> State {
     let there = || match device {
@@ -52,21 +52,30 @@ fn state(device: Device, permission: Permission) -> State {
     }
 }
 
-/// On a thread of its own: the user may take a while to answer.
-fn look(ctx: &egui::Context, ask: bool) {
+/// On a thread of its own: the user may take a while to answer. `ask`: have the system ask about this one.
+fn look(ctx: &egui::Context, ask: Option<Device>) {
     let mut seen = SEEN.lock().unwrap();
+    if ask.is_some() {
+        seen.asking = ask;
+    }
     if seen.busy || cfg!(any(test, target_os = "android")) {
         return;
     }
-    (seen.busy, seen.asking) = (true, ask);
+    seen.busy = true;
     let ctx = ctx.clone();
-    let work = move || {
-        let states = BOTH.map(|d| state(d, if ask { ask_permission(d) } else { permission(d) }));
+    let work = move || loop {
+        let ask = SEEN.lock().unwrap().asking;
+        let states = BOTH.map(|d| state(d, if ask == Some(d) { ask_permission(d) } else { permission(d) }));
         let mut seen = SEEN.lock().unwrap();
-        let new = ask || seen.states != Some(states);
-        *seen = Seen { states: Some(states), at: Some(Instant::now()), busy: false, asking: false };
+        let new = ask.is_some() || seen.states != Some(states);
+        // The button may have been pressed while this was looking.
+        let again = seen.asking != ask;
+        *seen = Seen { states: Some(states), at: Some(Instant::now()), busy: again, asking: seen.asking.filter(|_| again) };
         if new {
             ctx.request_repaint();
+        }
+        if !again {
+            return;
         }
     };
     if std::thread::Builder::new().name("access".into()).spawn(work).is_err() {
@@ -81,7 +90,7 @@ fn follow(ctx: &egui::Context) -> Option<[State; 2]> {
         (seen.states, seen.at.is_none_or(|at| at.elapsed() >= AGAIN))
     };
     if old {
-        look(ctx, false);
+        look(ctx, None);
     }
     states
 }
@@ -103,7 +112,7 @@ pub fn warning(ui: &mut Ui) {
     }
 }
 
-/// For the settings: both, and a button that has the system ask where it did not yet.
+/// For the settings: both, each with a button that has the system ask if it did not yet.
 pub fn ui(ui: &mut Ui) {
     let states = follow(ui.ctx());
     ui.ctx().request_repaint_after(AGAIN);
@@ -113,17 +122,17 @@ pub fn ui(ui: &mut Ui) {
             Device::Camera => (icon::VIDEO_CAMERA, tr("Camera")),
         };
         let (mark, text, color): (_, _, Color32) = match states.map(|s| s[i]) {
-            None => (icon::DOTS_THREE, tr("Checking…"), MUTED),
-            Some(State::Allowed) => (icon::CHECK_CIRCLE, tr("Allowed"), GREEN),
-            Some(State::Blocked) => (icon::X_CIRCLE, tr("Blocked"), DANGER),
-            Some(State::NotAsked) => (icon::QUESTION, tr("Not allowed yet"), AMBER),
-            Some(State::Missing) => (icon::MINUS_CIRCLE, tr("None found"), SUBTLE),
+            None => (icon::DOTS_THREE, tr("Checking…"), base().muted),
+            Some(State::Allowed) => (icon::CHECK_CIRCLE, tr("Allowed"), base().green),
+            Some(State::Blocked) => (icon::X_CIRCLE, tr("Blocked"), base().danger),
+            Some(State::NotAsked) => (icon::QUESTION, tr("Not allowed yet"), base().amber),
+            Some(State::Missing) => (icon::MINUS_CIRCLE, tr("None found"), base().subtle),
         };
         let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {text}")));
         let y = r.center().y;
-        ui.painter().text(Pos2::new(r.left() + 4.0, y), Align2::LEFT_CENTER, symbol, theme::icons(16.0), TEXT);
-        theme::paint_line(ui, Pos2::new(r.left() + 28.0, y), name, theme::regular(13.5), TEXT, 110.0);
+        ui.painter().text(Pos2::new(r.left() + 4.0, y), Align2::LEFT_CENTER, symbol, theme::icons(16.0), base().text);
+        theme::paint_line(ui, Pos2::new(r.left() + 28.0, y), name, theme::regular(13.5), base().text, 110.0);
         ui.painter().text(Pos2::new(r.left() + 140.0, y), Align2::LEFT_CENTER, mark, theme::icons(16.0), color);
         let blocked = PERMISSION_PAGES && states.is_some_and(|s| s[i] == State::Blocked);
         theme::paint_line(ui, Pos2::new(r.left() + 162.0, y), text, theme::regular(13.0), color, r.width() - if blocked { 162.0 + 118.0 } else { 162.0 });
@@ -136,10 +145,17 @@ pub fn ui(ui: &mut Ui) {
     }
     let asking = SEEN.lock().unwrap().asking;
     ui.add_space(2.0);
-    let text = if asking { tr("Checking…") } else { tr("Check access") };
-    if ui.add_enabled_ui(!asking, |ui| ui.add_sized([130.0, 32.0], Button::new(RichText::new(text).size(13.0)))).inner.clicked() {
-        look(ui.ctx(), true);
-    }
+    ui.horizontal(|ui| {
+        let wide = ((ui.available_width() - 8.0) * 0.5).min(190.0);
+        for (device, symbol, text) in [(Device::Microphone, icon::MICROPHONE, tr("Check microphone")), (Device::Camera, icon::VIDEO_CAMERA, tr("Check camera"))] {
+            let text = if asking == Some(device) { tr("Checking…") } else { text };
+            // One after the other: the system asks about one at a time.
+            let button = Button::new(theme::with_icon(symbol, text, 13.0, if asking.is_some() { base().muted } else { base().text }));
+            if ui.add_enabled_ui(asking.is_none(), |ui| ui.add_sized([wide, 34.0], button)).inner.clicked() {
+                look(ui.ctx(), Some(device));
+            }
+        }
+    });
     if states.is_some_and(|s| s.contains(&State::Blocked)) {
         crate::settings::hint(ui, tr("After you allow it, close DuskHope and open it again."));
     }

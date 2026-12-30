@@ -19,7 +19,7 @@ use crate::{
     i18n::{tr, trf},
     session_ui::dock_header,
     site::{same_server, Answer, Error, Link, Phase, Playback, Poll, Queued, Server, Site, Track},
-    theme::{self, ACCENT, BG, CARD, CARD_HOVER, DANGER, GREEN, MUTED, SUBTLE, TEXT},
+    theme::{self, base},
 };
 
 /// Our entry in the OS keychain.
@@ -161,7 +161,7 @@ fn byline(t: &Track) -> &str {
 /// The title and artist of a song, around the height `y`.
 pub fn paint_song(ui: &Ui, at: Pos2, width: f32, title: (&str, egui::FontId), by: (&str, egui::FontId, egui::Color32), apart: f32) {
     let apart = if by.0.is_empty() { 0.0 } else { apart };
-    theme::paint_line(ui, Pos2::new(at.x, at.y - apart), title.0, title.1, TEXT, width);
+    theme::paint_line(ui, Pos2::new(at.x, at.y - apart), title.0, title.1, base().text, width);
     theme::paint_line(ui, Pos2::new(at.x, at.y + apart), by.0, by.1, by.2, width);
 }
 
@@ -464,9 +464,9 @@ impl Music {
 
         let (mut close, mut sign_out) = (false, false);
         dock_header(ui, tr("Music bot"), |ui| {
-            close = theme::icon_button(ui, icon::X, tr("Close"), MUTED).clicked();
+            close = theme::icon_button(ui, icon::X, tr("Close"), base().muted).clicked();
             if self.token.is_some() {
-                sign_out = theme::icon_button(ui, icon::SIGN_OUT, tr("Sign out of voiceteam.ir"), MUTED).clicked();
+                sign_out = theme::icon_button(ui, icon::SIGN_OUT, tr("Sign out of voiceteam.ir"), base().muted).clicked();
             }
         });
         if sign_out {
@@ -478,7 +478,7 @@ impl Music {
         }
         Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             if let Some(e) = self.error.clone() {
-                if theme::notice(ui, icon::WARNING, &e, DANGER).interact(Sense::click()).on_hover_text(tr("Click to dismiss")).clicked() {
+                if theme::notice(ui, icon::WARNING, &e, base().danger).interact(Sense::click()).on_hover_text(tr("Click to dismiss")).clicked() {
                     self.error = None;
                 }
             }
@@ -525,8 +525,8 @@ impl Music {
         let Some(link) = self.link.clone() else { return };
         paragraph(ui, tr("Approve it in the browser if the code is the same:"));
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), Sense::hover());
-        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, &link.code, theme::semibold(26.0), TEXT);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().card);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, &link.code, theme::semibold(26.0), base().text);
         ui.horizontal(|ui| {
             if ui.button(tr("Open the page again")).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(self.site.page(&link)));
@@ -545,7 +545,7 @@ impl Music {
         let r = theme::icon_field(ui, icon::MUSIC_NOTES, &mut self.query, tr("Song, artist or link"), false);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
-            let send = ui.button(theme::with_icon(icon::PLAY, tr("Request"), 13.5, TEXT)).clicked() || enter;
+            let send = ui.button(theme::with_icon(icon::PLAY, tr("Request"), 13.5, base().text)).clicked() || enter;
             if send && !self.query.trim().is_empty() {
                 client.send_chat(format!("!play {}", self.query.trim()));
                 self.query.clear();
@@ -557,7 +557,7 @@ impl Music {
                 (icon::STOP, tr("Stop and clear the queue"), "!stop"),
                 (icon::QUEUE, tr("Show the queue"), "!queue"),
             ] {
-                if theme::icon_button(ui, i, tip, SUBTLE).clicked() {
+                if theme::icon_button(ui, i, tip, base().subtle).clicked() {
                     client.send_chat(cmd.into());
                 }
             }
@@ -591,7 +591,7 @@ impl Music {
         theme::segmented(ui, &mut self.tab, &[(Tab::Search, tr("Results")), (Tab::Queue, &up_next)]);
         let hint = |ui: &mut Ui, text: &str| {
             ui.add_space(18.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(text).size(13.0).color(MUTED)));
+            ui.vertical_centered(|ui| ui.label(RichText::new(text).size(13.0).color(base().muted)));
         };
         let on = self.active().is_some();
         let mut pick = None;
@@ -647,22 +647,22 @@ impl Music {
         let failed = self.state.as_ref().filter(|s| s.phase == Phase::Failed).map(|s| explain(s.error.as_deref().unwrap_or_default()));
         let state = self.active().cloned();
         let mut command = None;
-        Frame::new().fill(CARD).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(12.0).show(ui, |ui| {
+        Frame::new().fill(base().card).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(12.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some(s) = &state else {
                 self.idle(ui, server, here, failed);
                 return;
             };
             let (dot, status) = match s.phase {
-                Phase::Playing => (GREEN, "Playing in {}"),
-                Phase::Paused => (MUTED, "Paused in {}"),
-                Phase::Idle => (GREEN, "Waiting in {}"),
-                _ => (theme::AMBER, "Getting ready in {}"),
+                Phase::Playing => (base().green, "Playing in {}"),
+                Phase::Paused => (base().muted, "Paused in {}"),
+                Phase::Idle => (base().green, "Waiting in {}"),
+                _ => (theme::base().amber, "Getting ready in {}"),
             };
             let channel = s.channel_id.parse().map(here.names).unwrap_or_default();
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), Sense::hover());
             ui.painter().circle_filled(Pos2::new(r.left() + 4.0, r.center().y), 3.5, dot);
-            theme::paint_line(ui, Pos2::new(r.left() + 14.0, r.center().y), &trf(status, &[&channel]), theme::regular(12.0), MUTED, r.width() - 14.0);
+            theme::paint_line(ui, Pos2::new(r.left() + 14.0, r.center().y), &trf(status, &[&channel]), theme::regular(12.0), base().muted, r.width() - 14.0);
 
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), Sense::hover());
             let (title, by) = match &s.track {
@@ -671,7 +671,7 @@ impl Music {
                 None => (tr("Starting…"), ""),
             };
             let at = Pos2::new(r.left(), r.top() + 21.0);
-            paint_song(ui, at, r.width(), (title, theme::semibold(17.0)), (by, theme::regular(12.5), SUBTLE), 10.0);
+            paint_song(ui, at, r.width(), (title, theme::semibold(17.0)), (by, theme::regular(12.5), base().subtle), 10.0);
 
             if let Some(t) = &s.track {
                 let mut at = s.elapsed;
@@ -684,33 +684,33 @@ impl Music {
                 let p = ui.painter();
                 if t.seconds > 0.0 {
                     let at = at.min(t.seconds);
-                    p.text(r.left_center(), Align2::LEFT_CENTER, clock(at), theme::regular(11.5), MUTED);
-                    p.text(r.right_center(), Align2::RIGHT_CENTER, clock(t.seconds), theme::regular(11.5), MUTED);
+                    p.text(r.left_center(), Align2::LEFT_CENTER, clock(at), theme::regular(11.5), base().muted);
+                    p.text(r.right_center(), Align2::RIGHT_CENTER, clock(t.seconds), theme::regular(11.5), base().muted);
                     let bar = Rect::from_center_size(r.center(), egui::vec2(r.width() - 80.0, 4.0));
-                    p.rect_filled(bar, CornerRadius::same(2), BG);
-                    p.rect_filled(bar.with_max_x(bar.left() + bar.width() * (at / t.seconds) as f32), CornerRadius::same(2), ACCENT);
+                    p.rect_filled(bar, CornerRadius::same(2), base().bg);
+                    p.rect_filled(bar.with_max_x(bar.left() + bar.width() * (at / t.seconds) as f32), CornerRadius::same(2), theme::lit());
                 } else {
-                    p.text(r.left_center(), Align2::LEFT_CENTER, clock(at), theme::regular(11.5), MUTED);
+                    p.text(r.left_center(), Align2::LEFT_CENTER, clock(at), theme::regular(11.5), base().muted);
                 }
             }
             ui.horizontal(|ui| {
                 match s.phase {
-                    Phase::Playing if theme::icon_button(ui, icon::PAUSE, tr("Pause"), TEXT).clicked() => command = Some(json!({ "command": "pause" })),
-                    Phase::Paused if theme::icon_button(ui, icon::PLAY, tr("Resume"), TEXT).clicked() => command = Some(json!({ "command": "resume" })),
+                    Phase::Playing if theme::icon_button(ui, icon::PAUSE, tr("Pause"), base().text).clicked() => command = Some(json!({ "command": "pause" })),
+                    Phase::Paused if theme::icon_button(ui, icon::PLAY, tr("Resume"), base().text).clicked() => command = Some(json!({ "command": "resume" })),
                     _ => {}
                 }
-                if s.track.is_some() && !s.queue.is_empty() && theme::icon_button(ui, icon::SKIP_FORWARD, tr("Next song"), TEXT).clicked() {
+                if s.track.is_some() && !s.queue.is_empty() && theme::icon_button(ui, icon::SKIP_FORWARD, tr("Next song"), base().text).clicked() {
                     command = Some(json!({ "command": "next", "sequence": s.sequence.unwrap_or(0) }));
                 }
                 if self.busy {
                     ui.spinner();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button(ui, icon::STOP, tr("Stop, and take the bot out of the channel"), DANGER).clicked() {
+                    if theme::icon_button(ui, icon::STOP, tr("Stop, and take the bot out of the channel"), base().danger).clicked() {
                         command = Some(json!({ "command": "stop" }));
                     }
                     if s.chat {
-                        ui.label(RichText::new(icon::CHAT_CIRCLE).font(theme::icons(16.0)).color(MUTED)).on_hover_text(tr("Everyone here can use chat commands, like !help"));
+                        ui.label(RichText::new(icon::CHAT_CIRCLE).font(theme::icons(16.0)).color(base().muted)).on_hover_text(tr("Everyone here can use chat commands, like !help"));
                     }
                 });
             });
@@ -723,15 +723,15 @@ impl Music {
     /// The card while the bot is off.
     fn idle(&mut self, ui: &mut Ui, server: &str, here: &Here, failed: Option<String>) {
         if let Some(f) = failed {
-            theme::notice(ui, icon::WARNING, &f, DANGER);
+            theme::notice(ui, icon::WARNING, &f, base().danger);
         }
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::hover());
-        theme::paint_line(ui, Pos2::new(r.left(), r.top() + 10.0), tr("The bot is off"), theme::semibold(15.0), TEXT, r.width());
-        theme::paint_line(ui, Pos2::new(r.left(), r.top() + 29.0), &trf("Everyone in {} can use it", &[here.channel_name]), theme::regular(12.5), SUBTLE, r.width());
+        theme::paint_line(ui, Pos2::new(r.left(), r.top() + 10.0), tr("The bot is off"), theme::semibold(15.0), base().text, r.width());
+        theme::paint_line(ui, Pos2::new(r.left(), r.top() + 29.0), &trf("Everyone in {} can use it", &[here.channel_name]), theme::regular(12.5), base().subtle, r.width());
         // Boxes and fields have the card's own color by default.
-        ui.visuals_mut().widgets.inactive.bg_fill = BG;
-        ui.visuals_mut().widgets.hovered.bg_fill = BG;
-        theme::checkbox(ui, &mut self.options, RichText::new(tr("Server or channel has a password")).size(13.0).color(SUBTLE));
+        ui.visuals_mut().widgets.inactive.bg_fill = base().bg;
+        ui.visuals_mut().widgets.hovered.bg_fill = base().bg;
+        theme::checkbox(ui, &mut self.options, RichText::new(tr("Server or channel has a password")).size(13.0).color(base().subtle));
         if self.options {
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.server_password, tr("Server password"), true);
             theme::icon_field(ui, icon::LOCK_SIMPLE, &mut self.channel_password, tr("Channel password"), true);
@@ -816,33 +816,33 @@ pub fn rows(ui: &mut Ui, held: &mut Held, mut queue: Vec<Row>, edit: bool, free:
         });
         let open = edit && (TOUCH || (held.is_none() && (over || answers.iter().any(|a| a.has_focus()))));
         if grabbed {
-            ui.painter().rect(r, CornerRadius::same(theme::ROUND), CARD_HOVER, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+            ui.painter().rect(r, CornerRadius::same(theme::ROUND), base().hover, egui::Stroke::new(1.5, base().accent), egui::StrokeKind::Inside);
         } else if open && !TOUCH || q.now {
-            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD);
+            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().card);
         }
-        let grip = if grabbed { ACCENT } else if handle.hovered() { TEXT } else { MUTED };
+        let grip = if grabbed { base().accent } else if handle.hovered() { base().text } else { base().muted };
         let (symbol, grip) = match q.now {
-            true if !(edit && over) => (icon::SPEAKER_HIGH, ACCENT),
+            true if !(edit && over) => (icon::SPEAKER_HIGH, base().accent),
             _ if edit => (icon::DOTS_SIX_VERTICAL, grip),
-            _ => (icon::MUSIC_NOTE, MUTED),
+            _ => (icon::MUSIC_NOTE, base().muted),
         };
         ui.painter().text(handle.rect.center(), Align2::CENTER_CENTER, symbol, theme::icons(17.0), grip);
         let mut right = r.right() - 8.0;
         if open {
             for ((symbol, _, on), a) in buttons.iter().zip(&answers) {
                 if *on && (a.hovered() || a.has_focus()) {
-                    ui.painter().rect_filled(a.rect, CornerRadius::same(theme::ROUND), if a.is_pointer_button_down_on() { theme::PRESSED } else { CARD_HOVER });
+                    ui.painter().rect_filled(a.rect, CornerRadius::same(theme::ROUND), if a.is_pointer_button_down_on() { theme::base().pressed } else { base().hover });
                 }
-                let color = if *on { SUBTLE } else { theme::OUTLINE };
+                let color = if *on { base().subtle } else { theme::base().outline };
                 ui.painter().text(a.rect.center(), Align2::CENTER_CENTER, *symbol, theme::icons(15.0), color);
             }
             right = place(2.0).left() - 4.0;
         } else if q.secs > 0.0 {
-            ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(q.secs), theme::regular(12.0), MUTED);
+            ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(q.secs), theme::regular(12.0), base().muted);
             right -= 40.0;
         }
         let x = r.left() + BUTTON + 4.0;
-        paint_song(ui, Pos2::new(x, r.center().y), right - x, (title, if q.now { theme::semibold(13.5) } else { theme::regular(13.5) }), (q.by, theme::regular(12.0), MUTED), 9.0);
+        paint_song(ui, Pos2::new(x, r.center().y), right - x, (title, if q.now { theme::semibold(13.5) } else { theme::regular(13.5) }), (q.by, theme::regular(12.0), base().muted), 9.0);
 
         if handle.drag_started() {
             *held = Some((q.key.clone(), i));
@@ -884,7 +884,7 @@ pub fn rows(ui: &mut Ui, held: &mut Held, mut queue: Vec<Row>, edit: bool, free:
 }
 
 fn paragraph(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(13.0).color(SUBTLE)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(13.0).color(base().subtle)).wrap());
 }
 
 /// A song. Returns true when clicked.
@@ -895,19 +895,19 @@ fn track_row(ui: &mut Ui, t: &Track, action: &str, tip: &str, enabled: bool) -> 
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{tip}: {}", t.title)));
     if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD_HOVER);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().hover);
     }
     let mut right = r.right() - 8.0;
     if resp.hovered() {
-        ui.painter().text(Pos2::new(right - 8.0, r.center().y), Align2::CENTER_CENTER, action, theme::icons(17.0), TEXT);
+        ui.painter().text(Pos2::new(right - 8.0, r.center().y), Align2::CENTER_CENTER, action, theme::icons(17.0), base().text);
         right -= 26.0;
     } else if t.seconds > 0.0 {
-        ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(t.seconds), theme::regular(12.0), MUTED);
+        ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, clock(t.seconds), theme::regular(12.0), base().muted);
         right -= 40.0;
     }
     let x = r.left() + 8.0;
     let at = Pos2::new(x, r.center().y);
-    paint_song(ui, at, right - x, (&t.title, theme::regular(13.5)), (byline(t), theme::regular(12.0), MUTED), 9.0);
+    paint_song(ui, at, right - x, (&t.title, theme::regular(13.5)), (byline(t), theme::regular(12.0), base().muted), 9.0);
     resp.on_hover_text(tip).clicked()
 }
 

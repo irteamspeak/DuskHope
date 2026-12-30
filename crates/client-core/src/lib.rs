@@ -182,6 +182,8 @@ pub struct Rights {
     pub rename: bool,
     /// Give it a picture, and take away those of others (DuskHope).
     pub banner: bool,
+    /// The same for the small one that people have in their lists (DuskHope).
+    pub picture: bool,
     pub drop_pictures: bool,
     /// Those that we may give and take (TeamSpeak).
     pub groups: Vec<Group>,
@@ -857,6 +859,10 @@ impl Client {
         matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 11)
     }
 
+    fn supports_look(&self, what: &Look) -> bool {
+        self.supports_looks() && (*what != Look::Server || matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 14))
+    }
+
     /// Whether everybody sees the faces that people draw, also those of guests.
     pub fn supports_avatars(&self) -> bool {
         matches!(&self.net, Net::Dusk(n) if n.level.load(Ordering::Relaxed) >= 13)
@@ -971,7 +977,7 @@ impl Client {
                 let role = *self.shared.role.lock();
                 let rename = role == Role::Admin && n.level.load(Ordering::Relaxed) >= 10;
                 let (admin, staff) = (role == Role::Admin, role >= Role::Moderator);
-                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, rename, banner: admin && self.supports_looks(), drop_pictures: staff && self.supports_looks(), ..Default::default() }
+                Rights { add_channels: admin, edit_channels: admin, drop_channels: admin, people: staff, ban: staff, bans: staff, roles: admin, rename, banner: admin && self.supports_looks(), picture: admin && self.supports_look(&Look::Server), drop_pictures: staff && self.supports_looks(), ..Default::default() }
             }
             Net::Ts(_) => self.shared.rights.lock().clone(),
         }
@@ -1010,7 +1016,7 @@ impl Client {
             Manage::Rename(_) if !self.rights().rename => return,
             Manage::Rename(name) => ClientMsg::Rename(name),
             Manage::DropLook(what) => match what.on_dusk() {
-                Some(what) if self.supports_looks() => ClientMsg::DropLook(what),
+                Some(on_dusk) if self.supports_look(&what) => ClientMsg::DropLook(on_dusk),
                 _ => return,
             },
             Manage::Group { .. } | Manage::LiftBan(_) | Manage::AskToSpeak(_) | Manage::LetSpeak { .. } => return,

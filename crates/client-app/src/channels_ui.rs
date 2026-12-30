@@ -17,7 +17,7 @@ use crate::{
     session::{channel_look, Align, ChannelLook, Question, Session},
     signs,
     store::Settings,
-    theme::{self, Voice, CORAL, INK, NIGHT},
+    theme::{self, base, CORAL, INK, Voice},
     video_ui,
 };
 
@@ -214,7 +214,7 @@ impl See<'_> {
             return self.s.faces.avatar(ui, r, u.uid.as_deref(), &u.name, self.voice(u));
         }
         // The music bot has none.
-        let ink = if self.speaking.contains(&u.id) { theme::ACCENT } else { Color32::WHITE };
+        let ink = if self.speaking.contains(&u.id) { theme::NIGHT.accent } else { Color32::WHITE };
         ui.painter().circle_filled(r.center(), r.width() * 0.5, INK);
         theme::paint_icon(ui, r.center(), icon::MUSIC_NOTES, r.width() * 0.46, ink);
     }
@@ -375,13 +375,13 @@ fn all_rows(ui: &mut Ui, see: &See, hide_empty: bool, scroll: bool, phone: bool,
                 let (r, seen) = place(ui, HEADING);
                 if seen {
                     let r = r.shrink2(egui::vec2(PAD, 0.0));
-                    let g = theme::line(ui, text, theme::semibold(13.5), NIGHT.muted, r.width());
+                    let g = theme::line(ui, text, theme::semibold(13.5), base().muted, r.width());
                     let anchor = match align {
                         Align::Left => Align2::LEFT_CENTER,
                         Align::Center => Align2::CENTER_CENTER,
                         Align::Right => Align2::RIGHT_CENTER,
                     };
-                    ui.painter().galley(anchor.align_size_within_rect(g.size(), r).min, g, NIGHT.muted);
+                    ui.painter().galley(anchor.align_size_within_rect(g.size(), r).min, g, base().muted);
                 }
                 continue;
             }
@@ -415,7 +415,7 @@ fn all_rows(ui: &mut Ui, see: &See, hide_empty: bool, scroll: bool, phone: bool,
         let text = trf("No channel or person matches “{}”", &[s.view.find.trim()]);
         ui.horizontal_top(|ui| {
             ui.add_space(PAD);
-            ui.add(egui::Label::new(RichText::new(crate::bidi::apart(&text)).size(14.5).color(NIGHT.subtle)).wrap());
+            ui.add(egui::Label::new(RichText::new(crate::bidi::apart(&text)).size(14.5).color(base().subtle)).wrap());
         });
         ui.add_space(6.0);
         acts.clear = quiet(ui, icon::X, tr("Clear search")).clicked();
@@ -438,9 +438,9 @@ fn quiet(ui: &mut Ui, symbol: &str, text: &str) -> Response {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(20), NIGHT.panel);
+        ui.painter().rect_filled(r, CornerRadius::same(20), base().panel);
     }
-    let color = if resp.hovered() { NIGHT.text } else { NIGHT.muted };
+    let color = if resp.hovered() { base().text } else { base().muted };
     theme::paint_icon(ui, Pos2::new(r.left() + PAD + 9.0, r.center().y), symbol, 17.0, color);
     theme::paint_line(ui, Pos2::new(r.left() + PAD + 28.0, r.center().y), text, theme::regular(14.5), color, r.width() - PAD * 2.0 - 28.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -739,7 +739,7 @@ fn channel_popup(ui: &mut Ui, see: &See, ch: &ChannelNode, who: &[&UserInfo], bu
     popup.show(|ui| {
         let person = ui.data(|d| d.get_temp::<UserId>(chosen()));
         if let Some(u) = person.and_then(|id| who.iter().find(|u| u.id == id)) {
-            if ui.add(egui::Button::new(theme::with_icon(icon::ARROW_LEFT, &ch.name, 13.5, NIGHT.subtle)).frame(false)).clicked() {
+            if ui.add(egui::Button::new(theme::with_icon(icon::ARROW_LEFT, &ch.name, 13.5, base().subtle)).frame(false)).clicked() {
                 forget_chosen(ui);
             }
             return their_menu(ui, see, u, see.s.volume(&u.name), acts);
@@ -748,7 +748,7 @@ fn channel_popup(ui: &mut Ui, see: &See, ch: &ChannelNode, who: &[&UserInfo], bu
         ui.spacing_mut().item_spacing.y = 2.0;
         let change = manage::has_channel_menu(see.s, ch, see.rights);
         if !change {
-            let title = theme::line(ui, &ch.name, theme::semibold(14.0), NIGHT.text, MENU);
+            let title = theme::line(ui, &ch.name, theme::semibold(14.0), base().text, MENU);
             ui.label(title);
         }
         if !who.is_empty() {
@@ -757,17 +757,17 @@ fn channel_popup(ui: &mut Ui, see: &See, ch: &ChannelNode, who: &[&UserInfo], bu
                     let (r, resp) = ui.allocate_exact_size(egui::vec2(MENU, 38.0), Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, see.said(u)));
                     if resp.hovered() || resp.has_focus() {
-                        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), NIGHT.card);
+                        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().card);
                     }
                     let y = r.center().y;
                     see.face(ui, Rect::from_center_size(Pos2::new(r.left() + 19.0, y), Vec2::splat(26.0)), u);
                     let x = r.left() + 40.0;
                     let mut right = signs::paint(ui, Pos2::new(r.right() - 10.0, y), r.right() - 10.0 - x, u, see.muted(u), see.s.volume(&u.name));
                     if let Some(symbol) = manage::mark(u) {
-                        theme::paint_icon(ui, Pos2::new(right - 7.0, y), symbol, 14.0, NIGHT.muted);
+                        theme::paint_icon(ui, Pos2::new(right - 7.0, y), symbol, 14.0, base().muted);
                         right -= 20.0;
                     }
-                    theme::paint_line(ui, Pos2::new(x, y), &u.name, theme::regular(14.5), NIGHT.text, right - x);
+                    theme::paint_line(ui, Pos2::new(x, y), &u.name, theme::regular(14.5), base().text, right - x);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         ui.data_mut(|d| d.insert_temp(chosen(), u.id));
                         ui.ctx().request_repaint();
@@ -827,10 +827,10 @@ fn my_menu(ui: &mut Ui, see: &See, u: &UserInfo, away_text: &mut String, acts: &
 fn my_picture(ui: &mut Ui, see: &See, u: &UserInfo, acts: &mut Acts) {
     ui.spacing_mut().item_spacing.y = 6.0;
     if u.role == Role::Guest {
-        ui.add(egui::Label::new(RichText::new(tr("Make an account to have a picture.")).size(12.5).color(NIGHT.muted)).wrap());
+        ui.add(egui::Label::new(RichText::new(tr("Make an account to have a picture.")).size(12.5).color(base().muted)).wrap());
         return;
     }
-    let button = |ui: &mut Ui, symbol, text| ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, NIGHT.text))).clicked();
+    let button = |ui: &mut Ui, symbol, text| ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, base().text))).clicked();
     let what = Look::Person(u.name.clone());
     if button(ui, icon::IMAGE, tr("Choose a picture")) {
         files::picture(ui.ctx(), what);
@@ -857,17 +857,17 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, can: &Can, faces: &Faces)
     out = faces.card(ui, u, 202.0).map(Person::Picture).or(out);
     if let Some(why) = &u.away {
         ui.horizontal_top(|ui| {
-            ui.label(RichText::new(icon::MOON).font(theme::icons(15.0)).color(NIGHT.amber));
+            ui.label(RichText::new(icon::MOON).font(theme::icons(15.0)).color(base().amber));
             let why = if why.is_empty() { tr("Away").to_string() } else { trf("Away: {}", &[why]) };
-            ui.add(egui::Label::new(RichText::new(why).size(12.5).color(NIGHT.subtle)).wrap());
+            ui.add(egui::Label::new(RichText::new(why).size(12.5).color(base().subtle)).wrap());
         });
     }
     signs::details(ui, u);
     if can.blocked {
-        ui.add(egui::Label::new(RichText::new(tr("You blocked them: you don't hear them, and don't see what they write.")).size(12.5).color(NIGHT.muted)).wrap());
+        ui.add(egui::Label::new(RichText::new(tr("You blocked them: you don't hear them, and don't see what they write.")).size(12.5).color(base().muted)).wrap());
     }
     let volume_row = |ui: &mut Ui| {
-        ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(NIGHT.muted));
+        ui.label(RichText::new(icon::SPEAKER_HIGH).font(theme::icons(15.0)).color(base().muted));
         let mut percent = volume * 100.0;
         ui.spacing_mut().slider_width = 126.0;
         let r = theme::slider(ui, &mut percent, 0.0..=200.0, 5.0).on_hover_text(tr("How loud you hear them. Double-click for normal."));
@@ -876,13 +876,13 @@ fn person_menu(ui: &mut Ui, u: &UserInfo, volume: f32, can: &Can, faces: &Faces)
         } else if r.changed() || r.drag_stopped() {
             out = Some(Person::Volume(percent / 100.0, !r.dragged()));
         }
-        ui.label(RichText::new(format!("{percent:.0}%")).size(12.5).color(NIGHT.subtle));
+        ui.label(RichText::new(format!("{percent:.0}%")).size(12.5).color(base().subtle));
     };
     if !can.blocked {
         ui.horizontal(volume_row);
     }
     let mut button = |symbol, text, person| {
-        let text = theme::with_icon(symbol, text, 13.5, NIGHT.text);
+        let text = theme::with_icon(symbol, text, 13.5, base().text);
         if ui.add_sized([202.0, 32.0], egui::Button::new(text)).clicked() {
             out = Some(person);
         }
@@ -905,9 +905,9 @@ fn away_menu(ui: &mut Ui, away: bool, text: &mut String) -> Option<bool> {
     ui.spacing_mut().item_spacing.y = 8.0;
     let mut decided = false;
     if !away {
-        let r = Frame::new().fill(NIGHT.bg).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        let r = Frame::new().fill(base().bg).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             theme::text_box(ui, Some(egui::Id::unique("away text")), text, false, |edit| {
-                edit.hint_text(RichText::new(tr("Why (optional)")).color(NIGHT.muted)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
+                edit.hint_text(RichText::new(tr("Why (optional)")).color(base().muted)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
             })
         });
         theme::field_edge(ui, r.response.rect, r.inner.has_focus(), false);
@@ -917,9 +917,9 @@ fn away_menu(ui: &mut Ui, away: bool, text: &mut String) -> Option<bool> {
         decided = r.inner.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     }
     let (symbol, label) = if away { (icon::HAND_WAVING, tr("I'm back")) } else { (icon::MOON, tr("Set as away")) };
-    decided |= ui.add_sized([202.0, 34.0], egui::Button::new(theme::with_icon(symbol, label, 13.5, NIGHT.text))).clicked();
+    decided |= ui.add_sized([202.0, 34.0], egui::Button::new(theme::with_icon(symbol, label, 13.5, base().text))).clicked();
     if !away {
-        ui.label(RichText::new(tr("Also mutes your microphone.")).size(12.0).color(NIGHT.muted));
+        ui.label(RichText::new(tr("Also mutes your microphone.")).size(12.0).color(base().muted));
     }
     if decided {
         ui.close();

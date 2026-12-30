@@ -11,7 +11,7 @@ use crate::{
     session_ui::Panels,
     settings::CHOOSE_DEVICES,
     signs,
-    theme::{self, Block, CORAL, INK, NIGHT},
+    theme::{self, base, Block, CORAL, INK},
     video_ui,
 };
 
@@ -44,7 +44,7 @@ pub fn cards(ui: &mut Ui, s: &mut Session, margin: Margin) {
                     (true, false) => tr("Microphone not available"),
                     _ => tr("Speakers not available"),
                 };
-                card(&mut |ui| _ = theme::notice(ui, icon::WARNING, text, NIGHT.danger).on_hover_text(errors.iter().map(|e| problem(e)).collect::<Vec<_>>().join("\n")));
+                card(&mut |ui| _ = theme::notice(ui, icon::WARNING, text, base().danger).on_hover_text(errors.iter().map(|e| problem(e)).collect::<Vec<_>>().join("\n")));
             }
             if blocked {
                 card(&mut access::warning);
@@ -79,7 +79,7 @@ pub fn push_to_talk(ui: &Ui, s: &Session, r: Rect) {
         (true, true) => (INK, Color32::WHITE),
         (true, false) => (CORAL.bg, INK),
         (false, true) => (if resp.hovered() { CORAL.hover } else { CORAL.panel }, INK),
-        (false, false) => (if resp.hovered() { NIGHT.hover } else { NIGHT.panel }, NIGHT.text),
+        (false, false) => (if resp.hovered() { base().hover } else { base().panel }, base().text),
     };
     ui.painter().rect_filled(r, CornerRadius::same(theme::PILL), fill);
     let g = theme::line(ui, text, theme::semibold(15.0), ink, r.width() - 24.0);
@@ -98,11 +98,11 @@ impl Do {
     /// How it looks on what `ui` has on. Something that is on is white.
     fn block(self, ui: &Ui, s: &Session, words: bool) -> Block<'static> {
         let orange = std::ptr::eq(theme::skin(ui), &CORAL);
-        let on = (Color32::WHITE, INK);
-        let off = if orange { (CORAL.panel, INK) } else { (NIGHT.panel, NIGHT.text) };
+        let on = if orange { (Color32::WHITE, INK) } else { (base().text, base().bg) };
+        let off = if orange { (CORAL.panel, INK) } else { (base().panel, base().text) };
         let (icon, text, name, (fill, ink)) = match self {
             Self::Mute if s.client.muted() => (icon::MICROPHONE_SLASH, tr("Unmute"), tr("Unmute"), on),
-            Self::Mute => (icon::MICROPHONE, tr("Mute"), tr("Mute"), if orange { (INK, Color32::WHITE) } else { (NIGHT.hover, NIGHT.text) }),
+            Self::Mute => (icon::MICROPHONE, tr("Mute"), tr("Mute"), if orange { (INK, Color32::WHITE) } else { (base().hover, base().text) }),
             Self::Deafen if s.client.deafened() => (icon::SPEAKER_SLASH, "", tr("Hear others again"), on),
             Self::Deafen => (icon::HEADPHONES, "", tr("Stop hearing others"), off),
             Self::Share(VideoKind::Screen) if video_ui::shares(s, VideoKind::Screen) => (icon::MONITOR, tr("Stop"), tr("Stop sharing"), on),
@@ -181,7 +181,7 @@ fn choose(ui: &Ui, s: &Session, panels: &mut Panels, side: Side, button: &egui::
     }
     let before = panels.settings.clone();
     egui::Popup::menu(button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_END).width(300.0).frame(theme::menu_frame()).show(|ui| {
-        NIGHT.wear(ui);
+        base().wear(ui);
         ui.set_width(300.0);
         panels.devices.menu(ui, side, &mut panels.settings.audio);
     });

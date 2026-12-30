@@ -318,6 +318,7 @@ impl Powers {
             roles: false,
             rename: false,
             banner: false,
+            picture: false,
             drop_pictures: false,
             groups: groups.into_iter().map(|g| Group { id: g.id.0, name: g.name.clone() }).collect(),
         }
