@@ -1584,6 +1584,10 @@ static PLAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// Whether something in front of VoiceTeam refuses everybody with that key.
 static WALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What the owner of the server with the key "site" wants on the website, and what that server said it does.
+static ORDERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static REPORTS: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
 /// Stands in for VoiceTeam: it lets the key "good" have music, and finds one song.
 fn voiceteam() -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1598,10 +1602,32 @@ fn voiceteam() -> String {
                     _ => break,
                 }
             }
+            let head = asked.windows(4).position(|w| w == b"\r\n\r\n").map_or(asked.len(), |i| i + 4);
+            let mut sent = asked.split_off(head);
             let asked = String::from_utf8_lossy(&asked).to_lowercase();
+            let site = asked.contains("authorization: bearer site\r\n");
+            if site && asked.starts_with("post /panel ") {
+                let size: usize = asked.lines().find_map(|l| l.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                while sent.len() < size {
+                    let n = std::io::Read::read(&mut s, &mut buf).unwrap();
+                    sent.extend(&buf[..n]);
+                }
+                REPORTS.lock().unwrap().push(serde_json::from_slice(&sent).unwrap());
+            }
+            if site && asked.starts_with("get /panel/c11b ") {
+                let clip = tone(1);
+                let _ = std::io::Write::write_all(&mut s, format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", clip.len()).as_bytes());
+                let _ = std::io::Write::write_all(&mut s, &clip);
+                continue;
+            }
             let (status, body): (_, String) = match asked.lines().next().unwrap_or_default() {
                 _ if !asked.contains("x-duskhope-client: ") => ("503 Service Unavailable", "Coming soon".into()),
                 _ if asked.contains("bearer plan\r\n") && WALL.load(std::sync::atomic::Ordering::Relaxed) => ("403 Forbidden", "<html>".into()),
+                l if site && l.starts_with("get /panel ") => {
+                    let all = std::mem::take(&mut *ORDERS.lock().unwrap());
+                    ("200 OK", format!(r#"{{"orders":[{}]}}"#, all.join(",")))
+                }
+                _ if site => ("200 OK", "{}".into()),
                 _ if !(asked.contains("authorization: bearer good\r\n") || PLAN.load(std::sync::atomic::Ordering::Relaxed) && asked.contains("authorization: bearer plan\r\n")) => ("403 Forbidden", r#"{"error":"noMusic"}"#.into()),
                 l if l.contains("?q=") => ("200 OK", r#"{"songs":[{"title":"Found","artist":"Somebody","seconds":200,"id":"v1.abc"},{"title":"Elsewhere","id":"https://example.com/a.mp3"}]}"#.into()),
                 l if l.contains("/v1.abc") => ("200 OK", r#"{"url":"https://127.0.0.1/a.mp3"}"#.into()),
@@ -1761,6 +1787,85 @@ fn the_bot_plays_what_djs_want_and_everybody_hears_it() {
     assert_eq!(next(&mut guest, |m| if let ServerMsg::UserDj { user, dj } = m { Some((user, dj)) } else { None }), (boss_id, false));
     ask(&mut boss, Ask::Leave);
     error(&mut boss);
+    drop(old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The panel on the website and the one in the app are about the same bot.
+#[test]
+fn the_owner_steers_the_same_bot_on_the_website() {
+    let (port, dir) = (27_906, temp("site-music"));
+    std::env::set_var("DUSKHOPE_MUSIC_HOME", voiceteam());
+    let _g = serve(port, &dir, &["--open", "--channels", "Lobby,Games", "--music-key", "site"]);
+    let order = |o: &str| ORDERS.lock().unwrap().push(o.into());
+    // The last thing that it said, once it is as wanted.
+    let report = |what: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(r) = REPORTS.lock().unwrap().iter().rev().find(|r| ok(r)) {
+                return r.clone();
+            }
+            assert!(std::time::Instant::now() < end, "{what}: {:?}", REPORTS.lock().unwrap().last());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let (mut boss, _, token) = enter(port, "boss", &Login::default()).unwrap();
+    register(&mut boss, "correct horse");
+    use_key(&mut boss, std::fs::read_to_string(dir.join("tls/admin-key")).unwrap().trim()).unwrap();
+    say(&mut boss, ClientMsg::SetDj { account: "boss".into(), on: true });
+    let long = share(&mut boss, port, token, "long.wav", &tone(20));
+    report("it forgets what was before", &|r| r["music"].is_null());
+
+    // Nothing comes of what is for a bot that is not there, or of what nobody knows yet.
+    order(r#"{"ask":"Next"}"#);
+    order(r#"{"dance":true}"#);
+    order(r#"{"join":0}"#);
+    order(r#"{"listen":true}"#);
+    let m = bot(&mut boss, |m| m.channel == 0);
+    assert_eq!(m.phase, Phase::Idle);
+    report("it is there", &|r| r["music"]["phase"] == "Idle" && r["listen"] == true);
+
+    // A DJ plays a song in the app, and the website shows it.
+    say(&mut boss, ClientMsg::Music(Ask::Add { songs: vec![Wanted { title: "Long".into(), artist: String::new(), secs: None, source: Source::File(long) }], now: false }));
+    let r = report("the song", &|r| r["music"]["phase"] == "Playing");
+    assert_eq!((&r["music"]["songs"][0]["title"], &r["music"]["songs"][0]["by"]), (&"Long".into(), &"boss".into()));
+    // The owner stops it there, and the app shows that.
+    order(r#"{"ask":{"Pause":true}}"#);
+    bot(&mut boss, |m| m.phase == Phase::Paused);
+    order(r#"{"add":{"songs":[{"title":"Found","id":"v1.abc","seconds":200},{"title":"No","id":"../x"}],"now":false,"by":"Sara"}}"#);
+    let m = bot(&mut boss, |m| m.songs.len() == 2);
+    assert_eq!((m.songs[1].title.as_str(), m.songs[1].by.as_str(), m.phase), ("Found", "Sara", Phase::Paused));
+
+    // A short sound is heard although the song waits, which then is where it was.
+    let mut old = login(port, "old", true);
+    order(r#"{"clip":"c11b"}"#);
+    let mut buf = [0; 1500];
+    let mut frames = 0;
+    while frames < 40 {
+        let n = old.udp.recv(&mut buf).expect("the short sound");
+        frames += usize::from(hear(&mut old.ears, &old.cipher, &mut buf[..n]).is_some());
+    }
+    assert_eq!(bot(&mut boss, |_| true).at_ms, m.at_ms);
+
+    // What people write to it goes to the website, and it answers.
+    say(&mut boss, ClientMsg::Chat { text: "hello".into() });
+    say(&mut boss, ClientMsg::Chat { text: "!now".into() });
+    let r = report("the message", &|r| r["said"][0].is_object());
+    assert_eq!(r["said"], serde_json::json!([{ "by": "boss", "text": "!now" }]));
+    order(r#"{"say":"Long"}"#);
+    let from = next(&mut boss, |s| if let ServerMsg::Said { from, line, .. } = s { (line.text == "Long").then_some(from) } else { None });
+    assert_eq!(from, m.user);
+
+    order(r#"{"join":1}"#);
+    bot(&mut boss, |m| m.channel == 1);
+    let before = REPORTS.lock().unwrap().len();
+    order(r#"{"ask":"Leave"}"#);
+    next(&mut boss, |m| matches!(m, ServerMsg::Music(None)).then_some(()));
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !REPORTS.lock().unwrap()[before..].iter().any(|r| r["music"].is_null()) {
+        assert!(std::time::Instant::now() < end, "it said that it left");
+        std::thread::sleep(Duration::from_millis(30));
+    }
     drop(old);
     let _ = std::fs::remove_dir_all(&dir);
 }

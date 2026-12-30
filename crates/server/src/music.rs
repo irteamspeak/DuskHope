@@ -16,21 +16,21 @@ use audiopus::{coder::Encoder, Application, Bitrate, Channels, SampleRate, Signa
 use duskhope_protocol::{
     music::{Ask, ListInfo, Music, Phase, Repeat, Shelf, Song, SongId, Source, Wanted, MAX_LISTS, MAX_SONGS},
     voice::{Frames, Wish},
-    ChannelId, ServerMsg, FRAME_SAMPLES, MAX_NAME_LEN,
+    ChannelId, ServerMsg, FRAME_SAMPLES, MAX_CHAT_LEN, MAX_NAME_LEN,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     decode::{tidy, About, Fetched, Next, Stream, Tape},
-    fetch::{self, Home},
+    fetch::{self, Home, No, Order, Report, Said},
     state::{Session, State},
     tls::write_private,
     udp::{Outgoing, Port},
     voice,
 };
 
-/// Its name in the channel.
-pub const NAME: &str = "Music Bot";
+/// Its name in the channel. The bot that VoiceTeam sends to TeamSpeak servers has the same.
+pub const NAME: &str = "VoiceTeam Music";
 
 const FRAME: Duration = Duration::from_millis(20);
 const BITRATE: i32 = 96_000;
@@ -50,6 +50,10 @@ const RESTART: u32 = 3000;
 /// Searches at the same time.
 const SEARCHES: usize = 3;
 const FULL: &str = "the queue is full";
+/// The longest that a short sound may be, in frames.
+const CLIP: u32 = 30 * 50;
+/// The website forgets a bot that it hears nothing of for longer.
+const NEWS: Duration = Duration::from_secs(20);
 
 pub enum Msg {
     Ask(Arc<Session>, Ask),
@@ -57,6 +61,12 @@ pub enum Msg {
     Ready(u64, Result<(Tape, Stream, About), String>),
     /// Whether this server has music, as VoiceTeam says.
     Allowed(bool),
+    /// From the owner, on the website.
+    Order(Order),
+    /// Written in a channel, and it may be for the bot.
+    Said(Arc<Session>, String),
+    /// A short sound can begin. Numbered like the songs.
+    Clip(u64, Result<(Tape, Stream), String>),
 }
 
 struct Entry {
@@ -280,6 +290,13 @@ struct Bot {
     failures: usize,
     failed: Option<(String, String)>,
     channel: ChannelId,
+    /// Whether everybody here may write to it what they want.
+    listen: bool,
+    /// A short sound that plays now, and for how many frames at most. The song waits for its end.
+    clip: Option<(Tape, Stream, u32)>,
+    clips: u64,
+    /// When the website heard of us.
+    told: Instant,
 }
 
 impl Bot {
@@ -307,7 +324,7 @@ impl Bot {
     }
 
     fn sounds(&self) -> bool {
-        self.phase == Phase::Playing && self.stream.is_some()
+        self.clip.is_some() || self.phase == Phase::Playing && self.stream.is_some()
     }
 }
 
@@ -321,6 +338,8 @@ pub struct Jukebox {
     allowed: bool,
     searches: Arc<AtomicUsize>,
     bot: Option<Bot>,
+    /// To the website.
+    news: Sender<Report>,
 }
 
 /// Music, once VoiceTeam says that this server has it.
@@ -328,8 +347,45 @@ pub fn spawn(state: Arc<State>, port: Port, dir: &Path, key: String) -> std::io:
     let (tx, rx) = std::sync::mpsc::channel();
     Fetched::sweep(&state.files_dir);
     let home = Arc::new(Home::new(key));
-    let jukebox = Jukebox { state, port, tx: tx.clone(), lists: Lists::load(dir), home: home.clone(), allowed: false, searches: Arc::default(), bot: None };
+    let (news, heard) = std::sync::mpsc::channel();
+    let jukebox = Jukebox { news, state, port, tx: tx.clone(), lists: Lists::load(dir), home: home.clone(), allowed: false, searches: Arc::default(), bot: None };
     std::thread::Builder::new().name("music".into()).spawn(move || jukebox.run(&rx))?;
+    let (to, site) = (tx.clone(), home.clone());
+    std::thread::Builder::new().name("music-orders".into()).spawn(move || loop {
+        let asked = Instant::now();
+        let wait = match site.orders() {
+            Ok(orders) if orders.is_empty() && asked.elapsed() < Duration::from_secs(1) => 1,
+            Ok(orders) => {
+                if orders.into_iter().any(|o| to.send(Msg::Order(o)).is_err()) {
+                    return;
+                }
+                0
+            }
+            Err(_) if cfg!(debug_assertions) => 1,
+            Err(No::Music) => 300,
+            Err(e) => {
+                tracing::debug!("VoiceTeam did not say what the owner wants: {e}");
+                10
+            }
+        };
+        std::thread::sleep(Duration::from_secs(wait));
+    })?;
+    let site = home.clone();
+    std::thread::Builder::new().name("music-news".into()).spawn(move || {
+        while let Ok(mut report) = heard.recv() {
+            // Much can happen at once, and only the last of it counts. But not of what was said.
+            std::thread::sleep(Duration::from_millis(200));
+            for newer in heard.try_iter() {
+                let said = std::mem::take(&mut report.said);
+                report = newer;
+                report.said.splice(0..0, said);
+            }
+            if let Err(e) = site.report(&report) {
+                tracing::debug!("VoiceTeam does not know what the music bot does: {e}");
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+    })?;
     let to = tx.clone();
     // The plan of a server can change while it runs.
     std::thread::Builder::new().name("music-plan".into()).spawn(move || loop {
@@ -355,6 +411,9 @@ impl Jukebox {
                 Ok(Msg::Ask(who, ask)) => self.ask(&who, ask),
                 Ok(Msg::Ready(turn, song)) => self.ready(turn, song),
                 Ok(Msg::Allowed(yes)) => self.allow(yes),
+                Ok(Msg::Order(order)) => self.order(order),
+                Ok(Msg::Said(who, text)) => self.said(&who, text),
+                Ok(Msg::Clip(turn, clip)) => self.clip(turn, clip),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -362,8 +421,17 @@ impl Jukebox {
         }
     }
 
-    fn tell(&self) {
+    fn tell(&mut self) {
         self.state.set_music(self.bot.as_ref().map(Bot::view));
+        self.report(Vec::new());
+    }
+
+    /// Tell the website.
+    fn report(&mut self, said: Vec<Said>) {
+        if let Some(b) = &mut self.bot {
+            b.told = Instant::now();
+        }
+        let _ = self.news.send(Report { music: self.bot.as_ref().map(Bot::view), listen: self.bot.as_ref().is_some_and(|b| b.listen), said });
     }
 
     fn tell_shelf(&self) {
@@ -374,7 +442,10 @@ impl Jukebox {
         if self.allowed != yes {
             tracing::info!("this server has {}", if yes { "music" } else { "no music any more" });
             self.allowed = yes;
-            if !yes {
+            if yes {
+                // Whatever it knows is from before we started.
+                self.report(Vec::new());
+            } else {
                 self.off();
             }
             self.tell_shelf();
@@ -389,11 +460,10 @@ impl Jukebox {
         }
     }
 
-    /// Brings the bot to where they are, if there is none.
-    fn on(&mut self, who: &Session) -> &mut Bot {
-        let to = who.channel.load(Ordering::Relaxed);
+    /// Brings the bot into this channel, if there is none.
+    fn on(&mut self, to: ChannelId, who: &str) -> &mut Bot {
         self.bot.get_or_insert_with(|| {
-            tracing::info!("{} called the music bot", who.name);
+            tracing::info!("{who} called the music bot");
             let now = Instant::now();
             Bot {
                 me: self.state.add_bot(NAME, to),
@@ -411,6 +481,10 @@ impl Jukebox {
                 failures: 0,
                 failed: None,
                 channel: to,
+                listen: false,
+                clip: None,
+                clips: 0,
+                told: now,
             }
         })
     }
@@ -441,7 +515,7 @@ impl Jukebox {
             Ask::Leave => return self.off(),
             Ask::Come => {
                 let to = who.channel.load(Ordering::Relaxed);
-                let me = self.on(who).me.clone();
+                let me = self.on(to, &who.name).me.clone();
                 self.state.move_user(&me, to);
             }
             Ask::Add { songs, now } => self.add(who, songs, now),
@@ -467,21 +541,92 @@ impl Jukebox {
         };
         let songs: Vec<Wanted> = songs.into_iter().filter(good).collect();
         let left_out = songs.len() < all;
-        let mut full = false;
-        if !songs.is_empty() {
-            let q = &mut self.on(who).queue;
-            let behind = q.now.and_then(|id| q.place(id)).map(|i| i + 1).filter(|_| now);
-            let (first, fits) = q.add(songs, &who.name, behind.unwrap_or(q.songs.len()));
-            let idle = q.now.is_none();
-            full = !fits;
-            if let Some(id) = first.filter(|_| now || idle) {
-                self.play(id);
-            }
-        }
-        if full {
+        if !songs.is_empty() && !self.put(who.channel.load(Ordering::Relaxed), &who.name, songs, now) {
             who.tx.send(ServerMsg::Error(FULL.into()));
         } else if left_out {
             who.tx.send(ServerMsg::Error("this can't be played: it needs a direct HTTPS link or a file that is shared here".into()));
+        }
+    }
+
+    /// Returns whether there was room for all.
+    fn put(&mut self, to: ChannelId, by: &str, songs: Vec<Wanted>, now: bool) -> bool {
+        let q = &mut self.on(to, by).queue;
+        let behind = q.now.and_then(|id| q.place(id)).map(|i| i + 1).filter(|_| now);
+        let (first, fits) = q.add(songs, by, behind.unwrap_or(q.songs.len()));
+        let idle = q.now.is_none();
+        if let Some(id) = first.filter(|_| now || idle) {
+            self.play(id);
+        }
+        fits
+    }
+
+    /// The owner wants something, on the website.
+    fn order(&mut self, order: Order) {
+        if !self.allowed {
+            return;
+        }
+        if let Order::Join(to) = order {
+            let me = self.on(to, "the owner").me.clone();
+            self.state.move_user(&me, to);
+            return self.tell();
+        }
+        // Everything else is for a bot that is there.
+        let Some(b) = &mut self.bot else { return };
+        match order {
+            Order::Join(_) => {}
+            Order::Add(choice) => {
+                let (to, now) = (b.channel, choice.now);
+                let by: String = tidy(&choice.by).chars().take(MAX_NAME_LEN).collect();
+                let songs = self.home.chosen(choice);
+                if !songs.is_empty() {
+                    self.put(to, &by, songs, now);
+                }
+            }
+            Order::Ask(Ask::Leave) => return self.off(),
+            Order::Ask(ask) => {
+                b.failed = None; // they have seen it
+                self.steer(ask);
+            }
+            Order::Listen(on) => b.listen = on,
+            Order::Say(text) => {
+                if !text.trim().is_empty() && text.len() <= MAX_CHAT_LEN {
+                    self.state.chat(&b.me, text);
+                }
+                return;
+            }
+            Order::Clip(id) => {
+                b.clips += 1;
+                let (tx, turn, files, home) = (self.tx.clone(), b.clips, self.state.files_dir.clone(), self.home.clone());
+                std::thread::spawn(move || {
+                    let clip = home.clip(&id, &files).and_then(|song| {
+                        let tape = Tape::Fetched(song.into());
+                        Stream::open(&tape, 0, None).map(|(stream, _)| (tape, stream))
+                    });
+                    let _ = tx.send(Msg::Clip(turn, clip));
+                });
+                return;
+            }
+        }
+        self.tell();
+    }
+
+    fn clip(&mut self, turn: u64, clip: Result<(Tape, Stream), String>) {
+        // Only the last one that was wanted: an older one that took longer must not follow it.
+        let Some(b) = self.bot.as_mut().filter(|b| b.clips == turn) else { return };
+        match clip {
+            Ok((tape, stream)) => {
+                b.clip = Some((tape, stream, CLIP));
+                b.due = Instant::now();
+                b.voice.again();
+            }
+            Err(why) => tracing::info!("a short sound was left out: {why}"),
+        }
+    }
+
+    /// The website knows what it means.
+    fn said(&mut self, who: &Session, text: String) {
+        if self.bot.as_ref().is_some_and(|b| b.listen && b.channel == who.channel.load(Ordering::Relaxed)) {
+            self.report(vec![Said { by: who.name.clone(), text }]);
         }
     }
 
@@ -669,17 +814,32 @@ impl Jukebox {
             }
             _ => {}
         }
-        if matches!(b.phase, Phase::Playing | Phase::Loading) {
+        if b.clip.is_some() || matches!(b.phase, Phase::Playing | Phase::Loading) {
             b.quiet = None;
         } else if now - *b.quiet.get_or_insert(now) >= IDLE {
             return self.off();
         }
         if news {
             self.tell();
+        } else if now - b.told >= NEWS {
+            self.report(Vec::new());
         }
         let Some(b) = self.bot.as_mut().filter(|b| b.sounds() && now >= b.due) else { return };
-        let Some(stream) = &mut b.stream else { return };
         b.due = if now - b.due > LATE { now } else { b.due } + FRAME;
+        if let Some((_, clip, left)) = &mut b.clip {
+            *left -= 1;
+            match clip.next() {
+                Next::Frame(pcm) if *left > 0 => b.voice.say(&self.state, &b.me, &mut self.port, &pcm),
+                Next::Wait if *left > 0 => b.voice.seq += 1,
+                _ => {
+                    b.clip = None;
+                    // The song goes on from where it was, which nobody else knows.
+                    self.tell();
+                }
+            }
+            return;
+        }
+        let Some(stream) = &mut b.stream else { return };
         match stream.next() {
             Next::Frame(pcm) => {
                 b.voice.say(&self.state, &b.me, &mut self.port, &pcm);

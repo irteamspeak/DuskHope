@@ -94,7 +94,9 @@ Files from before version 0.4.0 are not in the list, but still count. Delete tho
 
 Servers hosted by [VoiceTeam](https://voiceteam.ir) can have a music bot that DJs call into their channel
 ([how it is used](client.md#music)). VoiceTeam gives each of its servers a key, and the server asks there every few
-minutes whether its plan has music. The search for songs is there, too. A server that you run yourself has no music bot.
+minutes whether its plan has music. The search for songs is there, too. It also asks there what the owner wants from the bot on
+the website, and says what the bot does: what plays, what waits, and, if the owner turned chat commands on, the messages in
+its channel that begin with `!`. A server that you run yourself has no music bot.
 
 A song may be 100 MiB, and 200 can wait. It is read from the disk while it plays, so a long one takes no more memory; one
 from a link is in the files folder until it is over. The bot sends each listener about 100 kbit/s, or about 20 to those with a slow

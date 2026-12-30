@@ -33,7 +33,7 @@ Uninstalling the app deletes all of it from a phone.
 
 - **Saved servers**: while the first screen is open, the app asks each of them whether it is there and how many people are online.
   They see your internet address, but not your name.
-- **voiceteam.ir**: the list of published sounds, and the music bot of servers hosted there, if you use it. The site sees your internet address.
+- **voiceteam.ir**: the list of published sounds, and the music bot of servers hosted there, if you use it. If the owner of such a server turned chat commands on for the bot, the site gets the messages in its channel that begin with `!`, with the name of who wrote them. The site sees your internet address.
 - **GitHub**: the app asks for the newest version. The app from Google Play does not.
 - **Links**: a picture behind a link is loaded only when you ask for it. That site then sees your internet address.
 
