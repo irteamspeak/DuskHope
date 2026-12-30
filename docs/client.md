@@ -66,7 +66,7 @@ is, so a door or a keyboard can still open the microphone. To set it by hand, tu
 automatically** in the settings under **Voice and sound**. Whoever had moved the marker before 0.9.3 keeps theirs.
 
 For push-to-talk, pick it in the settings under **Voice and sound**, then
-hold `` ` `` in the client window.
+hold `` ` `` in the client window, whatever you clicked last. Only behind a text that you are writing it is a character.
 
 **Keys that work in games too**, in the same place, are for while another app is in front: one to hold for
 push-to-talk, one that mutes the microphone and one that deafens. An F key can be used alone, a letter or

@@ -525,6 +525,7 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
     ),
     ("Set the marker automatically", "تنظیم خودکار نشانگر"),
     ("Sends only while you hold the ` key or the button.", "فقط وقتی کلید ` یا دکمه را نگه داری فرستاده می‌شود."),
+    ("To talk while a game or another app is in front, choose a key for “Hold to talk” below.", "برای حرف زدن وقتی بازی یا برنامهٔ دیگری جلوست، پایین‌تر برای «برای حرف زدن نگه دار» یک کلید انتخاب کن."),
     ("Sends all the time.", "همیشه فرستاده می‌شود."),
     ("Reduce background noise", "کاهش صدای محیط"),
     ("Turn it off to send music through your microphone.", "برای فرستادن موسیقی از میکروفون، خاموشش کن."),

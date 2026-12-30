@@ -69,6 +69,11 @@ fn margin(width: f32) -> f32 {
     if width < 520.0 { 16.0 } else { 28.0 }
 }
 
+/// The box for messages, in the channel or in a private talk.
+pub fn field(talk: Option<usize>) -> egui::Id {
+    egui::Id::unique(("composer", talk))
+}
+
 pub fn composer(ui: &mut Ui, s: &mut Session) {
     let skin = theme::skin(ui);
     let mut send = false;
@@ -78,7 +83,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
     let talk = s.talk;
     let to = talk.map(|i| s.talks[i].user);
     let files = talk.is_none();
-    let field_id = egui::Id::unique(("composer", talk));
+    let field_id = field(talk);
     // Nobody else is typing, so it is for the message.
     if s.editing.is_none() && ui.memory(|m| m.focused().is_none_or(|f| f == field_id)) {
         s.pasted.take_in(ui.ctx(), files);
