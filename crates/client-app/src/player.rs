@@ -215,20 +215,18 @@ fn hint(ui: &mut Ui, text: &str) {
 fn no_dj(ui: &mut Ui, s: &mut Session) {
     let me = s.users.get(&s.me).map(|u| (u.name.clone(), u.role));
     let c = skin(ui).muted;
-    match me {
+    let text = match me {
         Some((account, Role::Admin)) => {
             if theme::primary_button(ui, tr("Make me a DJ"), egui::vec2(ui.available_width(), 38.0), true).clicked() {
                 s.client.manage(Manage::SetDj { account, on: true });
             }
-            ui.add(egui::Label::new(RichText::new(tr("Only DJs control the music. You choose them in the menu of a person or under “Members and bans”.")).size(12.5).color(c)).wrap());
+            tr("Only DJs control the music.")
         }
-        // Without the bot there is no volume, and the card says who can bring it.
-        _ if s.player.music.is_none() => {
-            theme::section(ui, tr("Is this your server?"));
-            ui.add(egui::Label::new(RichText::new(tr("Open “Account” and use the admin key from the server's page on voiceteam.ir. Then you can make yourself a DJ here, and search for songs.")).size(12.5).color(c)).wrap());
-        }
-        _ => _ = ui.add(egui::Label::new(RichText::new(tr("Only DJs control the music. The volume above is yours alone.")).size(12.5).color(c)).wrap()),
-    }
+        // The card says that it takes a DJ.
+        _ if s.player.music.is_none() => tr("Your server? Use your admin key under “Account”."),
+        _ => tr("Only DJs control the music."),
+    };
+    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(c)).wrap());
 }
 
 /// A round button of the player. `on`: it is switched on.
@@ -289,8 +287,11 @@ fn now_playing(ui: &mut Ui, s: &mut Session, settings: &mut Settings, dj: bool, 
         Frame::new().fill(c.card).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(14.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(if other { tr("The bot from the website is here") } else { tr("Nothing is playing") }).font(theme::semibold(16.0)).color(c.text));
-            let text = if other { tr("It was started on voiceteam.ir and is controlled there, or with chat commands if they were turned on for it. After an update of this server, this panel controls it too.") } else if dj { tr("Pick a song under “Add songs”, or bring the bot into your channel first.") } else { tr("A DJ can bring the music bot into a channel.") };
-            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(c.subtle)).wrap());
+            // A DJ sees what to do from the button and the tabs.
+            let text = if other { Some(tr("Control it on voiceteam.ir.")) } else { (!dj).then(|| tr("A DJ can start it.")) };
+            if let Some(text) = text {
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(c.subtle)).wrap());
+            }
             if dj {
                 ui.add_space(4.0);
                 if theme::primary_button(ui, tr("Bring the bot here"), egui::vec2(ui.available_width(), 38.0), true).clicked() {
@@ -523,7 +524,7 @@ fn add(ui: &mut Ui, s: &mut Session, asks: &mut Vec<Ask>) {
         theme::section(ui, tr("Shared on this server"));
         files.into_iter().for_each(|f| pick(ui, &of_file(f), &s.sharer(f)));
     } else if p.found.is_none() {
-        hint(ui, if query.is_empty() { tr("Share an audio file in the chat, and it shows up here.") } else { tr("Press Enter to search") });
+        hint(ui, if query.is_empty() { tr("Audio files from the chat show up here") } else { tr("Press Enter to search") });
     }
 }
 
@@ -572,7 +573,7 @@ fn keep(ui: &mut Ui, s: &mut Session, asks: &mut Vec<Ask>) {
     if p.music.as_ref().is_none_or(|m| m.songs.is_empty()) {
         return;
     }
-    let r = theme::icon_field(ui, icon::PLAYLIST, &mut p.list_name, tr("Save the queue as a playlist: its name"), false);
+    let r = theme::icon_field(ui, icon::PLAYLIST, &mut p.list_name, tr("Save the queue as…"), false);
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !p.list_name.trim().is_empty() {
         asks.push(Ask::Keep(std::mem::take(&mut p.list_name)));
     }
@@ -581,7 +582,8 @@ fn keep(ui: &mut Ui, s: &mut Session, asks: &mut Vec<Ask>) {
 fn lists(ui: &mut Ui, p: &mut Player, asks: &mut Vec<Ask>) {
     let c = skin(ui);
     if p.shelf.lists.is_empty() {
-        return hint(ui, tr("No playlists yet. Fill the queue, then save it here under a name."));
+        let empty = p.music.as_ref().is_none_or(|m| m.songs.is_empty());
+        return hint(ui, if empty { tr("Fill the queue to save it as a playlist") } else { tr("No playlists yet") });
     }
     for l in &p.shelf.lists {
         ui.push_id(&l.name, |ui| {

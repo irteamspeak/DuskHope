@@ -132,7 +132,6 @@ pub fn is_bot(name: &str) -> bool {
 pub fn remote(ui: &mut Ui, query: &mut String, client: &Client) {
     ui.add_space(14.0);
     theme::section(ui, tr("Or use chat commands"));
-    paragraph(ui, tr("Everyone sees these messages."));
     let r = theme::icon_field(ui, icon::MUSIC_NOTES, query, tr("Song, artist or link"), false);
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.horizontal(|ui| {
@@ -522,7 +521,7 @@ impl Music {
                 let text = match &mine {
                     Some(s) if !s.premium => trf("Music needs the Premium plan on “{}”.", &[&s.name]),
                     Some(s) => trf("Start “{}” on voiceteam.ir first.", &[&s.name]),
-                    None if self.dj_refused => tr("Your DJ role could not be confirmed. Music needs a VoiceTeam server with the Premium plan.").into(),
+                    None if self.dj_refused => tr("Music needs a VoiceTeam server with the Premium plan.").into(),
                     None => tr("To play songs, ask an admin for the DJ role.").into(),
                 };
                 paragraph(ui, &text);
