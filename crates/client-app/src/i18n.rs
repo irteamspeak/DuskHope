@@ -519,6 +519,11 @@ const PERSIAN_TEXTS: &[(&str, &str)] = &[
         "Sends when you are louder than the marker. Drag it just above your background noise.",
         "وقتی صدایت از نشانگر بلندتر باشد فرستاده می‌شود. نشانگر را کمی بالاتر از صدای محیط بگذار.",
     ),
+    (
+        "Sends when you are louder than the background noise. The marker follows it by itself.",
+        "وقتی صدایت از صدای محیط بلندتر باشد فرستاده می‌شود. نشانگر خودش با صدای محیط جابه‌جا می‌شود.",
+    ),
+    ("Set the marker automatically", "تنظیم خودکار نشانگر"),
     ("Sends only while you hold the ` key or the button.", "فقط وقتی کلید ` یا دکمه را نگه داری فرستاده می‌شود."),
     ("Sends all the time.", "همیشه فرستاده می‌شود."),
     ("Reduce background noise", "کاهش صدای محیط"),

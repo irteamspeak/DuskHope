@@ -10,6 +10,7 @@ mod dusk_people_e2e;
 mod level;
 mod link;
 mod mixer;
+mod noise;
 mod permission;
 #[cfg(target_os = "linux")]
 pub mod portal;
@@ -418,6 +419,10 @@ struct Shared {
     level: AtomicU32,
     /// f32 bits: VAD threshold (linear RMS).
     vad_threshold: AtomicU32,
+    /// f32 bits: the same, found from the background noise.
+    noise_threshold: AtomicU32,
+    /// The second one counts.
+    vad_auto: AtomicBool,
     transmitting: AtomicBool,
     udp_ok: AtomicBool,
     /// We hold the TeamSpeak server group "DJ".
@@ -502,6 +507,8 @@ fn new_shared() -> Arc<Shared> {
         tell_muted: tokio::sync::Notify::new(),
         level: AtomicU32::new(0),
         vad_threshold: AtomicU32::new(0.015f32.to_bits()),
+        noise_threshold: AtomicU32::new(noise::Noise::default().threshold().to_bits()),
+        vad_auto: AtomicBool::new(true),
         transmitting: AtomicBool::new(false),
         udp_ok: AtomicBool::new(false),
         dj: AtomicBool::new(false),
@@ -524,6 +531,11 @@ fn new_shared() -> Arc<Shared> {
 }
 
 impl Shared {
+    fn vad_threshold(&self) -> f32 {
+        let from = if self.vad_auto.load(Ordering::Relaxed) { &self.noise_threshold } else { &self.vad_threshold };
+        f32::from_bits(from.load(Ordering::Relaxed))
+    }
+
     /// Something changed that the UI shows.
     fn look(&self) {
         self.watcher.get().into_iter().for_each(thread::Thread::unpark);
@@ -1170,11 +1182,16 @@ impl Client {
     pub fn deafened(&self) -> bool {
         self.shared.deafened.load(Ordering::Relaxed)
     }
-    pub fn set_vad_threshold(&self, rms: f32) {
-        self.shared.vad_threshold.store(rms.to_bits(), Ordering::Relaxed);
+    /// `None` follows the background noise.
+    pub fn set_vad_threshold(&self, rms: Option<f32>) {
+        if let Some(rms) = rms {
+            self.shared.vad_threshold.store(rms.to_bits(), Ordering::Relaxed);
+        }
+        self.shared.vad_auto.store(rms.is_none(), Ordering::Relaxed);
     }
+    /// The one that counts now.
     pub fn vad_threshold(&self) -> f32 {
-        f32::from_bits(self.shared.vad_threshold.load(Ordering::Relaxed))
+        self.shared.vad_threshold()
     }
     /// Linear RMS of the microphone (0..1) for a level meter.
     pub fn input_level(&self) -> f32 {
@@ -1529,6 +1546,8 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
     let mut cleaner = clean::Cleaner::new(played);
     let (mut leveler, mut ceiling) = (level::Leveler::default(), level::Leveler::default());
 
+    let mut noise = noise::Noise::default();
+
     let mut seq: u64 = 0;
     let mut hangover = 0u32;
     let mut was_transmitting = false;
@@ -1558,13 +1577,15 @@ fn encode_loop(frames: Receiver<Vec<f32>>, played: Receiver<Vec<f32>>, mut sink:
         let mic_open = mic.as_ref().is_some_and(|frame| {
             let level = rms(frame);
             sh.level.store(level.to_bits(), Ordering::Relaxed);
+            noise.hear(level);
+            sh.noise_threshold.store(noise.threshold().to_bits(), Ordering::Relaxed);
             let open = match sh.mode.load(Ordering::Relaxed) {
                 0 => {
                     silent_for = if level < SILENCE { silent_for.saturating_add(1) } else { 0 };
                     silent_for <= 15
                 }
                 1 => {
-                    if level > f32::from_bits(sh.vad_threshold.load(Ordering::Relaxed)) {
+                    if level > sh.vad_threshold() {
                         hangover = 15; // 300 ms tail so word endings are not clipped
                     }
                     let on = hangover > 0;

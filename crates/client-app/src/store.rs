@@ -159,7 +159,9 @@ pub struct Settings {
     pub mic_mode: MicMode,
     /// Keys that work while another app is in front.
     pub keys: crate::hotkeys::Keys,
-    /// How loud one has to be to be sent with [`MicMode::Vad`].
+    /// Find out from the background noise how loud one has to be to be sent with [`MicMode::Vad`].
+    pub mic_auto: bool,
+    /// How loud that is otherwise.
     pub mic_marker: f32,
     /// Hear everyone in the channel from their own direction.
     pub directions: bool,
@@ -191,6 +193,7 @@ impl Default for Settings {
             audio: Default::default(),
             mic_mode: MicMode::Vad,
             keys: Default::default(),
+            mic_auto: true,
             mic_marker: 0.015,
             directions: false,
             overlay: false,
@@ -227,6 +230,7 @@ impl Settings {
     fn read(text: &str) -> Self {
         let Ok(Value::Object(saved)) = serde_json::from_str(text) else { return Self::default() };
         let Ok(Value::Object(mut good)) = serde_json::to_value(Self::default()) else { return Self::default() };
+        let older = !saved.contains_key("mic_auto");
         for (name, value) in saved {
             let mut with = good.clone();
             with.insert(name.clone(), value);
@@ -235,7 +239,12 @@ impl Settings {
                 Err(e) => tracing::warn!("ignoring the saved setting {name}: {e}"),
             }
         }
-        serde_json::from_value(Value::Object(good)).unwrap_or_default()
+        let mut settings: Self = serde_json::from_value(Value::Object(good)).unwrap_or_default();
+        if older {
+            // Whoever moved the marker, before it could move by itself, wants it there.
+            settings.mic_auto = settings.mic_marker == Self::default().mic_marker;
+        }
+        settings
     }
 
     /// Block somebody on a server, or no longer.
@@ -253,7 +262,12 @@ impl Settings {
     pub fn apply_all(&self, client: &Client) {
         client.set_audio(self.audio.clone());
         client.set_mode(self.mic_mode);
-        client.set_vad_threshold(self.mic_marker);
+        client.set_vad_threshold(self.marker());
+    }
+
+    /// Where the marker was put by hand.
+    fn marker(&self) -> Option<f32> {
+        (!self.mic_auto).then_some(self.mic_marker)
     }
 
     /// Tell a connection what is different from `before`.
@@ -262,7 +276,7 @@ impl Settings {
             client.set_audio(self.audio.clone());
         }
         client.set_mode(self.mic_mode);
-        client.set_vad_threshold(self.mic_marker);
+        client.set_vad_threshold(self.marker());
     }
 }
 
@@ -381,6 +395,23 @@ mod tests {
         assert_eq!(Settings::read("{ half a fi"), Settings::default());
         let mine = Settings { mic_mode: MicMode::Ptt, mic_marker: 0.05, ..Default::default() };
         assert_eq!(Settings::read(&serde_json::to_string(&mine).unwrap()), mine);
+    }
+
+    #[test]
+    fn a_marker_that_was_moved_stays_there() {
+        assert!(Settings::read("{}").mic_auto);
+        let read = |s: &Settings, older: bool| {
+            let mut saved = serde_json::to_value(s).unwrap();
+            if older {
+                saved.as_object_mut().unwrap().remove("mic_auto");
+            }
+            Settings::read(&saved.to_string())
+        };
+        assert!(read(&Settings::default(), true).mic_auto);
+        let moved = Settings { mic_marker: 0.03, ..Default::default() };
+        assert_eq!(read(&moved, true).marker(), Some(0.03));
+        // They turned it on later.
+        assert_eq!(read(&moved, false).marker(), None);
     }
 
     #[test]

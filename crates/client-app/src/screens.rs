@@ -510,6 +510,9 @@ fn screens() {
         if !fa {
             measure(&mut screen, app, "settings");
         }
+        app.panels.settings.mic_auto = false;
+        shot(&mut screen, app, "settings-marker", None);
+        app.panels.settings.mic_auto = true;
         for (page, n) in [(Section::App, "settings-app"), (Section::About, "settings-about")] {
             app.panels.page = Some(page);
             shot(&mut screen, app, n, None);
