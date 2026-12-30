@@ -9,6 +9,7 @@
 | `crates/audio` | resampling and limiting, for the music bot and the client |
 | `crates/client-core` | UI-free engine: cpal audio, Opus, jitter buffer, stereo mixer (3D hook), networking |
 | `crates/client-app` | egui client: Windows, Linux, macOS, Android |
+| `web` | web app for iPhone, without a build step: see [web](web.md) |
 | `bench` | load generator and script behind the README's comparison, see [bench](../bench/README.md) |
 
 ## Design notes

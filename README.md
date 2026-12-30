@@ -21,6 +21,8 @@ From the [Releases page](https://github.com/irteamspeak/DuskHope/releases):
 | macOS 12.3 or newer, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack, move DuskHope to Applications and open it; unsigned, so allow it under Privacy & Security |
 | Android arm64 | `DuskHope-android-arm64.apk` | sideload |
 
+For iPhone there is a [web app](web/), for servers at VoiceTeam. It is not online yet: [docs/web.md](docs/web.md).
+
 To try it on one machine: start a server, connect to `localhost:7878`, then open a second client
 (with `DUSKHOPE_CONFIG_DIR=/tmp/second`, or it shows the first one) under another name. Use headphones. More in [docs/client.md](docs/client.md).
 
@@ -93,7 +95,8 @@ It sends 1 to 2% less for the same voice.
 were of a DuskHope that sent about 15% more than TeamSpeak. Servers and apps from before the shorter voice packets
 go on working with newer ones, but the server sends such an app as much as before.
 
-**Where it does less:** four fixed roles instead of TeamSpeak's fine-grained permissions, and no iOS client.
+**Where it does less:** four fixed roles instead of TeamSpeak's fine-grained permissions, and on iPhone only a
+[web app](docs/web.md).
 
 **Not measured:** latency, audio quality, chat, file transfer, the client apps, more than 30 clients,
 TeamSpeak 6, and TeamSpeak with unencrypted voice (the test clients always encrypt). Method and raw
