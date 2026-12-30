@@ -273,27 +273,83 @@ impl Avatar {
     }
 }
 
-/// Of this many pixels together, those that are not on screen go.
-const MAX_KEPT: u64 = 6 << 20;
+/// So many pixels of faces that are not on screen stay, for when they come back: the mouths of ten people who talk, or
+/// a large one that blinks. To draw one anew takes less than a millisecond, or a few when it is very large.
+const MAX_HIDDEN: u64 = 1 << 19;
+/// A larger one than this is not drawn anew at every step while its size changes, as with the window.
+const LARGE: u32 = 256;
+/// How long its size has to stay the same, in seconds. Until then the one before is stretched.
+const STILL: f64 = 0.15;
 
-type Kept = HashMap<(Avatar, u32, Mood), (TextureHandle, u64)>;
+struct Kept {
+    texture: TextureHandle,
+    /// The last pass that it was on screen.
+    seen: u64,
+}
+
+#[derive(Default)]
+struct Cache {
+    all: HashMap<(Avatar, u32, Mood), Kept>,
+    /// The size that a large one is to get, and since when.
+    next: Option<(u32, f64)>,
+}
+
+impl Cache {
+    /// The same face in another size, if it was on screen just now.
+    fn before(&mut self, avatar: &Avatar, mood: Mood, now: u64) -> Option<&mut Kept> {
+        self.all.iter_mut().find(|((a, _, m), k)| k.seen + 1 >= now && *m == mood && a == avatar).map(|(_, k)| k)
+    }
+
+    /// Once a large one has another size, those in the sizes before are of no use.
+    fn forget_other_sizes(&mut self, avatar: &Avatar, side: u32, now: u64) {
+        if side > LARGE {
+            self.all.retain(|(a, s, _), k| k.seen >= now || *s <= LARGE || *s == side || a != avatar);
+        }
+    }
+
+    /// The ones not seen for the longest time go first.
+    fn forget_some(&mut self, now: u64) {
+        let mut hidden: Vec<_> = self.all.iter().filter(|(_, k)| k.seen + 1 < now).map(|(key, k)| (k.seen, key.clone())).collect();
+        let mut pixels: u64 = hidden.iter().map(|(_, (_, side, _))| u64::from(*side).pow(2)).sum();
+        hidden.sort_by_key(|(seen, _)| *seen);
+        for (_, key) in hidden {
+            if pixels <= MAX_HIDDEN {
+                return;
+            }
+            pixels -= u64::from(key.1).pow(2);
+            self.all.remove(&key);
+        }
+    }
+}
 
 fn texture(ctx: &egui::Context, avatar: &Avatar, side: u32, mood: Mood) -> Option<TextureHandle> {
-    let kept = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Kept>>>(egui::Id::unique("avatars")).clone());
-    let mut kept = kept.lock();
-    let now = ctx.cumulative_pass_nr();
+    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(egui::Id::unique("avatars")).clone());
+    let mut cache = cache.lock();
+    // Other windows count their own.
+    let now = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let key = (avatar.clone(), side, mood);
-    if let Some((texture, seen)) = kept.get_mut(&key) {
-        *seen = now;
-        return Some(texture.clone());
+    if let Some(kept) = cache.all.get_mut(&key) {
+        kept.seen = now;
+        return Some(kept.texture.clone());
+    }
+    if side > LARGE && cache.before(avatar, mood, now).is_some() {
+        let time = ctx.input(|i| i.time);
+        let since = cache.next.filter(|(s, _)| *s == side).map_or(time, |(_, since)| since);
+        let left = since + STILL - time;
+        cache.next = (left > 0.0).then_some((side, since));
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            let before = cache.before(avatar, mood, now)?;
+            before.seen = now;
+            return Some(before.texture.clone());
+        }
     }
     let drawn = avatar.draw(side, mood)?;
-    if kept.keys().map(|(_, s, _)| u64::from(*s).pow(2)).sum::<u64>() > MAX_KEPT {
-        kept.retain(|_, (_, seen)| *seen + 1 >= now);
-    }
     let image = ColorImage::from_rgba_premultiplied([side as usize; 2], drawn.data());
     let texture = ctx.load_texture("avatar", image, egui::TextureOptions::LINEAR);
-    kept.insert(key, (texture.clone(), now));
+    cache.forget_other_sizes(avatar, side, now);
+    cache.forget_some(now);
+    cache.all.insert(key, Kept { texture: texture.clone(), seen: now });
     Some(texture)
 }
 
@@ -504,6 +560,35 @@ mod tests {
             let seen: Vec<_> = moods.map(|m| a.draw(72, m).unwrap().data().to_vec()).collect();
             assert!(seen.windows(2).all(|w| w[0] != w[1]), "mouth {n}");
         }
+    }
+
+    /// What all textures together take, and how many times one was drawn.
+    fn shown(sizes: impl Iterator<Item = f32>, wait: f64) -> (usize, usize) {
+        let ctx = egui::Context::default();
+        let a = Avatar::of("Amir");
+        let mut drawn = std::collections::HashSet::new();
+        for (n, side) in sizes.enumerate() {
+            let input = egui::RawInput { time: Some(n as f64 * wait), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| a.paint(ui, Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(side)), Mood::Still));
+            out.textures_delta.clear();
+            drawn.extend(ctx.tex_manager().read().allocated().filter(|(_, t)| t.name == "avatar").map(|(id, _)| *id));
+        }
+        let manager = ctx.tex_manager();
+        let bytes = manager.read().allocated().filter(|(_, t)| t.name == "avatar").map(|(_, t)| t.bytes_used()).sum();
+        (bytes, drawn.len())
+    }
+
+    #[test]
+    fn a_window_that_changes_its_size_leaves_nothing_behind() {
+        // Only the one on screen.
+        let most = 800 * 800 * 4;
+        // As when it is dragged: 60 times a second, and then it stays.
+        let drag = (0..200).map(|n| 500.0 + n as f32).chain(std::iter::repeat_n(800.0, 20));
+        let (bytes, drawn) = shown(drag, 1.0 / 60.0);
+        assert!(bytes <= most && drawn == 2, "{bytes} bytes, drawn {drawn} times");
+        // Slowly, so that each is drawn.
+        let (bytes, drawn) = shown((0..100).flat_map(|n| [600.0 + 2.0 * n as f32; 2]), 0.2);
+        assert!(bytes <= most && drawn > 90, "{bytes} bytes, drawn {drawn} times");
     }
 
     #[test]
