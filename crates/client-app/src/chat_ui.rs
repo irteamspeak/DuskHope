@@ -23,7 +23,7 @@ use crate::{
     pictures::{is_picture, shown, Look, Pictures, Source},
     session::{ChatLine, Question, Session},
     session_ui::file_row,
-    theme::{self, TEXT},
+    theme::{self, base},
 };
 
 /// Messages by the same person within this time share one header.
@@ -183,7 +183,7 @@ pub fn composer(ui: &mut Ui, s: &mut Session) {
                         }
                     });
                 let ready = (!input.trim().is_empty() || with) && (!with || pasted.ready()) && message::outgoing(kind, reply.as_ref(), input).len() <= max;
-                let (fill, ink) = if ready { (skin.text, theme::INK) } else { (skin.card, skin.muted) };
+                let (fill, ink) = if ready { (skin.text, skin.bg) } else { (skin.card, skin.muted) };
                 let button = theme::Block { icon: Some(icon::ARROW_UP), text: "", name: tr("Send"), fill, ink, size: 15.0 };
                 let place = row.with_min_x(row.right() - TALL);
                 // It is not in the field.
@@ -695,7 +695,7 @@ pub fn viewer(ctx: &egui::Context, s: &mut Session) {
         }
         ui.horizontal(|ui| {
             if let Some(f) = &file {
-                if ui.button(theme::with_icon(icon::DOWNLOAD_SIMPLE, tr("Download"), 13.5, TEXT)).clicked() {
+                if ui.button(theme::with_icon(icon::DOWNLOAD_SIMPLE, tr("Download"), 13.5, base().text)).clicked() {
                     files::save(ctx, f.clone());
                     close = true;
                 }

@@ -218,7 +218,7 @@ pub fn name(bytes: &[u8]) -> String {
     Sha256::digest(bytes)[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a server gets of a picture that the user chose: a square of a person, or a banner three times as wide as it is
+/// What a server gets of a picture that the user chose: a square of a person or itself, or a banner three times as wide as it is
 /// high. Without anything else that was in the file, like the place where it was taken.
 pub fn for_server(path: &std::path::Path, banner: bool, limit: u64) -> Result<Vec<u8>, String> {
     const TOO_LARGE: &str = "the picture is too large";

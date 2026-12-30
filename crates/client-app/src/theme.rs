@@ -1,39 +1,23 @@
 //! Colors, fonts and the small set of widgets every screen is built from.
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use crate::{bidi, i18n, mirror};
 use egui_phosphor::regular as ph;
+use serde::{Deserialize, Serialize};
 use eframe::egui::{
     self, text::LayoutJob, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, Galley, Rect, Response, Sense, Shape, Stroke,
     Ui, Vec2, WidgetInfo, Role,
 };
 
-// One rule: orange is where we are, grey is everywhere else. What is chosen, or is the main thing to do, is white;
-// green, yellow and red only ever tell a state, and never without a sign or a word. Text has a contrast of at least
-// 4.5 on every surface (a test looks after that).
-pub const BG: Color32 = hex(0x1b1b1d);
-pub const PANEL: Color32 = hex(0x28282b);
-pub const CARD: Color32 = hex(0x333337);
-pub const CARD_HOVER: Color32 = hex(0x3f3f44);
-/// While the pointer holds it down.
-pub const PRESSED: Color32 = hex(0x242427);
-/// Around what has no color of its own, like an empty checkbox.
-pub const OUTLINE: Color32 = hex(0x8c8c92);
-/// The orange of [`CORAL`], light enough to be read on grey.
-pub const ACCENT: Color32 = hex(0xff8a6b);
-/// Behind light text.
-pub const ACCENT_DEEP: Color32 = hex(0x7a2e1a);
-/// On [`CORAL`], [`ACCENT`] and white.
+// One rule: orange is where we are, grey is everywhere else. What is chosen, or is the main thing to do, has the
+// color of the text; green, yellow and red only ever tell a state, and never without a sign or a word. Text has a
+// contrast of at least 4.5 on every surface (a test looks after that).
+
+/// On [`CORAL`] and white.
 pub const INK: Color32 = hex(0x1d1210);
-pub const GREEN: Color32 = hex(0x7fd6a6);
-pub const AMBER: Color32 = hex(0xf2c265);
-pub const TEXT: Color32 = hex(0xf2f2f3);
-pub const SUBTLE: Color32 = hex(0xd4d4d8);
-pub const MUTED: Color32 = hex(0xb3b3b8);
-pub const DANGER: Color32 = hex(0xff96a4);
-/// Behind light text.
-pub const DANGER_DEEP: Color32 = hex(0x9c2436);
+/// Behind the light text of [`NIGHT`], whatever the look.
+const DANGER_DEEP: Color32 = hex(0x9c2436);
 
 /// Of the corners of most things. Whatever is not much higher than a button is round at its ends with that.
 pub const ROUND: u8 = 18;
@@ -46,7 +30,7 @@ pub const PILL: u8 = 255;
 pub const HEADER: f32 = 54.0;
 
 /// The colors of a surface and of what lies on it. A part of the screen puts one on with [`Skin::wear`], and
-/// the widgets in it ask for it with [`skin`]. Everything else, with all menus and dialogs, has [`NIGHT`].
+/// the widgets in it ask for it with [`skin`]. Everything else, with all menus and dialogs, has [`base`].
 #[derive(Debug)]
 pub struct Skin {
     pub bg: Color32,
@@ -72,27 +56,106 @@ const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-/// Behind everything, and the usual one.
+/// Behind everything, in the dark.
 pub static NIGHT: Skin = Skin {
-    bg: BG,
-    panel: PANEL,
-    card: CARD,
-    hover: CARD_HOVER,
-    pressed: PRESSED,
+    bg: hex(0x1b1b1d),
+    panel: hex(0x28282b),
+    card: hex(0x333337),
+    hover: hex(0x3f3f44),
+    pressed: hex(0x242427),
     line: hex(0x3a3a3f),
-    outline: OUTLINE,
-    accent: ACCENT,
-    marked: ACCENT_DEEP,
-    green: GREEN,
-    amber: AMBER,
-    danger: DANGER,
-    text: TEXT,
-    subtle: SUBTLE,
-    muted: MUTED,
+    outline: hex(0x8c8c92),
+    // The orange of `CORAL`, light enough to be read on grey.
+    accent: hex(0xff8a6b),
+    marked: hex(0x7a2e1a),
+    green: hex(0x7fd6a6),
+    amber: hex(0xf2c265),
+    danger: hex(0xff96a4),
+    text: hex(0xf2f2f3),
+    subtle: hex(0xd4d4d8),
+    muted: hex(0xb3b3b8),
 };
 
-/// A surface on [`NIGHT`], like that of the chat: what is in it is darker, not lighter.
-pub static SLATE: Skin = Skin { bg: PANEL, panel: BG, ..NIGHT };
+/// The same in the light: white surfaces on grey.
+pub static DAY: Skin = Skin {
+    bg: hex(0xe9e9ed),
+    panel: hex(0xffffff),
+    card: hex(0xe7e7eb),
+    hover: hex(0xdadadf),
+    pressed: hex(0xd0d0d6),
+    line: hex(0xdcdce1),
+    outline: hex(0x75757c),
+    accent: hex(0x9c2f0e),
+    marked: hex(0xffcdbb),
+    green: hex(0x0b6238),
+    amber: hex(0x704600),
+    danger: hex(0xa81230),
+    text: hex(0x1b1b1d),
+    subtle: hex(0x39393e),
+    muted: hex(0x535359),
+};
+
+/// A surface on the usual one, like that of the chat: what is in it looks sunk in, not raised.
+static NIGHT_SLATE: Skin = Skin { bg: NIGHT.panel, panel: NIGHT.bg, ..NIGHT };
+static DAY_SLATE: Skin = Skin { bg: DAY.panel, panel: DAY.bg, ..DAY };
+
+/// What the sheet of a phone has on: in the light what lies on the usual one would hardly be seen.
+pub fn sheet() -> &'static Skin {
+    if LIGHT.get() { &DAY_SLATE } else { &NIGHT }
+}
+
+/// What the user chose.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Look {
+    #[default]
+    Dark,
+    Light,
+    /// As the computer or phone.
+    System,
+}
+
+thread_local! {
+    /// Only one thread draws.
+    static LIGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The usual one.
+pub fn base() -> &'static Skin {
+    if LIGHT.get() { &DAY } else { &NIGHT }
+}
+
+pub fn slate() -> &'static Skin {
+    if LIGHT.get() { &DAY_SLATE } else { &NIGHT_SLATE }
+}
+
+/// The orange of what is filled with it, like a switch that is on. [`Skin::accent`] is for text and signs.
+pub fn lit() -> Color32 {
+    if LIGHT.get() { CORAL.bg } else { NIGHT.accent }
+}
+
+/// To be called before every frame: the user may choose another look, and the system may change its own.
+pub fn follow(ctx: &egui::Context, look: Look) {
+    let (wanted, light) = match look {
+        Look::Dark => (egui::ThemePreference::Dark, false),
+        Look::Light => (egui::ThemePreference::Light, true),
+        Look::System => (egui::ThemePreference::System, ctx.system_theme() == Some(egui::Theme::Light)),
+    };
+    // The frame of the window goes along.
+    if ctx.options(|o| o.theme_preference) != wanted {
+        ctx.set_theme(wanted);
+        ctx.request_repaint();
+    }
+    if LIGHT.replace(light) != light {
+        dress(ctx);
+        ctx.request_repaint();
+    }
+}
+
+/// The colors of what is drawn from now on. egui has a set for the dark and one for the light: both are ours.
+fn dress(ctx: &egui::Context) {
+    let v = visuals(base());
+    ctx.all_styles_mut(|s| s.visuals = v.clone());
+}
 
 /// Where we are: our channel, and on the first screen ourselves. All that lies on it is dark.
 pub static CORAL: Skin = Skin {
@@ -123,7 +186,7 @@ impl Skin {
 /// What a part of the screen has on.
 pub fn skin(ui: &Ui) -> &'static Skin {
     let fill = ui.visuals().panel_fill;
-    [&SLATE, &CORAL].into_iter().find(|s| s.panel == fill).unwrap_or(&NIGHT)
+    [slate(), &CORAL].into_iter().find(|s| s.panel == fill).unwrap_or(base())
 }
 
 fn semibold_family() -> FontFamily {
@@ -195,7 +258,7 @@ fn fonts() -> egui::FontDefinitions {
 }
 
 fn visuals(c: &Skin) -> egui::Visuals {
-    let mut v = egui::Visuals::dark();
+    let mut v = if LIGHT.get() { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = c.panel;
     v.window_fill = c.panel;
     v.window_stroke = Stroke::new(1.0, c.line);
@@ -226,12 +289,9 @@ fn visuals(c: &Skin) -> egui::Visuals {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    // All colors here are for the dark. On a computer set to light, egui would take its own light ones for the rest,
-    // and the window its light frame.
     ctx.set_theme(egui::Theme::Dark);
-    let v = visuals(&NIGHT);
+    dress(ctx);
     ctx.all_styles_mut(|s| {
-        s.visuals = v.clone();
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.interact_size.y = 32.0;
@@ -336,7 +396,7 @@ pub fn paint_face(ui: &Ui, rect: Rect, name: &str, voice: Voice) {
         Voice::Off if orange => (hex(0xff9579), INK),
         Voice::Off => (hex(0x808087), INK),
         Voice::Quiet if orange => (Color32::WHITE, INK),
-        Voice::Quiet => (hex(0xdcdcdf), INK),
+        Voice::Quiet => (if LIGHT.get() { hex(0xc6c6cd) } else { hex(0xdcdcdf) }, INK),
         Voice::Talking if orange => (INK, Color32::WHITE),
         Voice::Talking => (CORAL.bg, INK),
     };
@@ -592,7 +652,7 @@ pub fn focus_ring(ctx: &egui::Context) {
     // In two colors: one of them can be seen, whatever is behind it.
     let rect = resp.rect.intersect(resp.interact_rect);
     let round = CornerRadius::same(24);
-    paint.rect_stroke(rect, round, Stroke::new(4.0, BG), egui::StrokeKind::Inside);
+    paint.rect_stroke(rect, round, Stroke::new(4.0, NIGHT.bg), egui::StrokeKind::Inside);
     paint.rect_stroke(rect, round, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
 }
 
@@ -609,7 +669,9 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
     ui.scope(|ui| {
         let v = ui.visuals_mut();
         v.widgets.inactive.bg_fill = c.outline;
-        v.selection.bg_fill = c.accent;
+        // On orange that is dark.
+        let filled = if std::ptr::eq(c, &CORAL) { c.accent } else { lit() };
+        v.selection.bg_fill = filled;
         // Or its colored part goes further than the handle, by as much as this.
         v.widgets.inactive.corner_radius = CornerRadius::same(2);
         ui.spacing_mut().interact_size.y = 24.0;
@@ -624,7 +686,7 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
         // Its handle has the color of the rail. Ours lies on top, in the same place.
         let round = r.rect.height() / 2.5;
         let x = egui::lerp(r.rect.x_range().shrink(round), ((*value - from) / (to - from)).clamp(0.0, 1.0));
-        let edge = if r.hovered() || r.dragged() { Stroke::new(3.0, c.accent) } else { Stroke::NONE };
+        let edge = if r.hovered() || r.dragged() { Stroke::new(3.0, filled) } else { Stroke::NONE };
         ui.painter().circle(egui::pos2(x, r.rect.center().y), round, c.text, edge);
         r
     })
@@ -670,7 +732,11 @@ pub fn primary_button(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> Res
 
 /// The main thing to do, where it can't be taken back.
 pub fn danger_button(ui: &mut Ui, text: impl Into<egui::WidgetText>, size: Vec2) -> Response {
-    ui.add_sized(size, egui::Button::new(text).fill(DANGER_DEEP).stroke(Stroke::NONE))
+    ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = Some(NIGHT.text);
+        ui.add_sized(size, egui::Button::new(text).fill(DANGER_DEEP).stroke(Stroke::NONE))
+    })
+    .inner
 }
 
 /// For a popup that is a form and not a menu: its buttons look like buttons.
@@ -815,7 +881,7 @@ pub fn text_box(
 
 /// Around menus and dialogs.
 pub fn menu_frame() -> egui::Frame {
-    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, CARD_HOVER)).corner_radius(CornerRadius::same(24)).shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) }).inner_margin(16.0)
+    egui::Frame::new().fill(base().panel).stroke(Stroke::new(1.0, base().hover)).corner_radius(CornerRadius::same(24)).shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(if LIGHT.get() { 50 } else { 110 }) }).inner_margin(16.0)
 }
 
 /// Small heading above a group of things.
@@ -847,17 +913,31 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// egui follows the system, and has a second set of colors for a light one.
+    /// egui follows the system by itself, and has colors of its own for both.
     #[test]
-    fn looks_the_same_on_a_light_system() {
+    fn looks_as_the_user_chose() {
+        use egui::Theme::{Dark, Light};
         let ctx = egui::Context::default();
         apply(&ctx);
-        for system in [egui::Theme::Light, egui::Theme::Dark] {
+        let on = |system| egui::RawInput { system_theme: system, ..Default::default() };
+        for (look, system, light) in [
+            (Look::Dark, Some(Light), false),
+            (Look::Light, Some(Dark), true),
+            (Look::System, Some(Light), true),
+            (Look::System, Some(Dark), false),
+            (Look::System, None, false),
+            (Look::Light, None, true),
+            (Look::Dark, None, false),
+        ] {
+            // What the system has is known once a frame has begun.
+            ctx.run_ui(on(system), |_| {}).textures_delta.clear();
+            follow(&ctx, look);
             let mut seen = false;
-            let mut out = ctx.run_ui(egui::RawInput { system_theme: Some(system), ..Default::default() }, |ui| {
-                let v = ui.visuals();
-                assert!(v.dark_mode, "{system:?}");
-                assert_eq!((v.override_text_color, v.panel_fill, v.widgets.inactive.weak_bg_fill), (Some(TEXT), PANEL, CARD), "{system:?}");
+            let mut out = ctx.run_ui(on(system), |ui| {
+                let (v, c) = (ui.visuals(), if light { &DAY } else { &NIGHT });
+                assert_eq!(v.dark_mode, !light, "{look:?} on {system:?}");
+                assert_eq!((v.override_text_color, v.panel_fill, v.widgets.inactive.weak_bg_fill), (Some(c.text), c.panel, c.card), "{look:?} on {system:?}");
+                assert!(std::ptr::eq(skin(ui), c));
                 seen = true;
             });
             out.textures_delta.clear();
@@ -867,7 +947,7 @@ mod tests {
 
     #[test]
     fn everything_can_be_read() {
-        for s in [&NIGHT, &SLATE, &CORAL] {
+        for s in [&NIGHT, &NIGHT_SLATE, &DAY, &DAY_SLATE, &CORAL] {
             for on in [s.bg, s.panel, s.card, s.hover, s.pressed] {
                 for text in [s.text, s.subtle, s.muted, s.accent, s.green, s.amber, s.danger] {
                     assert!(contrast(text, on) >= 4.5, "{text:?} on {on:?}: {}", contrast(text, on));
@@ -876,13 +956,13 @@ mod tests {
             assert!(contrast(s.text, s.marked) >= 4.5);
             assert!([s.bg, s.panel].iter().all(|on| contrast(s.outline, *on) >= 3.0));
         }
-        assert!(contrast(TEXT, DANGER_DEEP) >= 4.5);
-        assert!([CORAL.bg, ACCENT, Color32::WHITE].iter().all(|on| contrast(INK, *on) >= 4.5));
+        assert!(contrast(NIGHT.text, DANGER_DEEP) >= 4.5);
+        assert!([CORAL.bg, Color32::WHITE].iter().all(|on| contrast(INK, *on) >= 4.5));
     }
 
     #[test]
     fn colors_of_messages_can_be_read() {
-        for s in [&NIGHT, &SLATE] {
+        for s in [&NIGHT, &NIGHT_SLATE, &DAY, &DAY_SLATE] {
             for c in [Color32::BLACK, Color32::WHITE, Color32::YELLOW, Color32::BLUE, Color32::GRAY] {
                 assert!(contrast(readable(c, s), s.bg) >= 4.5, "{c:?} on {:?}", s.bg);
             }
@@ -893,17 +973,20 @@ mod tests {
     fn a_part_of_the_screen_knows_what_it_has_on() {
         let ctx = egui::Context::default();
         apply(&ctx);
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            assert!(std::ptr::eq(skin(ui), &NIGHT));
-            for s in [&NIGHT, &SLATE, &CORAL] {
-                ui.scope(|ui| {
-                    s.wear(ui);
-                    ui.horizontal(|ui| assert!(std::ptr::eq(skin(ui), s)));
-                });
-            }
-            assert!(std::ptr::eq(skin(ui), &NIGHT));
-        });
-        out.textures_delta.clear();
+        for look in [Look::Dark, Look::Light] {
+            follow(&ctx, look);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                assert!(std::ptr::eq(skin(ui), base()));
+                for s in [base(), slate(), &CORAL] {
+                    ui.scope(|ui| {
+                        s.wear(ui);
+                        ui.horizontal(|ui| assert!(std::ptr::eq(skin(ui), s)));
+                    });
+                }
+                assert!(std::ptr::eq(skin(ui), base()));
+            });
+            out.textures_delta.clear();
+        }
     }
 
     /// Whatever the name, the eyes are apart and in the face, and the mouth is not wider than them.

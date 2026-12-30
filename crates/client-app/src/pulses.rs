@@ -80,7 +80,8 @@ impl Pulses {
         if !self.asks || !ctx.input(|i| i.focused) {
             return;
         }
-        for p in profiles {
+        // The password is not for whatever answers at an address that nobody has been to.
+        for p in profiles.iter().filter(|p| !p.moved) {
             let id = p.id();
             let password = passwords.get(&id).map_or("", String::as_str);
             let wait = self.all.get(&id).map_or(Some(Duration::ZERO), |a| a.next(password, now));

@@ -196,7 +196,9 @@ impl Pasted {
             return;
         }
         let mut gone = None;
-        ui.horizontal_wrapped(|ui| {
+        // Sunk in like the field below: they belong to what is being written.
+        let tray = egui::Frame::new().fill(skin.panel).corner_radius(CornerRadius::same(theme::ROUND + 8)).inner_margin(8.0);
+        tray.show(ui, |ui| ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.0);
             for (i, w) in self.all.iter().enumerate() {
                 let wide = if w.ours { TILE } else { 190.0 };
@@ -224,7 +226,7 @@ impl Pasted {
                     gone = Some(i);
                 }
             }
-        });
+        }));
         if let Some(i) = gone {
             self.all.remove(i);
         }

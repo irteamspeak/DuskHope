@@ -11,8 +11,9 @@ use crate::{
     i18n::{tr, trf},
     invite,
     pictures::{self, Source},
+    server_faces::ServerFaces,
     session::Session,
-    theme::{self, GREEN, MUTED, SUBTLE, TEXT},
+    theme::{self, base},
 };
 
 /// On a phone it is as wide as there is room.
@@ -50,16 +51,16 @@ fn row(ui: &mut Ui, label: &str, value: &str, copy: bool) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (r, _) = ui.allocate_exact_size(egui::vec2(LABEL, 16.0), egui::Sense::hover());
-        theme::paint_line(ui, r.left_center(), label, theme::regular(13.0), MUTED, LABEL);
+        theme::paint_line(ui, r.left_center(), label, theme::regular(13.0), base().muted, LABEL);
         ui.scope(|ui| {
             ui.set_max_width(wide - LABEL - 8.0 - if copy { 36.0 } else { 0.0 });
-            ui.add(egui::Label::new(RichText::new(value).size(13.0).color(TEXT)).wrap().selectable(true));
+            ui.add(egui::Label::new(RichText::new(value).size(13.0).color(base().text)).wrap().selectable(true));
         });
         if copy {
             let id = egui::Id::unique(("copied", label));
             let now = ui.input(|i| i.time);
             let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|at| now - at < 2.0);
-            let (symbol, tip, color) = if done { (icon::CHECK, tr("Copied"), GREEN) } else { (icon::COPY, tr("Copy"), SUBTLE) };
+            let (symbol, tip, color) = if done { (icon::CHECK, tr("Copied"), base().green) } else { (icon::COPY, tr("Copy"), base().subtle) };
             let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 15.0), egui::Sense::hover());
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(r.center(), egui::Vec2::splat(28.0))));
             if theme::icon_button(&mut child, symbol, tip, color).clicked() {
@@ -98,14 +99,25 @@ pub enum Then {
     Rename,
 }
 
-pub fn dialog(ctx: &egui::Context, s: &mut Session) -> Then {
+pub fn dialog(ctx: &egui::Context, s: &mut Session, faces: &ServerFaces) -> Then {
     let (mut close, mut rename) = (false, false);
     let wide = width(ctx);
     let modal = egui::Modal::new(egui::Id::unique("server")).frame(theme::menu_frame()).show(ctx, |ui| {
         ui.set_width(wide);
         ui.spacing_mut().item_spacing.y = 10.0;
-        let title = theme::line(ui, &s.title, theme::semibold(18.0), TEXT, wide);
-        ui.label(title);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let mut room = wide;
+            if let Some(Some(name)) = &s.picture {
+                let r = Rect::from_min_size(ui.cursor().min, Vec2::splat(44.0));
+                if faces.paint(ui, r, name, egui::Color32::WHITE) {
+                    ui.allocate_exact_size(r.size(), egui::Sense::hover());
+                    room -= 54.0;
+                }
+            }
+            let title = theme::line(ui, &s.title, theme::semibold(18.0), base().text, room);
+            ui.label(title);
+        });
         let rights = s.client.rights();
         let mut taken = 220.0;
         if s.banner.is_some() {
@@ -113,7 +125,8 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session) -> Then {
             banner(ui, s, r);
             taken += r.height() + 10.0;
         }
-        taken += if rights.banner { 50.0 } else { 0.0 };
+        taken += [rights.banner, rights.picture].into_iter().filter(|r| *r).count() as f32 * 50.0;
+        taken += if matches!(s.picture, Some(Some(_))) { 26.0 } else { 0.0 };
         let s = &*s;
         let height = (ctx.content_rect().height() - taken).max(120.0);
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
@@ -160,26 +173,29 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session) -> Then {
                 row(ui, tr("Welcome message"), welcome.trim(), false);
             }
         });
-        if rights.banner {
+        let ours = [
+            (rights.picture, Look::Server, matches!(s.picture, Some(Some(_))), tr("Choose a picture"), tr("Remove the picture")),
+            (rights.banner, Look::Banner, s.banner.is_some(), tr("Choose a banner"), tr("Remove the banner")),
+        ];
+        for (_, what, there, choose, remove) in ours.into_iter().filter(|o| o.0) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let there = s.banner.is_some();
                 let size = [if there { (wide - 8.0) * 0.5 } else { wide }, 40.0];
                 let mut button = |symbol, text| {
                     // Side by side on a phone there is only room for the words.
-                    let text: egui::WidgetText = if there && wide < WIDTH { RichText::new(text).color(TEXT).into() } else { theme::with_icon(symbol, text, 14.0, TEXT).into() };
+                    let text: egui::WidgetText = if there && wide < WIDTH { RichText::new(text).color(base().text).into() } else { theme::with_icon(symbol, text, 14.0, base().text).into() };
                     ui.add_sized(size, egui::Button::new(text)).clicked()
                 };
-                if button(icon::IMAGE, tr("Choose a banner")) {
-                    files::picture(ctx, Look::Banner);
+                if button(icon::IMAGE, choose) {
+                    files::picture(ctx, what.clone());
                 }
-                if there && button(icon::TRASH, tr("Remove the banner")) {
-                    s.client.manage(Manage::DropLook(Look::Banner));
+                if there && button(icon::TRASH, remove) {
+                    s.client.manage(Manage::DropLook(what));
                 }
             });
         }
         if rights.rename {
-            let text = theme::with_icon(icon::PENCIL_SIMPLE, tr("Rename the server"), 14.0, TEXT);
+            let text = theme::with_icon(icon::PENCIL_SIMPLE, tr("Rename the server"), 14.0, base().text);
             rename = ui.add_sized([wide, 40.0], egui::Button::new(text)).clicked();
         }
         close = ui.add_sized([wide, 40.0], egui::Button::new(tr("Close"))).clicked();

@@ -10,7 +10,7 @@ use egui_phosphor::regular as icon;
 use crate::{
     i18n::{problem, tr, trf},
     session::Session,
-    theme::{self, DANGER, MUTED, TEXT},
+    theme::{self, base},
     wake_app,
 };
 
@@ -458,7 +458,7 @@ pub fn mine(ui: &mut Ui, s: &mut Session) {
                 }
             }
             let text = if kind == VideoKind::Camera { tr("Turn the camera off") } else { tr("Stop sharing") };
-            let text = theme::with_icon(icon::X, text, 13.0, TEXT);
+            let text = theme::with_icon(icon::X, text, 13.0, theme::NIGHT.text);
             if theme::danger_button(ui, text, egui::vec2(ui.available_width(), 32.0)).clicked() {
                 stop = Some(kind);
             }
@@ -534,14 +534,14 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
         let title = if camera { tr("Turn your camera on?") } else { tr("What do you want to share?") };
-        let title = theme::line(ui, title, theme::semibold(18.0), TEXT, width);
+        let title = theme::line(ui, title, theme::semibold(18.0), base().text, width);
         ui.label(title);
         let who = if s.client.shares_directly() {
             tr("Everyone in this channel who uses DuskHope can watch. They connect straight to you, so they can find out your IP address.")
         } else {
             tr("Everyone in this channel can watch.")
         };
-        ui.label(RichText::new(who).size(12.5).color(MUTED));
+        ui.label(RichText::new(who).size(12.5).color(base().muted));
         ui.add_space(4.0);
         let height = (screen.y - 260.0).clamp(120.0, 520.0);
         let mut choice = false;
@@ -550,13 +550,13 @@ fn picker(ctx: &egui::Context, s: &mut Session) {
                 ui.label(tr("Loading…"));
             }
             Some(Err(why)) => {
-                theme::notice(ui, icon::WARNING, &problem(why), DANGER);
+                theme::notice(ui, icon::WARNING, &problem(why), base().danger);
             }
             Some(Ok(all)) if all.is_empty() && camera => {
-                ui.label(RichText::new(tr("No camera was found.")).size(12.5).color(MUTED));
+                ui.label(RichText::new(tr("No camera was found.")).size(12.5).color(base().muted));
             }
             Some(Ok(all)) if all.iter().any(|s| s.kind == SourceKind::Asks) => {
-                ui.label(RichText::new(tr("Your desktop asks you for the screen or window.")).size(12.5).color(MUTED));
+                ui.label(RichText::new(tr("Your desktop asks you for the screen or window.")).size(12.5).color(base().muted));
                 if theme::primary_button(ui, tr("Choose…"), egui::vec2(width, 40.0), true).clicked() {
                     picked = all.first().cloned();
                 }

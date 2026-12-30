@@ -14,14 +14,17 @@ use crate::{
     session_ui::NARROW,
     settings,
     store::{account_key, Profile},
-    theme::{self, Block, ACCENT, BG, CARD_HOVER, CORAL, DANGER, INK, MUTED, PANEL, SURFACE, TEXT},
+    theme::{self, base, Block, CORAL, INK, SURFACE},
     avatar::{self, Avatar, Mood, Part},
+    avatar_ui,
     update::Updates,
     App,
 };
 
 /// Between the parts of the screen, and around them.
 const GAP: f32 = 12.0;
+/// The server's face in the dialog.
+const FACE: f32 = 44.0;
 
 #[derive(Default)]
 pub struct Home {
@@ -33,6 +36,8 @@ pub struct Home {
     pub form: bool,
     /// Which of its fields comes first, until it has the focus.
     first: Option<&'static str>,
+    /// The face of the server in the form, while it is being made.
+    face: Option<Option<Avatar>>,
     /// We are on our way, and wait only for the saved passwords.
     go: bool,
 }
@@ -46,6 +51,11 @@ impl Home {
     pub fn failed(&mut self, error: &str) {
         self.form |= wants_form(error);
         self.first = if wants_password(error) { Some(PASSWORD) } else { wants_account(error).then_some(ACCOUNT) };
+    }
+
+    #[cfg(test)]
+    pub fn make_face(&mut self, face: Avatar) {
+        assert!(self.face.replace(Some(face)).is_some(), "the dialog is open");
     }
 
     /// We are on the server: nothing that was typed is needed any more.
@@ -72,7 +82,7 @@ struct Note {
 /// A dot in the color of a state, and what it is. Returns its right end.
 fn dot(ui: &Ui, at: egui::Pos2, (color, text): &(Color32, String), size: f32, room: f32) -> f32 {
     ui.painter().circle_filled(at + egui::vec2(4.0, 0.0), 4.0, *color);
-    theme::paint_line(ui, at + egui::vec2(14.0, 0.0), text, theme::regular(size), theme::SUBTLE, room - 14.0)
+    theme::paint_line(ui, at + egui::vec2(14.0, 0.0), text, theme::regular(size), theme::base().subtle, room - 14.0)
 }
 
 impl App {
@@ -84,7 +94,7 @@ impl App {
             self.pulses.poll(ui.ctx(), &self.profiles, &self.passwords);
         }
         let mut pick = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(base().bg)).show(ui, |ui| {
             // With a keyboard on a small phone there is less room than this needs.
             egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
                 let space = egui::vec2(ui.available_width(), ui.available_height().max(330.0));
@@ -147,6 +157,7 @@ impl App {
         let Some(i) = known.filter(|_| self.selected.is_none()) else { return };
         let typed = self.form.clone();
         self.select(i);
+        self.form.face = typed.face.or(self.form.face.take());
         for (field, typed) in [(&mut self.form.name, typed.name), (&mut self.form.password, typed.password), (&mut self.form.account, typed.account)] {
             if !typed.trim().is_empty() {
                 *field = typed;
@@ -199,9 +210,9 @@ impl App {
             if self.returning.is_some() && !self.busy() {
                 text = format!("{text} {}", tr("Trying again in a few seconds…"));
             }
-            out.push(Note { icon: icon::WARNING, text, color: DANGER, more: e.clone() });
+            out.push(Note { icon: icon::WARNING, text, color: base().danger, more: e.clone() });
         }
-        out.extend(self.notice.iter().map(|n| Note { icon: icon::INFO, text: n.clone(), color: MUTED, more: n.clone() }));
+        out.extend(self.notice.iter().map(|n| Note { icon: icon::INFO, text: n.clone(), color: base().muted, more: n.clone() }));
         out
     }
 
@@ -252,7 +263,7 @@ impl App {
         let hero = rect.with_max_y(rect.top() + (rect.height() * 0.36).clamp(150.0, 300.0));
         self.hero(ui, hero, true);
         let sheet = rect.with_min_y(hero.bottom());
-        ui.painter().rect_filled(sheet, CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, BG);
+        ui.painter().rect_filled(sheet, CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, base().bg);
         let foot = Rect::from_min_max(egui::pos2(sheet.left() + SIDE, sheet.bottom() - SIDE - 56.0), sheet.max - Vec2::splat(SIDE));
         let list = Rect::from_min_max(sheet.min + egui::vec2(SIDE, 2.0), egui::pos2(foot.right(), foot.top() - GAP));
         ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
@@ -269,17 +280,17 @@ impl App {
                 }
                 if self.profiles.is_empty() {
                     ui.add_space(14.0);
-                    for (text, size, color) in [(tr("Join a TeamSpeak or DuskHope server."), 17.0, TEXT), (tr("Servers you connect to will show up here."), 14.0, MUTED)] {
+                    for (text, size, color) in [(tr("Join a TeamSpeak or DuskHope server."), 17.0, base().text), (tr("Servers you connect to will show up here."), 14.0, base().muted)] {
                         ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
                     }
                 }
                 if self.updates.offer().is_some() {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(list.width(), 48.0), Sense::hover());
-                    newer(ui, r, &self.updates, PANEL, TEXT);
+                    newer(ui, r, &self.updates, base().panel, base().text);
                 }
             });
         });
-        let add = Block { icon: Some(icon::PLUS), text: tr("Add a server"), name: tr("Add a server"), fill: TEXT, ink: INK, size: 16.0 };
+        let add = Block { icon: Some(icon::PLUS), text: tr("Add a server"), name: tr("Add a server"), fill: base().text, ink: base().bg, size: 16.0 };
         if add.show(ui, foot, ui.scope_id().with("add")).clicked() {
             *pick = Some(Pick::Add);
         }
@@ -289,19 +300,19 @@ impl App {
     fn small_start(&mut self, ui: &mut Ui, rect: Rect) {
         let mut area = rect.shrink2(egui::vec2(24.0, 20.0));
         area.min.y = area.max.y - 56.0 * 2.0 - 12.0;
-        let title = theme::line(ui, tr("What's your name?"), theme::display(30.0), TEXT, area.width());
+        let title = theme::line(ui, tr("What's your name?"), theme::display(30.0), base().text, area.width());
         let notes = self.notes();
         let told: f32 = notes.iter().map(|n| n.height(ui, area.width()) + GAP).sum();
         let mut y = area.top() - title.size().y - 16.0 - told;
         let hero = rect.with_max_y(y - 24.0);
         self.hero(ui, hero, true);
-        ui.painter().rect_filled(rect.with_min_y(hero.bottom()), CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, BG);
+        ui.painter().rect_filled(rect.with_min_y(hero.bottom()), CornerRadius { nw: SURFACE, ne: SURFACE, sw: 0, se: 0 }, base().bg);
         for n in &notes {
             y += n.show(ui, egui::pos2(area.left(), y), area.width()) + GAP;
         }
-        ui.painter().galley(egui::pos2(area.left(), y), title, TEXT);
+        ui.painter().galley(egui::pos2(area.left(), y), title, base().text);
         let field = area.with_max_y(area.top() + 56.0);
-        self.naming(ui, field, area.with_min_y(area.bottom() - 56.0), (PANEL, TEXT, INK));
+        self.naming(ui, field, area.with_min_y(area.bottom() - 56.0), (base().panel, base().text, base().bg));
     }
 
     /// Ourselves, and what is about the app.
@@ -429,7 +440,7 @@ impl App {
         more_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf("Edit {}", &[p.title()])));
 
         let over = resp.hovered() || more_resp.hovered();
-        let (fill, text, dim) = if going { (TEXT, INK, INK) } else if over { (CARD_HOVER, TEXT, theme::SUBTLE) } else { (PANEL, TEXT, MUTED) };
+        let (fill, text, dim) = if going { (base().text, base().bg, base().bg) } else if over { (base().hover, base().text, theme::base().subtle) } else { (base().panel, base().text, base().muted) };
         let paint = ui.painter();
         paint.rect_filled(rect, CornerRadius::same(24), fill);
         let detail = if going {
@@ -441,24 +452,19 @@ impl App {
         } else {
             p.address.clone()
         };
-        // A face for every server, always the same one. It sleeps while the server does not answer.
+        // It sleeps while the server does not answer.
         let pulse = self.pulses.of(p);
         let down = pulse == Some(Pulse::Down) && !going;
         let low_card = !small && rect.height() < 120.0;
         let beside = small || low_card;
         let face = if beside { Rect::from_center_size(egui::pos2(rect.left() + 42.0, rect.center().y), Vec2::splat(48.0)) } else { Rect::from_min_size(rect.min + egui::vec2(20.0, 18.0), Vec2::splat(44.0)) };
-        let looks = Avatar::of(p.address.trim());
-        if down {
-            looks.with(Part::Eyes, avatar::ASLEEP).paint_tinted(ui, face, Mood::Still, Color32::from_gray(120));
-        } else {
-            looks.paint(ui, face, Mood::Still);
-        }
+        self.server_face(ui, face, p.face.as_ref(), p.picture.as_deref(), &p.address, down);
         let state = match pulse {
             _ if going => None,
-            Some(Pulse::People(0)) => Some((theme::OUTLINE, tr("Nobody there").to_string())),
-            Some(Pulse::People(n)) => Some((theme::GREEN, trf("{} online", &[&n.to_string()]))),
-            Some(Pulse::Up | Pulse::Refused) => Some((theme::GREEN, tr("Online").to_string())),
-            Some(Pulse::Down) => Some((theme::OUTLINE, tr("Not answering").to_string())),
+            Some(Pulse::People(0)) => Some((theme::base().outline, tr("Nobody there").to_string())),
+            Some(Pulse::People(n)) => Some((theme::base().green, trf("{} online", &[&n.to_string()]))),
+            Some(Pulse::Up | Pulse::Refused) => Some((theme::base().green, tr("Online").to_string())),
+            Some(Pulse::Down) => Some((theme::base().outline, tr("Not answering").to_string())),
             None => None,
         };
         let left = if beside { face.right() + 14.0 } else { rect.left() + 24.0 };
@@ -485,7 +491,7 @@ impl App {
         }
         if !going && (small || over || resp.has_focus() || more_resp.has_focus()) {
             if more_resp.hovered() {
-                ui.painter().circle_filled(center, side * 0.5, theme::OUTLINE.gamma_multiply(0.45));
+                ui.painter().circle_filled(center, side * 0.5, theme::base().outline.gamma_multiply(0.45));
             }
             theme::paint_icon(ui, center, icon::DOTS_THREE_VERTICAL, 22.0, dim);
         }
@@ -496,10 +502,62 @@ impl App {
         }
     }
 
+    /// What a server looks like: as we made it, or else its own picture, or else a face that is always the same.
+    fn server_face(&self, ui: &Ui, r: Rect, ours: Option<&Avatar>, picture: Option<&str>, address: &str, asleep: bool) {
+        let tint = if asleep { Color32::from_gray(120) } else { Color32::WHITE };
+        if ours.is_none() && picture.is_some_and(|name| self.server_faces.paint(ui, r, name, tint)) {
+            return;
+        }
+        let looks = ours.cloned().unwrap_or_else(|| Avatar::of(address.trim()));
+        let looks = if asleep { looks.with(Part::Eyes, avatar::ASLEEP) } else { looks };
+        looks.paint_tinted(ui, r, Mood::Still, tint);
+    }
+
+    /// The picture of the server at the address in the form, if we have it.
+    fn form_picture(&self) -> Option<&str> {
+        self.profiles.iter().filter(|p| same_address(&p.address, &self.form.address)).find_map(|p| p.picture.as_deref())
+    }
+
+    /// Make a face for the server in the form.
+    fn face_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut face) = self.home.face.take() else { return };
+        let width = (ctx.content_rect().width() - 50.0).min(360.0);
+        let (mut save, mut close) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("server face")).frame(theme::menu_frame()).show(ctx, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.label(theme::line(ui, tr("The server's face"), theme::semibold(22.0), base().text, width - 44.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = theme::icon_button(ui, icon::X, tr("Close"), base().muted).clicked());
+            });
+            // The same height for every part, or the buttons would jump.
+            let height = (ctx.content_rect().height() - 190.0).clamp(120.0, 440.0);
+            egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let shown = Avatar::of(self.form.address.trim());
+                avatar_ui::of_server(ui, &mut face, &shown, |ui, r| self.server_face(ui, r, None, self.form_picture(), &self.form.address, false));
+            });
+            ui.add_space(4.0);
+            save = theme::primary_button(ui, tr("Save"), egui::vec2(width, 48.0), true).clicked();
+        });
+        if save {
+            self.form.face.clone_from(&face);
+            if let Some(i) = self.selected {
+                self.profiles[i].face = face;
+                crate::store::save(&self.profiles);
+            }
+        } else if !close && !modal.should_close() {
+            self.home.face = Some(face);
+        }
+    }
+
     /// Everything about one connection. True to go there.
     fn dialog(&mut self, ctx: &egui::Context) -> bool {
+        if self.home.face.is_some() {
+            self.face_dialog(ctx);
+            return false;
+        }
         let width = (ctx.content_rect().width() - 50.0).min(360.0);
-        let (mut join, mut close, mut remove) = (false, false, false);
+        let (mut join, mut save, mut close, mut remove) = (false, false, false, false);
         // Nothing can have the focus yet in the first frame of a dialog, so this may take two.
         self.home.first = self.home.first.filter(|f| !ctx.memory(|m| m.has_focus(field_id(f))));
         if let Some(first) = self.home.first {
@@ -512,8 +570,15 @@ impl App {
                 None if self.known_as().is_empty() => tr("Add a server"),
                 None => self.known_as(),
             };
-            let title = theme::line(ui, title, theme::semibold(22.0), TEXT, width);
-            ui.label(title);
+            let title = theme::line(ui, title, theme::semibold(22.0), base().text, width - 44.0 - FACE - 12.0);
+            ui.horizontal(|ui| {
+                if self.face_button(ui) {
+                    self.home.face = Some(self.form.face.clone());
+                }
+                ui.add_space(4.0);
+                ui.label(title);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = theme::icon_button(ui, icon::X, tr("Close"), base().muted).clicked());
+            });
             let height = (ctx.content_rect().height() - 220.0).max(120.0);
             egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -522,14 +587,17 @@ impl App {
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             let busy = self.busy();
-            join |= theme::primary_button(ui, if busy { tr("Connecting…") } else { tr("Join") }, egui::vec2(width, 48.0), !busy).clicked();
+            let saved = self.selected.is_some() && !busy;
+            let size = egui::vec2(if saved { (width - 16.0) / 3.0 } else { width }, 48.0);
             ui.horizontal(|ui| {
-                let saved = self.selected.filter(|_| !busy);
-                let half = if saved.is_some() { (width - 8.0) * 0.5 } else { width };
-                if saved.is_some() {
-                    remove = remove_button(ui, egui::vec2(half, 44.0));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if saved {
+                    remove = remove_button(ui, size);
+                    // Until the passwords are here, the form does not have them.
+                    let button = egui::Button::new(tr("Save")).min_size(size);
+                    save = ui.add_enabled(self.keys_ready, button).clicked();
                 }
-                close = ui.add_sized([half, 44.0], egui::Button::new(tr("Cancel"))).clicked();
+                join |= theme::primary_button(ui, if busy { tr("Connecting…") } else { tr("Join") }, size, !busy).clicked();
             });
         });
         if let Some(i) = self.selected.filter(|_| remove) {
@@ -544,17 +612,39 @@ impl App {
         }
         // A link is as good as an address. Not while it is being typed: it would be taken before its end.
         let typing = ctx.memory(|m| m.has_focus(field_id(ADDRESS))) && !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-        if let Some(invite) = Invite::parse(&self.form.address).filter(|_| join || !typing) {
+        if let Some(invite) = Invite::parse(&self.form.address).filter(|_| join || save || !typing) {
             self.take_in(invite);
         }
         let named = [&self.form.nickname, &self.home.me].into_iter().any(|n| !n.trim().is_empty());
         let first_empty = [(ADDRESS, !self.form.address.trim().is_empty()), (NICKNAME, named)].into_iter().find(|(_, there)| !there);
-        if let (true, Some((label, _))) = (join, first_empty) {
-            join = false;
+        if let (true, Some((label, _))) = (join || save, first_empty) {
+            (join, save) = (false, false);
             self.show_missing = true;
             ctx.memory_mut(|m| m.request_focus(field_id(label)));
         }
+        if save {
+            self.save_form();
+            self.home.form = false;
+            self.show_missing = false;
+            self.error = None;
+            return false;
+        }
         join && !self.busy()
+    }
+
+    /// The face of the server in the form. True to make another one.
+    fn face_button(&self, ui: &mut Ui) -> bool {
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(FACE), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Change its face")));
+        self.server_face(ui, r, self.form.face.as_ref(), self.form_picture(), &self.form.address, false);
+        if resp.has_focus() {
+            ui.painter().circle_stroke(r.center(), FACE * 0.5 + 1.0, egui::Stroke::new(2.0, base().text));
+        }
+        let pen = r.right_bottom() - Vec2::splat(6.0);
+        ui.painter().circle_filled(pen, 10.0, base().panel);
+        ui.painter().circle_filled(pen, 8.5, if resp.hovered() { base().text } else { base().hover });
+        theme::paint_icon(ui, pen, icon::PENCIL_SIMPLE, 11.0, if resp.hovered() { base().bg } else { base().text });
+        resp.on_hover_text(tr("Change its face")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
     fn fields_ui(&mut self, ui: &mut Ui) -> bool {
@@ -563,9 +653,9 @@ impl App {
         let locked = self.error.as_deref().is_some_and(wants_password);
         if let Some(e) = &self.error {
             let text = if locked && self.form.password.is_empty() { tr("This server needs a password.").into() } else { friendly(e) };
-            theme::notice(ui, icon::WARNING, &text, DANGER).on_hover_text(e);
+            theme::notice(ui, icon::WARNING, &text, base().danger).on_hover_text(e);
         } else if self.form.invite.is_some() && !busy {
-            theme::notice(ui, icon::LINK, tr("This is an invite. Press Join to go there."), ACCENT);
+            theme::notice(ui, icon::LINK, tr("This is an invite. Press Join to go there."), base().accent);
         }
         ui.add_enabled_ui(!busy, |ui| {
             let told = self.show_missing;
@@ -594,7 +684,7 @@ impl Note {
     const TEXT_X: f32 = 46.0;
 
     fn text(&self, ui: &Ui, width: f32) -> std::sync::Arc<egui::Galley> {
-        ui.painter().layout(bidi::apart(&self.text).into_owned(), theme::regular(14.5), TEXT, width - Self::TEXT_X - 20.0)
+        ui.painter().layout(bidi::apart(&self.text).into_owned(), theme::regular(14.5), base().text, width - Self::TEXT_X - 20.0)
     }
 
     fn height(&self, ui: &Ui, width: f32) -> f32 {
@@ -605,9 +695,9 @@ impl Note {
     fn show(&self, ui: &mut Ui, at: egui::Pos2, width: f32) -> f32 {
         let text = self.text(ui, width);
         let rect = Rect::from_min_size(at, egui::vec2(width, text.size().y + 26.0));
-        ui.painter().rect_filled(rect, CornerRadius::same(24), PANEL);
+        ui.painter().rect_filled(rect, CornerRadius::same(24), base().panel);
         theme::paint_icon(ui, egui::pos2(rect.left() + 27.0, rect.center().y), self.icon, 20.0, self.color);
-        ui.painter().galley(rect.min + egui::vec2(Self::TEXT_X, 13.0), text, TEXT);
+        ui.painter().galley(rect.min + egui::vec2(Self::TEXT_X, 13.0), text, base().text);
         let r = ui.interact(rect, ui.scope_id().with(&self.text), Sense::hover());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &self.text));
         r.on_hover_text(&self.more);
@@ -619,7 +709,7 @@ impl Note {
 fn add_button(ui: &Ui, rect: Rect, alone: bool) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with("add"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Add a server")));
-    ui.painter().rect_filled(rect, CornerRadius::same(24), if resp.hovered() { CARD_HOVER } else { PANEL });
+    ui.painter().rect_filled(rect, CornerRadius::same(24), if resp.hovered() { base().hover } else { base().panel });
     // In a small window there is only room for the sign.
     let low = rect.height().min(rect.width()) < 120.0;
     let side = if low { 48.0 } else { 56.0 };
@@ -628,20 +718,20 @@ fn add_button(ui: &Ui, rect: Rect, alone: bool) -> bool {
     } else {
         rect.center() - egui::vec2(0.0, if low { 0.0 } else { 14.0 })
     };
-    ui.painter().circle_filled(center, side * 0.5, TEXT);
-    theme::paint_icon(ui, center, icon::PLUS, 24.0, INK);
+    ui.painter().circle_filled(center, side * 0.5, base().text);
+    theme::paint_icon(ui, center, icon::PLUS, 24.0, base().bg);
     if alone {
         let x = center.x + side * 0.5 + 20.0;
         let room = rect.right() - x - 24.0;
-        theme::paint_line(ui, egui::pos2(x, center.y - 13.0), tr("Add a server"), theme::semibold(22.0), TEXT, room);
-        theme::paint_line(ui, egui::pos2(x, center.y + 15.0), tr("Join a TeamSpeak or DuskHope server."), theme::regular(15.0), MUTED, room);
+        theme::paint_line(ui, egui::pos2(x, center.y - 13.0), tr("Add a server"), theme::semibold(22.0), base().text, room);
+        theme::paint_line(ui, egui::pos2(x, center.y + 15.0), tr("Join a TeamSpeak or DuskHope server."), theme::regular(15.0), base().muted, room);
     } else if !low {
-        let g = theme::line(ui, tr("Add a server"), theme::semibold(15.0), TEXT, rect.width() - 16.0);
+        let g = theme::line(ui, tr("Add a server"), theme::semibold(15.0), base().text, rect.width() - 16.0);
         let at = egui::pos2(center.x - g.size().x * 0.5, center.y + side * 0.5 + 12.0);
-        ui.painter().galley(at, g, TEXT);
+        ui.painter().galley(at, g, base().text);
     }
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect, CornerRadius::same(24), egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, CornerRadius::same(24), egui::Stroke::new(2.0, base().text), egui::StrokeKind::Inside);
     }
     if low && !alone { resp.on_hover_text(tr("Add a server")).clicked() } else { resp.clicked() }
 }
@@ -775,9 +865,9 @@ fn remove_button(ui: &mut Ui, size: Vec2) -> bool {
     let id = sure_id();
     let sure = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
     let r = if sure {
-        theme::danger_button(ui, theme::with_icon(icon::TRASH, tr("Sure? Click again"), 14.0, TEXT), size)
+        theme::danger_button(ui, theme::with_icon(icon::TRASH, tr("Sure?"), 14.0, theme::NIGHT.text), size)
     } else {
-        ui.add_sized(size, egui::Button::new(theme::with_icon(icon::TRASH, tr("Remove"), 14.0, DANGER)))
+        ui.add_sized(size, egui::Button::new(theme::with_icon(icon::TRASH, tr("Remove"), 14.0, base().danger)))
     };
     let remove = sure && r.clicked();
     // The second click begins with a press, too.
@@ -836,6 +926,32 @@ mod tests {
         // What an invite calls it is no name of our own.
         app.fill_in(Invite { address: "new.example.com".into(), name: "New ones".into(), ..Default::default() });
         assert_eq!((app.form.name.as_str(), app.known_as()), ("", "New ones"));
+    }
+
+    #[test]
+    fn a_server_is_changed_without_going_there() {
+        let app = &mut screens::app(&Default::default());
+        // No password is in here, so that nothing gets into the keychain of this computer.
+        let dir = std::env::temp_dir().join(format!("duskhope-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DUSKHOPE_CONFIG_DIR", &dir);
+        let old = app.profiles[1].id();
+        app.select(1);
+        app.form.name = "Designers".into();
+        app.save_form();
+        let p = &app.profiles[1];
+        assert_eq!((p.title(), p.id() == old, p.moved, app.profiles.len()), ("Designers", true, false, 3));
+        // Another address is another server, of whatever kind.
+        app.passwords.insert(old.clone(), String::new());
+        app.panels.settings.last = Some(old.clone());
+        app.select(1);
+        app.form.address = " new.example.org ".into();
+        app.save_form();
+        let p = &app.profiles[1];
+        assert_eq!((p.address.as_str(), p.nickname.as_str(), p.moved, app.profiles.len()), ("new.example.org", "Amir", true, 3));
+        assert!(!app.passwords.contains_key(&old) && app.panels.settings.last == Some(p.id()));
+        assert!(app.pending.is_none() && !app.busy());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

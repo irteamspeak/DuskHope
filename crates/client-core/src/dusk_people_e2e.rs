@@ -83,6 +83,14 @@ fn people_write_poke_and_have_pictures() {
     wait_for("admin", &ali, |_| ali.rights().banner.then_some(()));
     ali.manage(Manage::DropLook(of_ali.clone()));
     assert_eq!(changed(&sara), (of_ali, false));
+    assert!(ali.rights().picture && !sara.rights().picture);
+    std::thread::sleep(Duration::from_secs(5));
+    let sent = picture.clone();
+    assert_eq!(ended(ali.set_look(&Look::Server, move || Ok(sent), || {})), Ok(()));
+    assert_eq!(changed(&sara), (Look::Server, true));
+    let to = dir.join("got.png");
+    assert_eq!(ended(sara.download_look(&Look::Server, to.clone(), 1 << 20, || {})), Ok(()));
+    assert!(std::fs::read(&to).unwrap() == picture);
 
     // Going there is enough for another quality.
     ali.manage(Manage::EditChannel(1, ChannelWish { name: "Band".into(), quality: Quality::High, idle: Some(30), ..Default::default() }));

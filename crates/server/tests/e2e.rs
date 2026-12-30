@@ -554,6 +554,7 @@ fn accounts_and_the_server_have_pictures() {
     let (mut ali, _, a) = enter(port, "ali", &Login::default()).unwrap();
     let (mut eve, _, e) = enter(port, "Eve", &Login::default()).unwrap();
     let changed = |s: &mut Tls| next(s, |m| if let ServerMsg::LookChanged { what, picture } = m { Some((what, picture)) } else { None });
+    assert_eq!((changed(&mut ali), changed(&mut eve)), ((Look::Server, None), (Look::Server, None)));
     let picture = |n: u8| [b"\x89PNG\r\n\x1a\n", &[n; 500][..]].concat();
     let of = |name: &str| Look::Person(name.into());
 
@@ -575,13 +576,33 @@ fn accounts_and_the_server_have_pictures() {
     // The same as hers.
     set_look(port, a, Look::Banner, &picture(1)).unwrap();
     assert_eq!(changed(&mut ali), (Look::Banner, first.clone()));
+    // The small one is only for those who know what that is.
+    assert!(set_look(port, e, Look::Server, &picture(1)).unwrap_err().contains("not allowed"));
+    let pictures = |level: u8| {
+        let mut tcp = tls_connect(port);
+        tcp.write_all(&encode_frame(&(Hello::Control { name: "old".into(), password: String::new() }, level, Login::default())).unwrap()).unwrap();
+        tcp.write_all(&encode_frame(&ClientMsg::Ping(7)).unwrap()).unwrap();
+        let mut all = Vec::new();
+        loop {
+            match read_msg(&mut tcp).unpack().unwrap() {
+                ServerMsg::LookChanged { what, picture } => all.push((what, picture)),
+                ServerMsg::Pong(7) => return all,
+                _ => {}
+            }
+        }
+    };
+    std::thread::sleep(Duration::from_secs(5));
+    set_look(port, a, Look::Server, &picture(1)).unwrap();
+    assert_eq!((changed(&mut ali), get_look(port, a, Look::Server)), ((Look::Server, first.clone()), Ok(picture(1))));
+    assert_eq!((pictures(13), pictures(14)), (vec![], vec![(Look::Server, first.clone())]));
 
     // They outlive a restart.
     drop((ali, eve, server));
     let _server = serve(port, &dir, &["--open"]);
     let (mut ali, _, a) = enter(port, "ali", &with_secret("correct horse")).unwrap();
     let looks = next(&mut ali, |m| if let ServerMsg::Looks { people, banner } = m { Some((people, banner)) } else { None });
-    assert_eq!(looks, (vec![("Eve".into(), first.clone().unwrap())], first));
+    assert_eq!(looks, (vec![("Eve".into(), first.clone().unwrap())], first.clone()));
+    assert_eq!(changed(&mut ali), (Look::Server, first));
     let (mut eve, ..) = enter(port, "eve", &with_secret("correct horse")).unwrap();
     say(&mut eve, ClientMsg::DropLook(Look::Banner));
     assert!(error(&mut eve).contains("not allowed"));
@@ -591,6 +612,9 @@ fn accounts_and_the_server_have_pictures() {
     assert_eq!(get_look(port, a, Look::Banner).unwrap(), picture(1), "still in use");
     say(&mut ali, ClientMsg::DropLook(Look::Banner));
     assert_eq!(changed(&mut ali), (Look::Banner, None));
+    assert_eq!(get_look(port, a, Look::Server).unwrap(), picture(1), "still in use");
+    say(&mut ali, ClientMsg::DropLook(Look::Server));
+    assert_eq!(changed(&mut ali), (Look::Server, None));
     let left = || std::fs::read_dir(dir.join("tls/looks")).unwrap().count();
     let end = std::time::Instant::now() + Duration::from_secs(5);
     while left() > 0 {

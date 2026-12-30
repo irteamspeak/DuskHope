@@ -41,6 +41,20 @@ pub struct Profile {
     pub server: String,
     pub address: String,
     pub nickname: String,
+    /// The address was changed and we have not been there yet, so `kind` may be wrong.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// The one we gave it, which only we see.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "face")]
+    pub face: Option<Avatar>,
+    /// What it calls the picture that it has of itself, once that is here, see [`crate::server_faces`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
+
+/// One that we don't know, like from a newer version, must not cost the whole list.
+fn face<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Avatar>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.and_then(|code| code.parse().ok()))
 }
 
 impl Profile {
@@ -126,6 +140,8 @@ pub struct Settings {
     pub given: BTreeMap<String, Given>,
     /// The system's, unless the user chose one.
     pub language: Option<Lang>,
+    /// Dark or light.
+    pub look: crate::theme::Look,
     pub notify_messages: bool,
     pub notify_joins: bool,
     /// Those on TeamSpeak servers, on this device.
@@ -164,6 +180,7 @@ impl Default for Settings {
             avatar: None,
             given: Default::default(),
             language: None,
+            look: Default::default(),
             notify_messages: true,
             notify_joins: true,
             save_chats: true,
@@ -364,6 +381,15 @@ mod tests {
         assert_eq!(Settings::read("{ half a fi"), Settings::default());
         let mine = Settings { mic_mode: MicMode::Ptt, mic_marker: 0.05, ..Default::default() };
         assert_eq!(Settings::read(&serde_json::to_string(&mine).unwrap()), mine);
+    }
+
+    #[test]
+    fn an_unknown_face_does_not_cost_the_list() {
+        let read = |more: &str| serde_json::from_str::<Profile>(&format!(r#"{{"name": "", "address": "a", "nickname": "b"{more}}}"#)).unwrap();
+        assert_eq!(read("").face, None);
+        assert_eq!(read(r#", "face": "from the future""#).face, None);
+        let mine = Profile { face: Some(Avatar::of("x")), picture: Some("ab".into()), ..read("") };
+        assert_eq!(serde_json::from_str::<Profile>(&serde_json::to_string(&mine).unwrap()).unwrap(), mine);
     }
 
     #[test]

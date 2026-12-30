@@ -26,7 +26,7 @@ use crate::{
     avatar::{self, Avatar, Mood, Part},
     i18n::tr,
     pictures::{self, Source},
-    theme::{self, Voice, BG, CARD_HOVER},
+    theme::{self, base, Voice},
     wake_app,
 };
 
@@ -58,7 +58,7 @@ enum Key {
     Icon(u32),
 }
 
-struct Picture {
+pub struct Picture {
     /// Its colors are multiplied with how opaque they are.
     image: RgbaImage,
     path: PathBuf,
@@ -201,7 +201,7 @@ fn read(folder: &Path, server: &str, key: &Key) -> Found {
 }
 
 /// Decode it, and make it as small as we need it: people are round, icons stay as they are.
-fn prepare(bytes: &[u8], icon: bool) -> anyhow::Result<RgbaImage> {
+pub fn prepare(bytes: &[u8], icon: bool) -> anyhow::Result<RgbaImage> {
     let image = pictures::decode_within(bytes, MAX_SIDE)?;
     let [w, h] = image.resolution().map(|s| s as u32);
     let raw: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
@@ -268,8 +268,12 @@ impl Reader {
 // ───────────────────────── loading ─────────────────────────
 
 impl Picture {
+    pub fn new(image: RgbaImage, path: PathBuf) -> Self {
+        Self { image, path, sizes: Vec::new() }
+    }
+
     /// For a square of so many pixels.
-    fn texture(&mut self, ctx: &egui::Context, side: u32) -> &TextureHandle {
+    pub fn texture(&mut self, ctx: &egui::Context, side: u32) -> &TextureHandle {
         if let Some(i) = self.sizes.iter().position(|(s, _)| *s == side) {
             return &self.sizes[i].1;
         }
@@ -326,7 +330,7 @@ impl Inner {
         let found: Vec<_> = self.reader.iter().flat_map(|r| r.found.try_iter()).collect();
         for (key, found) in found {
             let state = match found {
-                Found::Picture(image, path) => State::Ready(Picture { image, path, sizes: Vec::new() }),
+                Found::Picture(image, path) => State::Ready(Picture::new(image, path)),
                 Found::Nothing if key.look().is_some() => State::Wanted(0),
                 Found::Nothing | Found::Broken => State::None,
             };
@@ -503,7 +507,7 @@ impl Faces {
         let zoom = ui.ctx().pixels_per_point();
         let place = if speaking { rect.shrink(2.5) } else { rect }.round_to_pixels(zoom);
         // Some are partly transparent.
-        ui.painter().circle_filled(place.center(), place.width() * 0.5 - 0.5, CARD_HOVER);
+        ui.painter().circle_filled(place.center(), place.width() * 0.5 - 0.5, base().hover);
         let texture = picture.texture(ui.ctx(), (place.width() * zoom).round().max(1.0) as u32);
         egui::Image::new(texture).tint(if voice == Voice::Off { Color32::from_gray(140) } else { Color32::WHITE }).corner_radius(CornerRadius::same(255)).paint_at(ui, place);
         if speaking {
@@ -604,7 +608,7 @@ impl Faces {
         let text = theme::line(ui, name, theme::regular(12.5), theme::skin(ui).subtle, width - before - 8.0);
         let (r, resp) = ui.allocate_exact_size(egui::vec2(before + text.size().x + 8.0, 24.0), Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
-        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), BG);
+        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().bg);
         self.icon(ui, id, Pos2::new(r.left() + 14.0, r.center().y));
         ui.painter().galley(Pos2::new(r.left() + before, r.center().y - text.size().y * 0.5), text, Color32::PLACEHOLDER);
     }

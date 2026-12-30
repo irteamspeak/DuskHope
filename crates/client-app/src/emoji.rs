@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, CornerRadius, Sense, Ui};
 
-use crate::theme::{self, CARD_HOVER, TEXT};
+use crate::theme::{self, base};
 
 const EMOJI: &str = "\
 😀😁😂😃😄😅😆😇😉😊😋😌😍😎😏😐😒😓😔😕😖😘😚😜😝😞😟😠😡😢😣😤😥😨😩😪😫😭😮😰😱😲😳😴😵😷😈👿💀👻👽💩\
@@ -36,9 +36,9 @@ pub fn picker(ui: &mut Ui) -> Option<&'static str> {
                     }
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *e));
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD_HOVER);
+                        ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().hover);
                     }
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, *e, theme::regular(20.0), TEXT);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, *e, theme::regular(20.0), base().text);
                     if resp.clicked() {
                         picked = Some(*e);
                     }

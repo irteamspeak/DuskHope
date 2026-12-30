@@ -12,7 +12,7 @@ use crate::{
     i18n::{tr, trf},
     key::{self, KeyForm},
     session::{channel_look, Ask, ChannelLook, Question, Session},
-    theme::{self, BG, CARD_HOVER, DANGER, GREEN, MUTED, TEXT},
+    theme::{self, base},
 };
 
 pub const WIDTH: f32 = 320.0;
@@ -77,7 +77,7 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
     if rights.let_speak && (u.status.silent || u.status.granted) {
         let speak = u.status.silent;
         let (symbol, text) = if speak { (icon::MICROPHONE, tr("Let them speak")) } else { (icon::MICROPHONE_SLASH, tr("Stop letting them speak")) };
-        if ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, TEXT))).clicked() {
+        if ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, base().text))).clicked() {
             out.push(Manage::LetSpeak { user: u.id, speak });
             done = true;
         }
@@ -89,13 +89,13 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
         }
     };
     if powers.people {
-        button(ui, icon::ARROWS_LEFT_RIGHT, tr("Move to a channel"), TEXT, Question::Move { user: u.id });
-        button(ui, icon::USER_MINUS, tr("Kick"), DANGER, Question::Kick { user: u.id });
+        button(ui, icon::ARROWS_LEFT_RIGHT, tr("Move to a channel"), base().text, Question::Move { user: u.id });
+        button(ui, icon::USER_MINUS, tr("Kick"), base().danger, Question::Kick { user: u.id });
     }
     if powers.ban {
-        button(ui, icon::PROHIBIT, tr("Ban"), DANGER, Question::Ban { user: u.id, minutes: Some(60) });
+        button(ui, icon::PROHIBIT, tr("Ban"), base().danger, Question::Ban { user: u.id, minutes: Some(60) });
     }
-    if powers.picture && ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(icon::IMAGE_BROKEN, tr("Remove their picture"), 13.5, DANGER))).clicked() {
+    if powers.picture && ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(icon::IMAGE_BROKEN, tr("Remove their picture"), 13.5, base().danger))).clicked() {
         out.push(Manage::DropLook(Look::Person(u.name.clone())));
         done = true;
     }
@@ -113,7 +113,7 @@ pub fn person(ui: &mut Ui, u: &UserInfo, powers: &Powers, rights: &Rights, out: 
     }
     if !rights.groups.is_empty() {
         theme::section(ui, tr("Groups"));
-        ui.visuals_mut().widgets.inactive.bg_fill = BG;
+        ui.visuals_mut().widgets.inactive.bg_fill = base().bg;
         egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
             for g in &rights.groups {
                 let mut member = u.groups.contains(&g.id);
@@ -215,14 +215,14 @@ fn set_up(ui: &mut Ui, form: &mut ChannelForm) {
         Quality::Normal => tr("Clear voices, right for most channels."),
         Quality::High => tr("The best voices, also for singing and instruments. They take more than twice the data."),
     };
-    ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(base().muted)).wrap());
     if form.start {
         return;
     }
     theme::section(ui, tr("Idle people"));
     let mut on = form.idle.is_some();
     ui.scope(|ui| {
-        ui.visuals_mut().widgets.inactive.bg_fill = BG;
+        ui.visuals_mut().widgets.inactive.bg_fill = base().bg;
         if theme::checkbox(ui, &mut on, tr("Move them to this channel")).changed() {
             form.idle = on.then_some(15);
         }
@@ -231,7 +231,7 @@ fn set_up(ui: &mut Ui, form: &mut ChannelForm) {
         let texts = [5, 15, 30, 60].map(|m: u16| (m, trf("{} min", &[&m.to_string()])));
         theme::segmented(ui, minutes, &texts.each_ref().map(|(m, text)| (*m, text.as_str())));
         let hint = tr("Whoever does not talk, write, share or watch for so long. Only one channel can do this.");
-        ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(MUTED)).wrap());
+        ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(base().muted)).wrap());
     }
 }
 
@@ -241,7 +241,7 @@ pub fn channel_menu(ui: &mut Ui, s: &Session, c: &ChannelNode, rights: &Rights) 
     ui.set_width(202.0);
     ui.spacing_mut().item_spacing.y = 6.0;
     let (r, _) = ui.allocate_exact_size(egui::vec2(202.0, 20.0), Sense::hover());
-    theme::paint_line(ui, r.left_center(), &c.name, theme::semibold(14.0), TEXT, r.width());
+    theme::paint_line(ui, r.left_center(), &c.name, theme::semibold(14.0), base().text, r.width());
     let mut button = |symbol, text, color, what: Question| {
         if ui.add_sized([202.0, 32.0], egui::Button::new(theme::with_icon(symbol, text, 13.5, color))).clicked() {
             out = Some(what);
@@ -249,13 +249,13 @@ pub fn channel_menu(ui: &mut Ui, s: &Session, c: &ChannelNode, rights: &Rights) 
     };
     let start = s.is_start(c.id);
     if rights.edit_channels {
-        button(icon::PENCIL_SIMPLE, tr("Edit channel"), TEXT, Question::Channel(ChannelForm::of(c, &s.channels, start)));
+        button(icon::PENCIL_SIMPLE, tr("Edit channel"), base().text, Question::Channel(ChannelForm::of(c, &s.channels, start)));
     }
     if rights.add_channels && nests(s) && (s.client.kind == ServerKind::TeamSpeak || usize::from(c.depth) < MAX_DEPTH) {
-        button(icon::PLUS, tr("Add a channel inside"), TEXT, Question::Channel(ChannelForm::new(Some(c.id))));
+        button(icon::PLUS, tr("Add a channel inside"), base().text, Question::Channel(ChannelForm::new(Some(c.id))));
     }
     if rights.drop_channels && !start {
-        button(icon::TRASH, tr("Delete channel"), DANGER, Question::DropChannel { channel: c.id });
+        button(icon::TRASH, tr("Delete channel"), base().danger, Question::DropChannel { channel: c.id });
     }
     if out.is_some() {
         ui.close();
@@ -271,15 +271,15 @@ pub fn has_channel_menu(s: &Session, c: &ChannelNode, rights: &Rights) -> bool {
 // ───────────────────────── dialogs ─────────────────────────
 
 pub fn title(ui: &mut Ui, text: &str) {
-    let line = theme::line(ui, text, theme::semibold(18.0), TEXT, WIDTH);
+    let line = theme::line(ui, text, theme::semibold(18.0), base().text, WIDTH);
     ui.label(line);
 }
 
 /// A box to type in. Returns true when Enter was pressed there.
 pub fn field(ui: &mut Ui, id: &str, text: &mut String, hint: &str, password: bool, focus: &mut bool) -> bool {
-    let r = Frame::new().fill(BG).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
+    let r = Frame::new().fill(base().bg).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
         theme::text_box(ui, Some(egui::Id::unique(("manage", id))), text, password, |edit| {
-            edit.hint_text(RichText::new(hint).color(MUTED)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
+            edit.hint_text(RichText::new(hint).color(base().muted)).desired_width(f32::INFINITY).margin(egui::Vec2::ZERO).align(Align2::LEFT_CENTER).frame(Frame::NONE)
         })
     });
     theme::field_edge(ui, r.response.rect, r.inner.has_focus(), false);
@@ -300,7 +300,7 @@ fn shorten(text: &mut String, max: usize) {
 fn accessible(ui: &mut Ui, form: &mut ChannelForm, accounts: &[AccountInfo]) {
     theme::section(ui, tr("Who may enter"));
     if form.start {
-        ui.label(RichText::new(tr("Everyone starts here, so it stays open to all.")).size(12.5).color(MUTED));
+        ui.label(RichText::new(tr("Everyone starts here, so it stays open to all.")).size(12.5).color(base().muted));
         return;
     }
     let mut kind = match form.access {
@@ -322,12 +322,12 @@ fn accessible(ui: &mut Ui, form: &mut ChannelForm, accounts: &[AccountInfo]) {
         2 => tr("Moderators and admins."),
         _ => tr("The people you pick here, and admins."),
     };
-    ui.label(RichText::new(hint).size(12.5).color(MUTED));
+    ui.label(RichText::new(hint).size(12.5).color(base().muted));
     if kind < 3 {
         return;
     }
     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-        ui.visuals_mut().widgets.inactive.bg_fill = BG;
+        ui.visuals_mut().widgets.inactive.bg_fill = base().bg;
         // Admins get in anyway.
         for a in accounts.iter().filter(|a| a.role != Role::Admin) {
             let mut picked = form.names.contains(&a.name);
@@ -337,7 +337,7 @@ fn accessible(ui: &mut Ui, form: &mut ChannelForm, accounts: &[AccountInfo]) {
             }
         }
         if accounts.iter().all(|a| a.role == Role::Admin) {
-            ui.label(RichText::new(tr("Nobody else has an account yet.")).size(12.5).color(MUTED));
+            ui.label(RichText::new(tr("Nobody else has an account yet.")).size(12.5).color(base().muted));
         }
     });
 }
@@ -359,24 +359,24 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(WIDTH, 32.0), Sense::click());
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.name));
                         if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), CARD_HOVER);
+                            ui.painter().rect_filled(r, CornerRadius::same(theme::ROUND), base().hover);
                         }
                         let x = r.left() + 10.0 + f32::from(c.depth) * 14.0;
-                        ui.painter().text(egui::pos2(x, r.center().y), Align2::LEFT_CENTER, icon::SPEAKER_SIMPLE_HIGH, theme::icons(16.0), MUTED);
-                        theme::paint_line(ui, egui::pos2(x + 24.0, r.center().y), &c.name, theme::regular(14.0), TEXT, r.right() - x - 32.0);
+                        ui.painter().text(egui::pos2(x, r.center().y), Align2::LEFT_CENTER, icon::SPEAKER_SIMPLE_HIGH, theme::icons(16.0), base().muted);
+                        theme::paint_line(ui, egui::pos2(x + 24.0, r.center().y), &c.name, theme::regular(14.0), base().text, r.right() - x - 32.0);
                         if resp.clicked() {
                             out.push(Manage::Move { user: *user, channel: c.id });
                         }
                     }
                 });
-                (None, TEXT)
+                (None, base().text)
             }
             Question::Kick { user } => {
                 title(ui, &trf("Kick {}", &[&s.name(*user)]));
-                ui.label(RichText::new(tr("They can come back.")).size(12.5).color(MUTED));
+                ui.label(RichText::new(tr("They can come back.")).size(12.5).color(base().muted));
                 done |= field(ui, "reason", &mut ask.input, tr("Why (optional)"), false, &mut ask.focus);
                 shorten(&mut ask.input, MAX_REASON_LEN);
-                (Some(tr("Kick")), DANGER)
+                (Some(tr("Kick")), base().danger)
             }
             Question::Ban { user, minutes } => {
                 title(ui, &trf("Ban {}", &[&s.name(*user)]));
@@ -389,9 +389,9 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                     ServerKind::TeamSpeak => "",
                 };
                 if !note.is_empty() {
-                    ui.label(RichText::new(note).size(12.5).color(MUTED));
+                    ui.label(RichText::new(note).size(12.5).color(base().muted));
                 }
-                (Some(tr("Ban")), DANGER)
+                (Some(tr("Ban")), base().danger)
             }
             Question::Channel(form) => {
                 title(ui, if form.id.is_some() { tr("Edit channel") } else { tr("Add a channel") });
@@ -411,7 +411,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                     });
                 } else {
                     if form.id.is_some() {
-                        ui.visuals_mut().widgets.inactive.bg_fill = BG;
+                        ui.visuals_mut().widgets.inactive.bg_fill = base().bg;
                         theme::checkbox(ui, &mut form.change, tr("Change the password"));
                     }
                     if form.change {
@@ -419,7 +419,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                         done |= field(ui, "password", &mut form.password, hint, true, &mut false);
                     }
                 }
-                (Some(if form.id.is_some() { tr("Save") } else { tr("Add") }), TEXT)
+                (Some(if form.id.is_some() { tr("Save") } else { tr("Add") }), base().text)
             }
             Question::DropChannel { channel } => {
                 let name = s.channels.iter().find(|c| c.id == *channel).map_or(String::new(), |c| c.name.clone());
@@ -428,22 +428,22 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                     ServerKind::Dusk => tr("Its messages and files are deleted too. Whoever is in it goes back to the first channel."),
                     ServerKind::TeamSpeak => tr("The channels inside it are deleted too."),
                 };
-                ui.add(egui::Label::new(RichText::new(what).size(12.5).color(MUTED)).wrap());
+                ui.add(egui::Label::new(RichText::new(what).size(12.5).color(base().muted)).wrap());
                 if s.client.kind == ServerKind::Dusk && s.channels.iter().any(|c| parent_of(&s.channels, c.id) == Some(*channel)) {
-                    ui.add(egui::Label::new(RichText::new(tr("The channels inside it are deleted too.")).size(12.5).color(DANGER)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("The channels inside it are deleted too.")).size(12.5).color(base().danger)).wrap());
                 }
-                (Some(tr("Delete channel")), DANGER)
+                (Some(tr("Delete channel")), base().danger)
             }
             Question::DropLine { file, .. } => {
                 title(ui, tr("Delete this message?"));
                 let what = if *file { tr("Its file is deleted too, for everyone.") } else { tr("It is gone for everyone.") };
-                ui.add(egui::Label::new(RichText::new(what).size(12.5).color(MUTED)).wrap());
-                (Some(tr("Delete")), DANGER)
+                ui.add(egui::Label::new(RichText::new(what).size(12.5).color(base().muted)).wrap());
+                (Some(tr("Delete")), base().danger)
             }
             Question::DropFile { file } => {
                 title(ui, &trf("Delete {}?", &[&file.name]));
-                ui.add(egui::Label::new(RichText::new(tr("It is gone for everyone.")).size(12.5).color(MUTED)).wrap());
-                (Some(tr("Delete")), DANGER)
+                ui.add(egui::Label::new(RichText::new(tr("It is gone for everyone.")).size(12.5).color(base().muted)).wrap());
+                (Some(tr("Delete")), base().danger)
             }
             Question::Report { about, line, said, .. } => {
                 title(ui, &trf("Report {}", &[about]));
@@ -451,43 +451,43 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
                     ServerKind::Dusk => tr("The moderators of this server get this, with your name. They decide what to do."),
                     ServerKind::TeamSpeak => tr("Those who run this server get this as a complaint, with your name."),
                 };
-                ui.add(egui::Label::new(RichText::new(to).size(12.5).color(MUTED)).wrap());
+                ui.add(egui::Label::new(RichText::new(to).size(12.5).color(base().muted)).wrap());
                 if !said.is_empty() {
                     let cut: String = said.chars().take(160).collect();
-                    ui.add(egui::Label::new(RichText::new(crate::bidi::apart(&format!("“{cut}”"))).size(13.0).color(TEXT)).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::bidi::apart(&format!("“{cut}”"))).size(13.0).color(base().text)).wrap());
                     if line.is_none() {
-                        ui.add(egui::Label::new(RichText::new(tr("What they wrote is sent along.")).size(12.5).color(MUTED)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("What they wrote is sent along.")).size(12.5).color(base().muted)).wrap());
                     }
                 }
                 done |= field(ui, "report", &mut ask.input, tr("What is wrong?"), false, &mut ask.focus);
                 shorten(&mut ask.input, MAX_WHY_LEN);
-                (Some(tr("Report")), DANGER)
+                (Some(tr("Report")), base().danger)
             }
             Question::Told(text) => {
-                ui.add(egui::Label::new(RichText::new(text.as_str()).size(14.0).color(TEXT)).wrap());
-                (None, TEXT)
+                ui.add(egui::Label::new(RichText::new(text.as_str()).size(14.0).color(base().text)).wrap());
+                (None, base().text)
             }
             Question::Rename => {
                 title(ui, tr("Rename the server"));
-                ui.add(egui::Label::new(RichText::new(tr("Everyone here sees this name, unless they gave the server one of their own.")).size(12.5).color(MUTED)).wrap());
+                ui.add(egui::Label::new(RichText::new(tr("Everyone here sees this name, unless they gave the server one of their own.")).size(12.5).color(base().muted)).wrap());
                 done |= field(ui, "server", &mut ask.input, tr("Server name"), false, &mut ask.focus);
                 shorten(&mut ask.input, MAX_SERVER_NAME_LEN);
-                (Some(tr("Save")), TEXT)
+                (Some(tr("Save")), base().text)
             }
             Question::People => {
                 match s.client.kind {
                     ServerKind::Dusk => people(ui, s, &mut out),
                     ServerKind::TeamSpeak => crate::bans::show(ui, &mut s.bans, &mut out),
                 }
-                (None, TEXT)
+                (None, base().text)
             }
-            Question::ChannelPassword { .. } | Question::Poke { .. } | Question::Server => (None, TEXT),
+            Question::ChannelPassword { .. } | Question::Poke { .. } | Question::Server => (None, base().text),
         };
         ui.horizontal(|ui| match button {
             Some(text) => {
                 let half = egui::vec2((WIDTH - 8.0) * 0.5, 40.0);
-                done |= if color == DANGER {
-                    let text = RichText::new(text).font(theme::semibold(14.0)).color(TEXT);
+                done |= if color == base().danger {
+                    let text = RichText::new(text).font(theme::semibold(14.0)).color(theme::NIGHT.text);
                     theme::danger_button(ui, text, half).clicked()
                 } else {
                     theme::primary_button(ui, text, half, true).clicked()
@@ -524,7 +524,7 @@ pub fn dialog(ctx: &egui::Context, s: &mut Session, mut ask: Ask) -> Option<Ask>
 fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
     title(ui, tr("Members and bans"));
     let Some((accounts, bans)) = &s.people else {
-        ui.label(RichText::new(tr("Loading…")).color(MUTED));
+        ui.label(RichText::new(tr("Loading…")).color(base().muted));
         return;
     };
     let me = s.users.get(&s.me).map_or("", |u| &u.name);
@@ -539,11 +539,11 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
             let mine = crate::session::same_name(&a.name, me);
             let dj = s.player.djs.contains(&a.name);
             ui.horizontal(|ui| {
-                let line = theme::line(ui, &a.name, theme::semibold(13.5), TEXT, 170.0);
+                let line = theme::line(ui, &a.name, theme::semibold(13.5), base().text, 170.0);
                 ui.label(line);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if mine {
-                        ui.label(RichText::new(role_name(a.role)).size(12.5).color(MUTED));
+                        ui.label(RichText::new(role_name(a.role)).size(12.5).color(base().muted));
                         if s.player.there() {
                             dj_box(ui, &a.name, dj, out);
                         }
@@ -552,11 +552,11 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
                     // The first click only asks.
                     let id = egui::Id::unique(("drop account", &a.name));
                     if ui.data(|d| d.get_temp(id).unwrap_or(false)) {
-                        if ui.button(RichText::new(tr("Really delete?")).size(12.5).color(DANGER)).clicked() {
+                        if ui.button(RichText::new(tr("Really delete?")).size(12.5).color(base().danger)).clicked() {
                             out.push(Manage::DropAccount(a.name.clone()));
                             ui.data_mut(|d| d.remove::<bool>(id));
                         }
-                    } else if theme::icon_button(ui, icon::TRASH, tr("Delete the account"), MUTED).clicked() {
+                    } else if theme::icon_button(ui, icon::TRASH, tr("Delete the account"), base().muted).clicked() {
                         ui.data_mut(|d| d.insert_temp(id, true));
                     }
                     if s.player.there() {
@@ -575,15 +575,15 @@ fn people(ui: &mut Ui, s: &Session, out: &mut Vec<Manage>) {
         }
         theme::section(ui, tr("Banned"));
         if bans.is_empty() {
-            ui.label(RichText::new(tr("Nobody is banned.")).size(12.5).color(MUTED));
+            ui.label(RichText::new(tr("Nobody is banned.")).size(12.5).color(base().muted));
         }
         for b in bans {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let line = theme::line(ui, &b.name, theme::semibold(13.5), TEXT, 200.0);
+                    let line = theme::line(ui, &b.name, theme::semibold(13.5), base().text, 200.0);
                     ui.label(line);
-                    let line = theme::line(ui, &about(b), theme::regular(12.0), MUTED, 200.0);
+                    let line = theme::line(ui, &about(b), theme::regular(12.0), base().muted, 200.0);
                     ui.label(line).on_hover_text(about(b));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -601,7 +601,7 @@ fn report(ui: &mut Ui, r: &ReportInfo, out: &mut Vec<Manage>) {
     ui.push_id(("report", r.id), |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
-            let line = theme::line(ui, &r.about, theme::semibold(13.5), TEXT, 200.0);
+            let line = theme::line(ui, &r.about, theme::semibold(13.5), base().text, 200.0);
             ui.label(line);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(RichText::new(tr("Dealt with")).size(12.5)).clicked() {
@@ -609,15 +609,15 @@ fn report(ui: &mut Ui, r: &ReportInfo, out: &mut Vec<Manage>) {
                 }
             });
         });
-        wrapped(ui, &r.why, 13.0, TEXT);
+        wrapped(ui, &r.why, 13.0, base().text);
         if !r.said.is_empty() {
-            wrapped(ui, &format!("“{}”", r.said), 12.5, MUTED);
+            wrapped(ui, &format!("“{}”", r.said), 12.5, base().muted);
             if !r.sure {
-                wrapped(ui, tr("That is what the one who reported it says. The server does not have the message."), 12.0, MUTED);
+                wrapped(ui, tr("That is what the one who reported it says. The server does not have the message."), 12.0, base().muted);
             }
         }
         let when = chrono::DateTime::from_timestamp_millis(r.ts_ms as i64).map_or(String::new(), |t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());
-        wrapped(ui, &trf("{}, by {}", &[&when, &r.by]), 12.0, MUTED);
+        wrapped(ui, &trf("{}, by {}", &[&when, &r.by]), 12.0, base().muted);
         ui.add_space(6.0);
     });
 }
@@ -718,10 +718,10 @@ pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountFo
     ui.set_width(292.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     let guest = me.role == Role::Guest;
-    let heading = theme::line(ui, &me.name, theme::semibold(18.0), TEXT, 292.0);
+    let heading = theme::line(ui, &me.name, theme::semibold(18.0), base().text, 292.0);
     ui.label(heading);
     let what = if guest { tr("With an account, nobody else can use your name here.") } else { role_name(me.role) };
-    ui.add(egui::Label::new(RichText::new(what).size(12.5).color(MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(what).size(12.5).color(base().muted)).wrap());
     let mut enter = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -729,13 +729,13 @@ pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountFo
             enter = field(ui, "secret", &mut form.input, if guest { tr("Choose a password") } else { tr("New password") }, !form.show, &mut form.focus);
         });
         let (symbol, tip) = if form.show { (icon::EYE_SLASH, tr("Hide the password")) } else { (icon::EYE, tr("Show the password")) };
-        if theme::icon_button(ui, symbol, tip, MUTED).clicked() {
+        if theme::icon_button(ui, symbol, tip, base().muted).clicked() {
             form.show = !form.show;
         }
     });
     let long_enough = form.input.chars().count() >= MIN_SECRET_LEN;
     if !form.input.is_empty() && !long_enough {
-        ui.label(RichText::new(trf("At least {} characters", &[&MIN_SECRET_LEN.to_string()])).size(12.5).color(MUTED));
+        ui.label(RichText::new(trf("At least {} characters", &[&MIN_SECRET_LEN.to_string()])).size(12.5).color(base().muted));
     }
     let ready = long_enough && !form.waiting;
     let text = match (form.waiting, guest) {
@@ -750,32 +750,32 @@ pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountFo
         (form.sent, form.made, form.waiting, form.answer) = (Some(secret), false, true, None);
     }
     match &form.answer {
-        Some(Ok(())) => ui.label(RichText::new(tr("Saved. You will need this password with your name.")).color(GREEN)),
-        Some(Err(e)) => ui.add(egui::Label::new(RichText::new(e).color(DANGER)).wrap()),
+        Some(Ok(())) => ui.label(RichText::new(tr("Saved. You will need this password with your name.")).color(base().green)),
+        Some(Err(e)) => ui.add(egui::Label::new(RichText::new(e).color(base().danger)).wrap()),
         None => ui.response(),
     };
     if me.role != Role::Admin {
         ui.add_space(4.0);
         ui.label(RichText::new(tr("Admin key")).font(theme::semibold(13.5)));
         if guest {
-            ui.add(egui::Label::new(RichText::new(tr("Is this your server? Paste its key, and you are its admin. You need no password for that.")).size(12.5).color(MUTED)).wrap());
+            ui.add(egui::Label::new(RichText::new(tr("Is this your server? Paste its key, and you are its admin. You need no password for that.")).size(12.5).color(base().muted)).wrap());
         }
         key::entry(ui, client, key);
     } else if key.accepted() {
-        ui.label(RichText::new(tr("Key accepted.")).color(GREEN));
+        ui.label(RichText::new(tr("Key accepted.")).color(base().green));
     }
     if form.made && !guest {
         let (text, color) = if form.unsaved {
-            (tr("This connection is not saved. Choose a password above, or you can't come back as admin."), DANGER)
+            (tr("This connection is not saved. Choose a password above, or you can't come back as admin."), base().danger)
         } else {
-            (tr("This device keeps the password of your new account. Choose your own above to use it on others, too."), MUTED)
+            (tr("This device keeps the password of your new account. Choose your own above to use it on others, too."), base().muted)
         };
         ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
     }
     let mut people = false;
     if me.role >= Role::Moderator {
         ui.add_space(4.0);
-        let text = theme::with_icon(icon::USERS_THREE, tr("Members and bans"), 13.5, TEXT);
+        let text = theme::with_icon(icon::USERS_THREE, tr("Members and bans"), 13.5, base().text);
         people = ui.add_sized([292.0, 34.0], egui::Button::new(text)).clicked();
         if people {
             ui.close();
@@ -791,19 +791,19 @@ pub fn account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountFo
 /// Our own, once we have been asked again.
 fn drop_account(ui: &mut Ui, client: &Client, me: &UserInfo, form: &mut AccountForm) {
     if !form.dropping {
-        let text = theme::with_icon(icon::TRASH, tr("Delete my account"), 13.5, DANGER);
+        let text = theme::with_icon(icon::TRASH, tr("Delete my account"), 13.5, base().danger);
         form.dropping = ui.add_sized([292.0, 34.0], egui::Button::new(text)).clicked();
         return;
     }
     let what = tr("This deletes your account on this server, your picture, and the messages and files that you sent with it. It can't be undone.");
-    ui.add(egui::Label::new(RichText::new(what).size(12.5).color(TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(what).size(12.5).color(base().text)).wrap());
     if me.role == Role::Admin {
-        ui.add(egui::Label::new(RichText::new(tr("If you are the only admin, nobody can manage the server until somebody uses its admin key.")).size(12.5).color(DANGER)).wrap());
+        ui.add(egui::Label::new(RichText::new(tr("If you are the only admin, nobody can manage the server until somebody uses its admin key.")).size(12.5).color(base().danger)).wrap());
     }
     ui.horizontal(|ui| {
         let half = egui::vec2((292.0 - 8.0) * 0.5, 38.0);
         ui.spacing_mut().item_spacing.x = 8.0;
-        if theme::danger_button(ui, RichText::new(tr("Delete")).font(theme::semibold(14.0)).color(TEXT), half).clicked() {
+        if theme::danger_button(ui, RichText::new(tr("Delete")).font(theme::semibold(14.0)).color(theme::NIGHT.text), half).clicked() {
             client.manage(Manage::DropMe);
             form.dropping = false;
             ui.close();

@@ -556,6 +556,10 @@ impl State {
             let (people, banner) = self.roster.looks();
             s.tx.send(ServerMsg::Looks { people, banner });
         }
+        if level >= 14 {
+            // Also that there is none: they may have one from the last time.
+            s.tx.send(ServerMsg::LookChanged { what: Look::Server, picture: self.roster.look(&Look::Server) });
+        }
         if level >= 13 {
             for u in t.sessions.values() {
                 let avatar = u.avatar.read().clone();
@@ -1056,7 +1060,7 @@ impl State {
 
     pub fn may_set_look(&self, by: &Session, what: &Look) -> Result<(), &'static str> {
         match what {
-            Look::Banner if by.role() == Role::Admin => Ok(()),
+            Look::Banner | Look::Server if by.role() == Role::Admin => Ok(()),
             Look::Person(name) if by.account().is_some_and(|a| fold(&a) == fold(name)) => Ok(()),
             Look::Person(_) if by.account().is_none() => Err(duskhope_protocol::NO_ACCOUNT),
             _ => Err(NOT_ALLOWED),
@@ -1097,8 +1101,9 @@ impl State {
                 Some((name, ..)) => Look::Person(name),
                 None => return,
             },
-            Look::Banner => Look::Banner,
+            Look::Banner | Look::Server => what.clone(),
         };
+        let level = if what == Look::Server { 14 } else { 11 };
         let before = {
             // Whoever comes in now is told either this, or the new one at once.
             let t = self.tables.write();
@@ -1106,12 +1111,11 @@ impl State {
             if before == picture || !self.roster.set_look(&what, picture.clone()) {
                 return;
             }
-            tell(t.sessions.values().filter(|u| u.level >= 11), &ServerMsg::LookChanged { what, picture });
+            tell(t.sessions.values().filter(|u| u.level >= level), &ServerMsg::LookChanged { what, picture });
             before
         };
         // Two can have the same.
-        let (people, banner) = self.roster.looks();
-        if let Some(old) = before.filter(|old| banner.as_ref() != Some(old) && people.iter().all(|(_, p)| p != old)) {
+        if let Some(old) = before.filter(|old| !self.roster.uses(old)) {
             self.album.remove(&old);
         }
     }

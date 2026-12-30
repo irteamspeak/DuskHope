@@ -9,7 +9,7 @@ use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::i18n::{problem, tr, trf};
-use crate::theme::{self, DANGER, GREEN, MUTED, TEXT};
+use crate::theme::{self, base};
 
 #[derive(Default)]
 pub struct KeyForm {
@@ -116,8 +116,8 @@ pub fn entry(ui: &mut Ui, client: &Client, form: &mut KeyForm) {
         form.waiting = true;
     }
     match &form.answer {
-        Some(Ok(())) => ui.label(RichText::new(tr("Key accepted.")).color(GREEN)),
-        Some(Err(e)) => ui.label(RichText::new(e).color(DANGER)),
+        Some(Ok(())) => ui.label(RichText::new(tr("Key accepted.")).color(base().green)),
+        Some(Err(e)) => ui.label(RichText::new(e).color(base().danger)),
         None => ui.response(),
     };
 }
@@ -129,12 +129,12 @@ pub fn popup(ui: &mut Ui, client: &Client, form: &mut KeyForm) -> bool {
     entry(ui, client, form);
     let groups = client.server_groups();
     if !groups.is_empty() {
-        ui.label(RichText::new(trf("Your groups: {}", &[&groups.join(", ")])).size(12.0).color(MUTED));
+        ui.label(RichText::new(trf("Your groups: {}", &[&groups.join(", ")])).size(12.0).color(base().muted));
     }
     if form.unsaved {
-        ui.label(RichText::new(tr("Not saved on this device: the group is lost when you close DuskHope.")).size(12.0).color(DANGER));
+        ui.label(RichText::new(tr("Not saved on this device: the group is lost when you close DuskHope.")).size(12.0).color(base().danger));
     }
-    let bans = client.rights().bans && ui.add_sized([292.0, 34.0], egui::Button::new(theme::with_icon(icon::PROHIBIT, tr("Bans"), 13.5, TEXT))).clicked();
+    let bans = client.rights().bans && ui.add_sized([292.0, 34.0], egui::Button::new(theme::with_icon(icon::PROHIBIT, tr("Bans"), 13.5, base().text))).clicked();
     if bans {
         ui.close();
     }

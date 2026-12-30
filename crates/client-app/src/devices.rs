@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
 
 use crate::i18n::{tr, trf};
-use crate::theme::{self, ACCENT, MUTED, SUBTLE, TEXT};
+use crate::theme::{self, base};
 
 #[derive(Default, Clone)]
 struct Found {
@@ -100,7 +100,7 @@ impl Devices {
             self.look(ui.ctx(), settings); // another microphone may go with them
         }
         if AUTOMATIC && settings.microphone.is_none() {
-            ui.label(RichText::new(tr("Automatic does not use the microphone of your headphones if there is another one: they would sound like a telephone.")).size(12.0).color(MUTED));
+            ui.label(RichText::new(tr("Automatic does not use the microphone of your headphones if there is another one: they would sound like a telephone.")).size(12.0).color(base().muted));
         }
     }
 
@@ -133,7 +133,7 @@ impl Devices {
         }
         for (id, name) in all {
             let on = *chosen == id;
-            let resp = row(ui, if on { icon::CHECK } else { "" }, &name, if on { ACCENT } else { SUBTLE }).1;
+            let resp = row(ui, if on { icon::CHECK } else { "" }, &name, if on { base().accent } else { base().subtle }).1;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name));
             if resp.clicked() {
                 *chosen = id;
@@ -141,7 +141,7 @@ impl Devices {
             }
         }
         if looking {
-            ui.label(RichText::new(tr("Looking for devices…")).size(12.0).color(MUTED));
+            ui.label(RichText::new(tr("Looking for devices…")).size(12.0).color(base().muted));
         }
         picked
     }
@@ -151,9 +151,9 @@ impl Devices {
         let name = all.iter().find(|(id, _)| id == chosen).map_or(tr("Not connected"), |(_, name)| name);
         let open = self.open == Some(side);
         // A menu can't open another one, so the list unfolds in place.
-        let (r, resp) = row(ui, symbol, name, TEXT);
+        let (r, resp) = row(ui, symbol, name, base().text);
         let caret = if open { icon::CARET_UP } else { icon::CARET_DOWN };
-        ui.painter().text(egui::pos2(r.right() - 4.0, r.center().y), egui::Align2::RIGHT_CENTER, caret, theme::icons(13.0), MUTED);
+        ui.painter().text(egui::pos2(r.right() - 4.0, r.center().y), egui::Align2::RIGHT_CENTER, caret, theme::icons(13.0), base().muted);
         if resp.clicked() {
             self.open = (!open).then_some(side);
         }
@@ -166,7 +166,7 @@ impl Devices {
 fn row(ui: &mut Ui, symbol: &str, text: &str, color: egui::Color32) -> (egui::Rect, egui::Response) {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(r, theme::ROUND, theme::CARD_HOVER);
+        ui.painter().rect_filled(r, theme::ROUND, theme::base().hover);
     }
     let y = r.center().y;
     ui.painter().text(egui::pos2(r.left() + 4.0, y), egui::Align2::LEFT_CENTER, symbol, theme::icons(15.0), color);

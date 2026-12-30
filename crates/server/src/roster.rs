@@ -100,6 +100,8 @@ struct Saved {
     name: Option<String>,
     /// The picture of the server, see [`crate::looks`].
     banner: Option<String>,
+    /// The small one.
+    picture: Option<String>,
     /// The oldest first.
     reports: Vec<ReportInfo>,
     next_report: u32,
@@ -231,10 +233,19 @@ impl Roster {
         match what {
             Look::Person(name) => saved.accounts.iter().find(|a| fold(&a.name) == fold(name))?.picture.clone(),
             Look::Banner => saved.banner.clone(),
+            Look::Server => saved.picture.clone(),
         }
     }
 
-    /// Everybody's by the name of their account, and that of the server.
+    /// Whether anybody has this picture, or the server.
+    pub fn uses(&self, picture: &str) -> bool {
+        let saved = self.inner.lock();
+        let of_server = [&saved.banner, &saved.picture];
+        let found = saved.accounts.iter().map(|a| &a.picture).chain(of_server).any(|p| p.as_deref() == Some(picture));
+        found
+    }
+
+    /// Everybody's by the name of their account, and the banner of the server.
     pub fn looks(&self) -> (Vec<(String, String)>, Option<String>) {
         let saved = self.inner.lock();
         let people = saved.accounts.iter().filter_map(|a| Some((a.name.clone(), a.picture.clone()?))).collect();
@@ -245,9 +256,9 @@ impl Roster {
     pub fn set_look(&self, what: &Look, picture: Option<String>) -> bool {
         match what {
             Look::Person(name) => self.change(name, |a| a.picture = picture),
-            Look::Banner => {
+            Look::Banner | Look::Server => {
                 let mut saved = self.inner.lock();
-                saved.banner = picture;
+                *(if *what == Look::Banner { &mut saved.banner } else { &mut saved.picture }) = picture;
                 self.save(&saved);
                 true
             }

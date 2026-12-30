@@ -8,7 +8,7 @@ use crate::{
     i18n::{tr, trf},
     settings::{card, hint},
     store::Settings,
-    theme::{self, CARD, CARD_HOVER, MUTED, OUTLINE, TEXT},
+    theme::{self, base},
 };
 
 /// Whether others see it where we are now.
@@ -82,7 +82,7 @@ pub fn bar(ui: &mut Ui, leaving: bool) -> Option<bool> {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(crate::settings::WIDTH), 38.0), Sense::hover());
     let text = if leaving { tr("Save your new avatar?") } else { tr("Avatar not saved yet") };
     let buttons = r.with_min_x(r.right() - 2.0 * wide - 8.0);
-    theme::paint_line(ui, r.left_center(), text, theme::semibold(14.0), TEXT, buttons.left() - r.left() - 10.0);
+    theme::paint_line(ui, r.left_center(), text, theme::semibold(14.0), base().text, buttons.left() - r.left() - 10.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if theme::primary_button(ui, tr("Save"), Vec2::new(wide, 38.0), true).clicked() {
@@ -115,7 +115,7 @@ pub fn show(ui: &mut Ui, settings: &Settings, draft: &mut Option<Option<Avatar>>
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(theme::with_icon(icon::DICE_FIVE, tr("Surprise me"), 14.0, TEXT)).clicked() {
+                    if ui.button(theme::with_icon(icon::DICE_FIVE, tr("Surprise me"), 14.0, base().text)).clicked() {
                         avatar = Some(Avatar::random());
                     }
                     if avatar.is_some() && ui.button(tr("Back to the plain face")).clicked() {
@@ -136,18 +136,8 @@ pub fn show(ui: &mut Ui, settings: &Settings, draft: &mut Option<Option<Avatar>>
         });
     });
     card(ui, |ui| {
-        let id = ui.scope_id().with("part of the face");
-        let mut tab: Tab = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-        theme::segmented(ui, &mut tab, &[(Tab::Body, tr("Body")), (Tab::Face, tr("Face")), (Tab::Head, tr("Head")), (Tab::Scene, tr("Scene"))]);
-        ui.data_mut(|d| d.insert_temp(id, tab));
-        // There is nothing to give this color to.
-        let bare = shown.chosen(Part::Top) == Some(0);
-        for part in tab.parts().iter().filter(|p| **p != Part::Accent || !bare) {
-            theme::section(ui, names(*part).0);
-            let picked = ui.push_id(part, |ui| if part.palette().is_empty() { shapes(ui, &shown, *part, before.is_some()) } else { colors(ui, &shown, *part, before.is_some()) }).inner;
-            if picked.is_some() {
-                avatar = picked;
-            }
+        if let Some(picked) = parts(ui, &shown, before.is_some()) {
+            avatar = Some(picked);
         }
     });
     if avatar != before {
@@ -156,14 +146,60 @@ pub fn show(ui: &mut Ui, settings: &Settings, draft: &mut Option<Option<Avatar>>
     replace
 }
 
+/// The face that we give a server. Without one it has its own, which `own` draws, and the first choice is made on
+/// `shown`.
+pub fn of_server(ui: &mut Ui, avatar: &mut Option<Avatar>, shown: &Avatar, own: impl FnOnce(&mut Ui, Rect)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+        match avatar {
+            Some(a) => a.paint(ui, r, if theme::blinks(ui) { Mood::Blinking } else { Mood::Still }),
+            None => own(ui, r),
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+            if ui.button(theme::with_icon(icon::DICE_FIVE, tr("Surprise me"), 14.0, base().text)).clicked() {
+                *avatar = Some(Avatar::random());
+            }
+            if avatar.is_some() && ui.button(tr("Back to its own face")).clicked() {
+                *avatar = None;
+            }
+            hint(ui, tr("Only you see the face you make here."));
+        });
+    });
+    let now = avatar.clone();
+    if let Some(picked) = parts(ui, now.as_ref().unwrap_or(shown), now.is_some()) {
+        *avatar = Some(picked);
+    }
+}
+
+/// Everything there is to choose. `ours`: `shown` is one that somebody made, and not what is there without.
+fn parts(ui: &mut Ui, shown: &Avatar, ours: bool) -> Option<Avatar> {
+    let mut avatar = None;
+    let id = ui.scope_id().with("part of the face");
+    let mut tab: Tab = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    theme::segmented(ui, &mut tab, &[(Tab::Body, tr("Body")), (Tab::Face, tr("Face")), (Tab::Head, tr("Head")), (Tab::Scene, tr("Scene"))]);
+    ui.data_mut(|d| d.insert_temp(id, tab));
+    // There is nothing to give this color to.
+    let bare = shown.chosen(Part::Top) == Some(0);
+    for part in tab.parts().iter().filter(|p| **p != Part::Accent || !bare) {
+        theme::section(ui, names(*part).0);
+        let picked = ui.push_id(part, |ui| if part.palette().is_empty() { shapes(ui, shown, *part, ours) } else { colors(ui, shown, *part, ours) }).inner;
+        if picked.is_some() {
+            avatar = picked;
+        }
+    }
+    avatar
+}
+
 /// A round place to choose something, with a ring around the one that is chosen.
 fn choice(ui: &mut Ui, side: f32, name: &str, on: bool) -> (Rect, egui::Response) {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
     if on {
-        ui.painter().circle_stroke(r.center(), side * 0.5 - 1.5, Stroke::new(3.0, TEXT));
+        ui.painter().circle_stroke(r.center(), side * 0.5 - 1.5, Stroke::new(3.0, base().text));
     } else if resp.hovered() || resp.has_focus() {
-        ui.painter().circle_filled(r.center(), side * 0.5, CARD_HOVER);
+        ui.painter().circle_filled(r.center(), side * 0.5, base().hover);
     }
     (r.shrink(5.0), resp.on_hover_cursor(egui::CursorIcon::PointingHand))
 }
@@ -223,8 +259,8 @@ fn colors(ui: &mut Ui, now: &Avatar, part: Part, ours: bool) -> Option<Avatar> {
 fn swatch(ui: &Ui, r: Rect, color: Color32) {
     ui.painter().circle_filled(r.center(), r.width() * 0.5, color);
     // The dark ones are as dark as what is behind them.
-    if theme::contrast(color, CARD) < 1.6 {
-        ui.painter().circle_stroke(r.center(), r.width() * 0.5 - 0.5, Stroke::new(1.0, OUTLINE));
+    if theme::contrast(color, base().card) < 1.6 {
+        ui.painter().circle_stroke(r.center(), r.width() * 0.5 - 0.5, Stroke::new(1.0, base().outline));
     }
 }
 
@@ -243,7 +279,7 @@ fn wheel(ui: &Ui, r: Rect) {
     }
     ui.painter().add(mesh);
     // Its edge is rough by itself.
-    ui.painter().circle_stroke(r.center(), r.width() * 0.5, Stroke::new(1.5, MUTED));
+    ui.painter().circle_stroke(r.center(), r.width() * 0.5, Stroke::new(1.5, base().muted));
 }
 
 #[cfg(test)]

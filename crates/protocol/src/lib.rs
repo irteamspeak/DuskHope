@@ -77,7 +77,8 @@ pub struct OldLine {
 ///   the channel that idle people are moved to
 /// * 12: reporting people and messages, and deleting one's own account
 /// * 13: the drawn faces of people, also of guests
-pub const LEVEL: u8 = 13;
+/// * 14: a small picture of the server, see [`Look::Server`]
+pub const LEVEL: u8 = 14;
 /// The longest code of a drawn face.
 pub const MAX_AVATAR_LEN: usize = 40;
 /// The longest away message, in characters. The same as TeamSpeak's.
@@ -177,15 +178,17 @@ pub const MAX_IDLE_MINUTES: u16 = 24 * 60;
 pub enum Look {
     /// Of the account with this name.
     Person(String),
-    /// Of the server.
+    /// Of the server, wide, for those who are there.
     Banner,
+    /// Level 14. Of the server, small and round, for its place in people's lists.
+    Server,
 }
 
 impl Look {
     /// In bytes.
     pub fn max_size(&self) -> u64 {
         match self {
-            Self::Person(_) => 100 << 10,
+            Self::Person(_) | Self::Server => 100 << 10,
             Self::Banner => 400 << 10,
         }
     }
@@ -472,7 +475,7 @@ pub enum ServerMsg {
     Poked { from: UserId, name: String, text: String },
     /// After the welcome: the accounts with a picture, and which one that is, and the same for the server.
     Looks { people: Vec<(String, String)>, banner: Option<String> },
-    /// There is another picture now, or none.
+    /// There is another picture now, or none. Behind [`ServerMsg::Looks`] also for [`Look::Server`], from level 14 on.
     LookChanged { what: Look, picture: Option<String> },
     // The rest is level 12.
     /// To [`ClientMsg::Report`].

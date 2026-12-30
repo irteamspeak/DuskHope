@@ -178,7 +178,26 @@ impl Place {
             return Some(Self(program));
         }
         let app = program.ancestors().nth(3)?;
-        (app.extension()? == "app" && program.parent()?.ends_with("Contents/MacOS")).then(|| Self(app.to_path_buf()))
+        if app.extension()? != "app" || !program.parent()?.ends_with("Contents/MacOS") {
+            return None;
+        }
+        // An app that still is where it was downloaded is run by macOS from a copy that nobody can write to.
+        if app.components().any(|c| c.as_os_str() == "AppTranslocation") {
+            return Self::in_applications(Path::new("/Applications"));
+        }
+        Some(Self(app.to_path_buf()))
+    }
+
+    /// Where apps belong on a Mac. None if something else has our name there.
+    fn in_applications(folder: &Path) -> Option<Self> {
+        let app = folder.join("DuskHope.app");
+        let ours = || fs::read_to_string(app.join("Contents/Info.plist")).is_ok_and(|t| t.contains("<string>app.duskhope.client</string>"));
+        (fs::symlink_metadata(&app).is_err() || ours()).then_some(Self(app))
+    }
+
+    /// Whether the new version is somewhere else than the one that runs.
+    pub fn moves(&self) -> bool {
+        cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|e| !e.starts_with(&self.0))
     }
 
     /// A folder next to the app, as only within a disk things can be moved in one step.
@@ -221,8 +240,14 @@ impl Place {
             return Ok(fs::rename(new, &self.0)?);
         }
         // Windows lets a running program be moved, but not replaced, and nothing replaces a folder.
-        fs::rename(&self.0, old)?;
+        let there = match fs::rename(&self.0, old) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.moves() => false,
+            moved => moved.map(|()| true)?,
+        };
         if let Err(e) = fs::rename(new, &self.0) {
+            if !there {
+                return Err(e.into());
+            }
             fs::rename(old, &self.0).with_context(|| format!("the app is now at {}", old.display()))?;
             return Err(e.into());
         }
@@ -493,5 +518,56 @@ mod tests {
         assert!(!Place(PathBuf::from("/no such folder/app")).prepare());
         #[cfg(target_os = "macos")]
         assert!(Place::of("/usr/local/bin/duskhope-client-app".into()).is_none());
+    }
+
+    /// Started from the downloads, it goes to where apps belong, whether an old one is there or not.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn moves_out_of_the_downloads() {
+        let run = "/private/var/folders/x/T/AppTranslocation/1-2/d/DuskHope.app/Contents/MacOS/duskhope-client-app";
+        if let Some(place) = Place::of(run.into()) {
+            assert_eq!(place.0, Path::new("/Applications/DuskHope.app"));
+            assert!(place.moves());
+        }
+
+        let folder = Folder::new("applications");
+        let app = folder.0.join("DuskHope.app");
+        let plist = |id: &str| {
+            fs::create_dir_all(app.join("Contents")).unwrap();
+            fs::write(app.join("Contents/Info.plist"), format!("<string>{id}</string>")).unwrap();
+        };
+        let new = folder.0.join("new");
+        let put = |n: &str| {
+            fs::create_dir(&new).unwrap();
+            fs::write(new.join("version"), n).unwrap();
+        };
+        let version = || fs::read_to_string(app.join("version")).unwrap();
+        // Nothing there yet.
+        put("1");
+        Place::in_applications(&folder.0).unwrap().swap(&new, &folder.0.join("old")).unwrap();
+        assert_eq!(version(), "1");
+        // Then an old one of ours.
+        plist("app.duskhope.client");
+        put("2");
+        Place::in_applications(&folder.0).unwrap().swap(&new, &folder.0.join("old")).unwrap();
+        assert_eq!(version(), "2");
+        // Not ours.
+        plist("com.example.other");
+        assert!(Place::in_applications(&folder.0).is_none());
+    }
+
+    /// A real one: DUSKHOPE_APP is a copy of the app, or where one is to be, and gets the version in DUSKHOPE_VERSION.
+    #[test]
+    #[ignore = "needs the internet, and replaces an app"]
+    fn gets_a_published_version() {
+        let (app, version) = (PathBuf::from(std::env::var("DUSKHOPE_APP").unwrap()), std::env::var("DUSKHOPE_VERSION").unwrap());
+        let folder = Folder::new("published");
+        let steps = Mutex::new(Vec::new());
+        let package = Package::get("https://github.com/irteamspeak/DuskHope/releases", KEY, &version, &folder.0, || {}, |p| steps.lock().unwrap().push(p)).unwrap().unwrap();
+        let place = Place(app);
+        assert!(place.prepare());
+        place.install(&package.read().unwrap()).unwrap();
+        let steps = steps.into_inner().unwrap();
+        println!("{} steps up to {}%", steps.len(), steps.last().unwrap());
     }
 }

@@ -9,7 +9,9 @@ settings, behind the globe: **Language and app**. In Persian the whole window ru
 
 The first one greets you with your name. **Change name** also changes it in your saved connections, except where you
 have an account, as that belongs to the name. A click on a server goes there; its three dots, which show under the
-pointer, have its address, name, passwords and *Remove*. For another server, type its address in the box.
+pointer, have its address, name, passwords and *Remove*; *Save* keeps your changes without going there. A click on
+the face there gives the server another one, which only you see. Without that it shows the server's own picture, if it
+has one and you have been there since. For another server, type its address in the box.
 
 While connected, the channels are on the left and yours is large and orange, with everybody in it: closed eyes are a
 muted microphone, a dark face with an open mouth is talking. A click on another channel goes there, and its three dots
@@ -28,10 +30,11 @@ running call goes on behind them. Every change counts at once and is kept, also 
 The arrow at the top, Esc, or Android's back button leads back. Ctrl+comma (Cmd+comma on a Mac) opens them too, where
 you left them. The version of the app is under **About**.
 
-The app is always dark, also on a computer set to light.
+Under **Language and app**, *Look* makes the app dark, light, or like the system. It is dark until you choose. What the
+app shows over games is always dark.
 
 Under **Voice and sound**, on a computer, *Microphone and camera access* shows whether the system lets DuskHope use them, and
-**Check access** has a Mac ask you if it did not yet. If one is blocked, **Open settings** leads to the right page of
+**Check microphone** and **Check camera** have a Mac ask you if it did not yet. If one is blocked, **Open settings** leads to the right page of
 Windows or macOS. During a call the app warns you if the microphone is blocked, because then nobody hears you.
 
 They are in `settings.json` in the app's config folder. If one value there can't be read, only that one goes
@@ -197,7 +200,8 @@ notification shows that you are connected. Swiping the app away ends the call.
 - **The server's name**: click it, then *Rename the server*. From 0.9.0 on, on both sides.
 - **Pictures**: click your own face, then *Choose a picture*. You need an account for that. The app cuts out the middle,
   makes it small, and leaves out everything else that was in the file, like the place where a photo was taken. Admins choose
-  a banner for the server after a click on its name: it is three times as wide as it is high. Moderators can take away
+  a banner for the server after a click on its name: it is three times as wide as it is high. From 0.9.2 on, on both sides,
+  *Choose a picture* in the same place gives it a small round one, which everybody sees in their list of servers. Moderators can take away
   the pictures of others. [Your avatar](#your-avatar) is there without choosing a picture.
 - **Private messages and pokes**: click a person. The server passes them on and does not keep them, so they are gone once
   you disconnect. They are encrypted on their way, but whoever runs the server could read them there.
@@ -227,6 +231,9 @@ the part to play, and a hotkey. Hotkeys work while another app is in front, but 
 on Wayland the desktop may ask you first. Sounds are mixed into your own voice stream, so they need no server support and
 work on TeamSpeak servers too. They play even while your microphone is muted, push-to-talk is up, or
 there is no microphone. Files are copied to `sounds/` in the config dir.
+
+The soundboard and the music can both be open: in a window one is above the other, or beside it where that would be too
+low. On a phone one of them is there at a time, and the switch at the top leads to the other.
 
 The **VoiceTeam** tab has the sounds published on
 [voiceteam.ir/soundboard](https://voiceteam.ir/soundboard): search, filter by category, play or preview,
@@ -364,12 +371,14 @@ On Windows, macOS (Apple Silicon) and Linux (x64) it then downloads the new vers
 call unless you ask for it. When it is ready, the first screen, the channel list and **About** offer to restart.
 Nothing is installed before you click that. If you were in a call, the app goes back to that server.
 
+On a Mac, an app that still is where it was downloaded can't be changed there. The new version is then put into
+Applications, in place of an older DuskHope if there is one, and starts from there. You can delete the downloaded one.
+
 It only installs what was signed with DuskHope's key. Where that is not possible, the same places link to
 the download page instead:
 
 - on Android, unless the app is from Google Play: then it does not ask GitHub, and Play updates it,
 - if you may not change the folder that the app is in,
-- on a Mac, if the app still runs from where it was downloaded: move it to Applications,
 - if you built the app yourself, for another system or without optimizations.
 
 On a Mac the system may ask for the microphone and the screen again after an update, because the app has no
