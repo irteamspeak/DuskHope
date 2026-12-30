@@ -8,16 +8,19 @@ use std::{
     time::Duration,
 };
 
-use duskhope_protocol::music::{Source, Wanted, MAX_LINK_LEN};
-use serde::Deserialize;
+use duskhope_protocol::{
+    music::{Ask, Music, Source, Wanted, MAX_LINK_LEN},
+    ChannelId,
+};
+use serde::{Deserialize, Serialize};
 use ureq::{
     config::Config,
-    http::Uri,
+    http::{Response, Uri},
     unversioned::{
         resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
         transport::{DefaultConnector, NextTimeout},
     },
-    Agent, Error,
+    Agent, Body, Error, RequestBuilder,
 };
 
 use crate::decode::{tidy, Fetched, MAX_BYTES, TOO_LARGE};
@@ -91,9 +94,10 @@ pub fn good_link(link: &str) -> bool {
 const NO_ANSWER: &str = "the search did not answer, try again in a moment";
 
 /// VoiceTeam's side of the music. `GET` says whether a server has music, `GET ?q=…` looks for songs, and the address of
-/// a song there says where it is right now.
+/// a song there says where it is right now. Beside it is the panel, where the owner steers the bot.
 pub struct Home {
     address: String,
+    panel: String,
     /// Says which server we are.
     key: String,
     agent: Agent,
@@ -104,13 +108,58 @@ struct Found {
     songs: Vec<FoundSong>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct FoundSong {
     title: String,
     #[serde(default)]
     artist: String,
     seconds: Option<f64>,
+    #[serde(default)]
     id: String,
+    /// In place of an id: a file that somebody else has.
+    link: Option<String>,
+}
+
+/// What the owner wants, who has the same bot in front of them on the website.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Order {
+    /// Come into this channel.
+    Join(ChannelId),
+    Add(Choice),
+    Ask(Ask),
+    /// Whether everybody in its channel may write to it what they want.
+    Listen(bool),
+    /// Write this into its channel.
+    Say(String),
+    /// Play this short sound now, in place of the song.
+    Clip(String),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Choice {
+    songs: Vec<FoundSong>,
+    pub now: bool,
+    pub by: String,
+}
+
+#[derive(Deserialize)]
+struct Orders {
+    orders: Vec<serde_json::Value>,
+}
+
+/// What the bot does, for the website.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub music: Option<Music>,
+    pub listen: bool,
+    pub said: Vec<Said>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Said {
+    pub by: String,
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +172,7 @@ struct Refusal {
     error: String,
 }
 
-enum No {
+pub enum No {
     /// This server has no music.
     Music,
     Answer(Error),
@@ -152,13 +201,21 @@ impl Home {
             address = other;
         }
         // The key is for nobody else, so it follows no redirect.
-        Self { address, key, agent: config(Duration::from_secs(20)).max_redirects(0).http_status_as_error(false).build().into() }
+        let panel = format!("{}panel", address.trim_end_matches("music"));
+        Self { address, panel, key, agent: config(Duration::from_secs(20)).max_redirects(0).http_status_as_error(false).build().into() }
+    }
+
+    /// The first header is how the website knows our programs.
+    fn signed<B>(&self, ask: RequestBuilder<B>) -> RequestBuilder<B> {
+        ask.header("x-duskhope-client", env!("CARGO_PKG_VERSION")).header("authorization", format!("Bearer {}", self.key))
     }
 
     fn get<T: serde::de::DeserializeOwned>(&self, address: &str, text: Option<&str>) -> Result<T, No> {
-        // The first header is how the website knows our programs.
-        let ask = self.agent.get(address).header("x-duskhope-client", env!("CARGO_PKG_VERSION")).header("authorization", format!("Bearer {}", self.key));
-        let mut answer = if let Some(text) = text { ask.query("q", text) } else { ask }.call()?;
+        let ask = self.signed(self.agent.get(address));
+        Self::read(if let Some(text) = text { ask.query("q", text) } else { ask }.call()?)
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(mut answer: Response<Body>) -> Result<T, No> {
         let status = answer.status().as_u16();
         let body = answer.body_mut().with_config().limit(1 << 20);
         match status {
@@ -194,11 +251,41 @@ impl Home {
         })
     }
 
+    /// What the owner wants. Waits for some time until there is something.
+    pub fn orders(&self) -> Result<Vec<Order>, No> {
+        let ask = self.signed(self.agent.get(&self.panel)).config().timeout_global(Some(Duration::from_secs(45))).build();
+        let all: Orders = Self::read(ask.call()?)?;
+        // One that is newer than we are does not keep us from the others.
+        Ok(all.orders.into_iter().filter_map(|o| serde_json::from_value(o).ok()).collect())
+    }
+
+    pub fn report(&self, report: &Report) -> Result<(), No> {
+        Self::read::<serde::de::IgnoredAny>(self.signed(self.agent.post(&self.panel)).send_json(report)?).map(drop)
+    }
+
+    /// The songs of an order.
+    pub fn chosen(&self, choice: Choice) -> Vec<Wanted> {
+        self.wanted(Found { songs: choice.songs })
+    }
+
+    /// A short sound from the website. Takes a while.
+    pub fn clip(&self, id: &str, dir: &Path) -> Result<Fetched, String> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(NOT_FOUND.into());
+        }
+        let mut answer = self.signed(self.agent.get(format!("{}/{id}", self.panel))).call().map_err(|e| e.to_string())?;
+        if answer.status() != 200 {
+            return Err(NOT_FOUND.into());
+        }
+        save(answer.body_mut().as_reader(), dir)
+    }
+
     fn wanted(&self, found: Found) -> Vec<Wanted> {
         let song = |s: FoundSong| {
-            let link = format!("{}/{}", self.address, s.id);
+            let ours = s.link.is_none();
+            let link = s.link.unwrap_or_else(|| format!("{}/{}", self.address, s.id));
             let title = tidy(&s.title);
-            (self.has(&link) && !title.is_empty()).then(|| Wanted { title, artist: tidy(&s.artist), secs: s.seconds.filter(|s| *s >= 1.0).map(|s| s as u32), source: Source::Link(link) })
+            (if ours { self.has(&link) } else { good_link(&link) } && !title.is_empty()).then(|| Wanted { title, artist: tidy(&s.artist), secs: s.seconds.filter(|s| *s >= 1.0).map(|s| s as u32), source: Source::Link(link) })
         };
         found.songs.into_iter().filter_map(song).take(MAX_FOUND).collect()
     }
@@ -270,8 +357,14 @@ mod tests {
         let found = home.wanted(serde_json::from_str(text).unwrap());
         assert_eq!(found[0].source, Source::Link(at("v1.a-_")));
         assert_eq!(found.iter().map(|s| (s.title.as_str(), s.artist.as_str(), s.secs)).collect::<Vec<_>>(), [("A song", "Someone", Some(200)), ("B", "", None)]);
+        // An order can also have songs that are elsewhere.
+        let order = r#"{"add":{"songs":[{"title":"A","id":"a"},{"title":"B","link":"https://example.com/b.mp3"},{"title":"C","link":"http://example.com/c.mp3"}],"now":false,"by":"Sara"}}"#;
+        let Order::Add(choice) = serde_json::from_str(order).unwrap() else { panic!("songs") };
+        assert_eq!(home.chosen(choice).into_iter().map(|s| s.source).collect::<Vec<_>>(), [Source::Link(at("a")), Source::Link("https://example.com/b.mp3".into())]);
+        assert!(matches!(serde_json::from_str(r#"{"ask":{"Pause":true}}"#).unwrap(), Order::Ask(Ask::Pause(true))));
+        assert!(matches!(serde_json::from_str(r#"{"ask":"Next"}"#).unwrap(), Order::Ask(Ask::Next)));
         // The key goes nowhere else.
-        for other in [&at(""), &at("../users"), &at("a/b"), &at("a?b=c"), "https://voiceteam.ir/api/app/duskhope/musical", "https://voiceteam.ir.example.com/api/app/duskhope/music/a", "http://voiceteam.ir/api/app/duskhope/music/a"] {
+        for other in ["https://voiceteam.ir/api/app/duskhope/panel", &at(""), &at("../users"), &at("a/b"), &at("a?b=c"), "https://voiceteam.ir/api/app/duskhope/musical", "https://voiceteam.ir.example.com/api/app/duskhope/music/a", "http://voiceteam.ir/api/app/duskhope/music/a"] {
             assert!(!home.has(other), "{other}");
         }
     }

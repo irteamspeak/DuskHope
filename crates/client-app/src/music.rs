@@ -128,6 +128,33 @@ pub fn is_bot(name: &str) -> bool {
     name.strip_prefix("VoiceTeam Music").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Chat commands for VoiceTeam's bot, for whoever can't control it otherwise.
+pub fn remote(ui: &mut Ui, query: &mut String, client: &Client) {
+    ui.add_space(14.0);
+    theme::section(ui, tr("Or use chat commands"));
+    paragraph(ui, tr("Everyone sees these messages."));
+    let r = theme::icon_field(ui, icon::MUSIC_NOTES, query, tr("Song, artist or link"), false);
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.horizontal(|ui| {
+        let send = ui.button(theme::with_icon(icon::PLAY, tr("Request"), 13.5, base().text)).clicked() || enter;
+        if send && !query.trim().is_empty() {
+            client.send_chat(format!("!play {}", query.trim()));
+            query.clear();
+        }
+        for (i, tip, cmd) in [
+            (icon::PAUSE, tr("Pause"), "!pause"),
+            (icon::PLAY_PAUSE, tr("Resume"), "!resume"),
+            (icon::SKIP_FORWARD, tr("Next song"), "!next"),
+            (icon::STOP, tr("Stop and clear the queue"), "!stop"),
+            (icon::QUEUE, tr("Show the queue"), "!queue"),
+        ] {
+            if theme::icon_button(ui, i, tip, base().subtle).clicked() {
+                client.send_chat(cmd.into());
+            }
+        }
+    });
+}
+
 fn explain(code: &str) -> String {
     match code {
         "missing" => tr("voiceteam.ir can't be controlled from this app yet."),
@@ -503,7 +530,7 @@ impl Music {
                     self.welcome(ui);
                 }
                 if here.bot_here {
-                    self.remote(ui, here.client);
+                    remote(ui, &mut self.query, here.client);
                 }
             }
         });
@@ -533,33 +560,6 @@ impl Music {
             }
             if ui.button(tr("Cancel")).clicked() {
                 self.link = None;
-            }
-        });
-    }
-
-    /// Chat commands, for people who do not own the server.
-    fn remote(&mut self, ui: &mut Ui, client: &Client) {
-        ui.add_space(14.0);
-        theme::section(ui, tr("Or use chat commands"));
-        paragraph(ui, tr("Everyone sees these messages."));
-        let r = theme::icon_field(ui, icon::MUSIC_NOTES, &mut self.query, tr("Song, artist or link"), false);
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.horizontal(|ui| {
-            let send = ui.button(theme::with_icon(icon::PLAY, tr("Request"), 13.5, base().text)).clicked() || enter;
-            if send && !self.query.trim().is_empty() {
-                client.send_chat(format!("!play {}", self.query.trim()));
-                self.query.clear();
-            }
-            for (i, tip, cmd) in [
-                (icon::PAUSE, tr("Pause"), "!pause"),
-                (icon::PLAY_PAUSE, tr("Resume"), "!resume"),
-                (icon::SKIP_FORWARD, tr("Next song"), "!next"),
-                (icon::STOP, tr("Stop and clear the queue"), "!stop"),
-                (icon::QUEUE, tr("Show the queue"), "!queue"),
-            ] {
-                if theme::icon_button(ui, i, tip, base().subtle).clicked() {
-                    client.send_chat(cmd.into());
-                }
             }
         });
     }

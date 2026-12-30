@@ -562,9 +562,22 @@ fn screens() {
         {
             let s = app.session.as_mut().unwrap();
             let channel = s.my_channel();
-            s.users.insert(4999, UserInfo { id: 4999, name: "Music Bot".into(), channel, ..Default::default() });
+            s.users.insert(4999, UserInfo { id: 4999, name: "VoiceTeam Music".into(), channel, ..Default::default() });
             s.player.told(None);
+            let bot = s.users.remove(&4999).unwrap();
             shot(&mut screen, app, "music-off", None);
+            app.session.as_mut().unwrap().users.insert(4999, bot);
+        }
+        // VoiceTeam's bot, started on the website, and somebody who can't choose DJs.
+        {
+            let s = app.session.as_mut().unwrap();
+            let me = s.me;
+            let role = std::mem::replace(&mut s.users.get_mut(&me).unwrap().role, Role::Guest);
+            shot(&mut screen, app, "music-website", None);
+            let bot = app.session.as_mut().unwrap().users.remove(&4999).unwrap();
+            shot(&mut screen, app, "music-off-guest", None);
+            app.session.as_mut().unwrap().users.insert(4999, bot);
+            app.session.as_mut().unwrap().users.get_mut(&me).unwrap().role = role;
         }
         for (tab, dj, n) in [(0, false, "music-listen"), (0, true, "music"), (1, true, "music-add"), (2, true, "music-lists")] {
             let s = app.session.as_mut().unwrap();

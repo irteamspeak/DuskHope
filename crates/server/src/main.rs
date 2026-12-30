@@ -435,7 +435,11 @@ async fn control_session(state: Arc<State>, sock: Conn, peer: SocketAddr, new: N
                     if text.len() > MAX_CHAT_LEN {
                         session.tx.send(ServerMsg::Error(format!("message not sent: longer than {MAX_CHAT_LEN} bytes")));
                     } else if !text.trim().is_empty() {
+                        let order = music.as_ref().filter(|_| text.trim_start().starts_with('!')).map(|to| (to, text.clone()));
                         state.chat(&session, text);
+                        if let Some((to, text)) = order {
+                            let _ = to.send(music::Msg::Said(session.clone(), text));
+                        }
                     }
                 }
                 ClientMsg::Away(away) => state.set_away(&session, away),

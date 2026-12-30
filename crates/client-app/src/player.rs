@@ -13,7 +13,7 @@ use egui_phosphor::regular as icon;
 use crate::{
     channels_ui,
     i18n::{problem, tr, trf},
-    music::{clock, paint_song, rows, Change, Held, Row},
+    music::{clock, is_bot, paint_song, remote, rows, Change, Held, Row},
     session::Session,
     session_ui::{self, dock_header},
     store::Settings,
@@ -223,7 +223,10 @@ fn no_dj(ui: &mut Ui, s: &mut Session) {
             ui.add(egui::Label::new(RichText::new(tr("Only DJs control the music. You choose them in the menu of a person or under “Members and bans”.")).size(12.5).color(c)).wrap());
         }
         // Without the bot there is no volume, and the card says who can bring it.
-        _ if s.player.music.is_none() => {}
+        _ if s.player.music.is_none() => {
+            theme::section(ui, tr("Is this your server?"));
+            ui.add(egui::Label::new(RichText::new(tr("Open “Account” and use the admin key from the server's page on voiceteam.ir. Then you can make yourself a DJ here, and search for songs.")).size(12.5).color(c)).wrap());
+        }
         _ => _ = ui.add(egui::Label::new(RichText::new(tr("Only DJs control the music. The volume above is yours alone.")).size(12.5).color(c)).wrap()),
     }
 }
@@ -281,10 +284,12 @@ fn now_playing(ui: &mut Ui, s: &mut Session, settings: &mut Settings, dj: bool, 
     let c = skin(ui);
     let ours = s.my_channel();
     let Some(m) = s.player.music.clone() else {
+        // On servers before 0.9.3, the one that the owner starts on the website is a guest, and does not listen to this panel.
+        let other = s.users.values().any(|u| u.channel == ours && is_bot(&u.name));
         Frame::new().fill(c.card).corner_radius(CornerRadius::same(theme::ROUND)).inner_margin(14.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(tr("Nothing is playing")).font(theme::semibold(16.0)).color(c.text));
-            let text = if dj { tr("Pick a song under “Add songs”, or bring the bot into your channel first.") } else { tr("A DJ can bring the music bot into a channel.") };
+            ui.label(RichText::new(if other { tr("The bot from the website is here") } else { tr("Nothing is playing") }).font(theme::semibold(16.0)).color(c.text));
+            let text = if other { tr("It was started on voiceteam.ir and is controlled there, or with chat commands if they were turned on for it. After an update of this server, this panel controls it too.") } else if dj { tr("Pick a song under “Add songs”, or bring the bot into your channel first.") } else { tr("A DJ can bring the music bot into a channel.") };
             ui.add(egui::Label::new(RichText::new(text).size(12.5).color(c.subtle)).wrap());
             if dj {
                 ui.add_space(4.0);
@@ -293,6 +298,10 @@ fn now_playing(ui: &mut Ui, s: &mut Session, settings: &mut Settings, dj: bool, 
                 }
             }
         });
+        // A DJ has the search of the server's own bot in the same place.
+        if other && !dj {
+            remote(ui, &mut s.player.query, &s.client);
+        }
         return;
     };
     if let Some(f) = m.failed.as_ref().filter(|f| s.player.seen.as_ref() != Some(f)) {
