@@ -29,6 +29,14 @@ jobs:
       - run: cargo build -p duskhope-server --locked
       - run: cargo test -p duskhope-client-core -p duskhope-client-app --locked
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Phones would go on using the old files.
+      - run: python3 web/tools/gen.py --check
+      - run: node web/tests/run.mjs
+
   client:
     strategy:
       # GitHub sometimes has no free Mac. That must not stop the other builds.
