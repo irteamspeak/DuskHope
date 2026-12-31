@@ -1,4 +1,5 @@
 // Asking VoiceTeam's site for a way into a server. The answer is a token that is good for a minute, for the bridge.
+import { token } from "./account.js";
 import { VERSION } from "./version.js";
 
 const ENDPOINT = new URL("../../api/app/voice", import.meta.url);
@@ -31,7 +32,7 @@ export function parse(text) {
 export async function ticket({ server, key, address }, nick) {
   const response = await fetch(ENDPOINT, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-duskhope-client": VERSION },
+    headers: { "content-type": "application/json", "x-duskhope-client": VERSION, ...(token() && { authorization: "Bearer " + token() }) },
     body: JSON.stringify({ server, key, address, nick }),
     signal: AbortSignal.timeout(15_000),
     cache: "no-store",

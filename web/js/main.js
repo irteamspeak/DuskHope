@@ -1,3 +1,4 @@
+import { mine, signedIn, token } from "./account.js";
 import { parse, ticket } from "./api.js";
 import { WORKER, choice, field, h, icon, row, sheet, toast, toggle } from "./dom.js";
 import { Call } from "./call.js";
@@ -111,7 +112,23 @@ function add(prefilled = "") {
     const same = servers.find((s) => (found.server ? s.server === found.server : s.address === found.address));
     const entry = same ? Object.assign(same, found.key || found.address ? found : {}) : { id: crypto.randomUUID(), name: found.address ?? "VoiceTeam", isNew: true, ...found };
     connect(entry);
-  });
+  }).querySelector("form").after(row("user", tr("My servers"), () => mine(connectMine), { note: "voiceteam.ir" }));
+}
+
+/** One of the user's own, as the site told us. */
+function connectMine(found) {
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+  const same = servers.find((s) => s.server === found.server);
+  connect(same ? Object.assign(same, { own: true }) : { id: crypto.randomUUID(), isNew: true, ...found });
+}
+
+/** The site does not say whether there is no such server or it is not for them, so neither can we. */
+function refused(entry) {
+  const address = !!entry.address;
+  const box = sheet(tr("You can't join this server"),
+    h("p", {}, address ? tr("Its owner has not opened this address to browsers, or there is no server here. Ask for an invite link and paste that instead.") : why("notFound")),
+    row("user", token() ? tr("My servers") : tr("It is my server: sign in"), () => { box.close(); mine(connectMine); }),
+    address && row("link", tr("I have an invite link"), () => { box.close(); add(); }));
 }
 
 function edit(entry) {
@@ -132,7 +149,8 @@ function edit(entry) {
     }, { danger: true }));
 }
 
-const invite = (s) => s.server && `https://voiceteam.ir/join/${s.server}${s.key ? "?k=" + s.key : ""}`;
+/** Without a key it opens nothing, unless the server is open to all. */
+const invite = (s) => s.server && (s.key || !s.own) && `https://voiceteam.ir/join/${s.server}${s.key ? "?k=" + s.key : ""}`;
 
 async function share(entry) {
   const url = invite(entry);
@@ -161,6 +179,7 @@ function connect(entry, given = passwords.get(entry.id) ?? {}) {
   call = new Call(entry, {
     ticket: get, login: given, settings, tone, openSettings,
     share: invite(entry) && (() => share(entry)),
+    secret: (account) => passwords.set(entry.id, Object.assign(given, { account })),
     over: (code) => ended(entry, given, code),
   });
   home?.remove();
@@ -188,6 +207,7 @@ function ended(entry, given, code) {
   old.remove();
   drawHome();
   if (code === "bad_password" || code === "name_taken" || code === "bad_account") return askAgain(entry, given, code);
+  if (code === "notFound") return refused(entry);
   if (code) toast(why(code));
 }
 
@@ -231,6 +251,7 @@ function openSettings() {
     choice(tr("Look"), [["dark", tr("Dark")], ["light", tr("Light")], ["system", tr("Like the system")]], settings.look, (look) => set({ look })),
     // In a call it would have to be drawn anew.
     !call && choice(tr("Language"), [["system", tr("Like the system")], ["en", "English"], ["fa", "فارسی"]], settings.lang, (wanted) => redraw({ lang: wanted })),
+    signedIn(() => { box.close(); toast(tr("You are signed out")); }),
     h("p", {}, tr("Keep DuskHope open while you talk: iPhone stops the microphone of web apps in the background.")),
     h("p", {}, "DuskHope " + VERSION));
   if (!call) return;
@@ -244,16 +265,32 @@ function openSettings() {
 
 // ───────────────────────── the page ─────────────────────────
 
-/** iPhone lays its keyboard over the page, and moves the page. */
+/**
+ * iPhone lays its keyboard over the page, and moves the page. On the Home Screen `innerHeight` may shrink along with it, so
+ * the keyboard is what is missing from the tallest we have seen at this width.
+ */
+const tallest = new Map();
+const typing = () => document.activeElement?.matches("textarea, input:not([type=range], [type=checkbox], [type=radio])");
+let keyboardOpen = false;
+
 function fit() {
-  const v = visualViewport;
-  const keyboard = innerHeight - v.height > 120;
-  document.documentElement.classList.toggle("keyboard", keyboard);
-  document.documentElement.style.setProperty("--height", keyboard ? v.height + "px" : "100dvh");
+  const v = visualViewport, root = document.documentElement;
+  const full = Math.max(tallest.get(innerWidth) ?? 0, innerHeight, root.clientHeight, v.height);
+  tallest.set(innerWidth, full);
+  const keyboard = full - v.height > 120 && (typing() || keyboardOpen);
   if (keyboard) scrollTo(0, 0);
+  root.classList.toggle("keyboard", keyboard);
+  root.style.setProperty("--height", keyboard ? v.height + "px" : "100dvh");
+  // How far the part that can be seen was moved, if the page did not stay where it belongs.
+  root.style.setProperty("--shift", keyboard ? v.offsetTop + "px" : "0px");
+  if (keyboard && !keyboardOpen) document.activeElement.scrollIntoView({ block: "nearest" });
+  keyboardOpen = keyboard;
 }
 visualViewport.addEventListener("resize", fit);
-visualViewport.addEventListener("scroll", () => scrollTo(0, 0));
+visualViewport.addEventListener("scroll", fit);
+// Not every version says so when the keyboard has come or gone.
+for (const what of ["focusin", "focusout"]) addEventListener(what, () => [50, 400, 800].forEach((ms) => setTimeout(fit, ms)));
+fit();
 
 addEventListener("popstate", () => call?.closeChat());
 addEventListener("pagehide", (e) => e.persisted || call?.engine.leave());

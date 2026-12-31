@@ -37,7 +37,7 @@ export function unsupported() {
 
 export class Engine {
   /**
-   * `on`: status(name, code), state(state), chat(line), notice(code), voices(set of ids, whether we send).
+   * `on`: status(name, code), state(state), chat(line), notice(code, message), manage(message), voices(set of ids, whether we send).
    * `ticket()`: a promise of `{ url, token }` or `{ error }`.
    */
   constructor(on, ticket, login, settings) {
@@ -445,13 +445,16 @@ export class Engine {
         this.failed = String(m.code);
         break;
       case "notice":
-        this.on.notice(String(m.code));
+        this.on.notice(String(m.code), String(m.message));
         break;
       case "identity": // so that groups and bans stay with the person
         save("identity", m.identity);
         break;
       case "state":
         this.state(m);
+        break;
+      case "people": case "djs": case "done":
+        this.on.manage(m);
         break;
       case "chat":
         this.on.chat({ target: m.target, from: m.from, mine: m.from_id === this.own, with: m.with, text: m.text, at: Date.now() });

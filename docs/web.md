@@ -11,8 +11,17 @@ work too.
 Channels with passwords, voice (automatic, push to talk, always on), mute and deafen, volume for each person, chat of
 the channel, private messages, pokes, away, blocking, finding channels and people, English and Persian, dark and light.
 
-Not in it: files and pictures, screen and camera, music bot, soundboard, admin tools, accounts of voiceteam.ir, and
-servers that are not at VoiceTeam.
+On DuskHope servers also accounts and the admin key, and for moderators and admins: roles, DJs, moving, kicking and banning
+people, members and bans, adding, editing and deleting channels, and renaming the server. The server decides who may do what.
+
+Signing in to voiceteam.ir (Settings, or when a server can't be joined) lists one's own servers and joins them without an invite
+link. Everybody else needs a link, unless the owner opened the server to all.
+
+Not in it: files and pictures, screen and camera, playing music, soundboard, TeamSpeak's rights and groups, and servers
+that are not at VoiceTeam.
+
+Everybody who joins from a browser reaches the server from the bridge's address, and DuskHope bans by address too. So a ban of
+one of them keeps out the others; the app says so before.
 
 iPhone limits it as well:
 
@@ -32,6 +41,8 @@ TeamSpeak or DuskHope server, and to the page over a WebSocket. Its protocol is 
 | `js/engine.js` | microphone, Opus, WebSocket, coming back after a lost connection |
 | `worklets/` | sound on the audio thread; `jitter.js` keeps back 60 to 300 ms, by how unevenly voice arrives |
 | `js/call.js`, `chat.js`, `main.js` | the screens |
+| `js/account.js` | signing in to voiceteam.ir, one's own servers |
+| `js/manage.js` | accounts, roles, bans and channels of a DuskHope server |
 | `js/channels.js` | order and look of channels |
 | `js/api.js` | what people paste, and asking the site for a token |
 | `sw.js` | keeps the app's own files on the phone; nothing from servers or the site's API |
@@ -41,8 +52,8 @@ There are no dependencies and no build step. After any change in `web/` run `pyt
 in `sw.js` is how phones notice an update. Persian texts come from the native client's `i18n.rs`; those that only the web
 app has are in `gen.py`.
 
-Server passwords are only kept until the app is closed. Invite keys and the TeamSpeak identity are kept in the
-browser's storage.
+Server passwords are only kept until the app is closed. Invite keys, the TeamSpeak identity and the token of voiceteam.ir are
+kept in the browser's storage. That token only opens the user's own servers, and ends by signing out here or on the site.
 
 ## Try it
 
@@ -63,7 +74,8 @@ Tests: `node web/tests/run.mjs`.
 `https://voiceteam.ir/app/`. The page has to be on the same origin as the API and the bridge.
 
 The app asks `POST /api/app/voice` for a join token. Header `x-duskhope-client: <version>`, body in JSON:
-`{ "server": "<id>", "key": "<invite key, if any>", "nick": "..." }` or `{ "address": "host:port", "nick": "..." }`.
+`{ "server": "<id>", "key": "<invite key, if any>", "nick": "..." }` or `{ "address": "host:port", "nick": "..." }`. With
+`Authorization: Bearer <token>` it also opens the servers of whoever signed in.
 
 | answer | |
 |---|---|
@@ -76,4 +88,5 @@ The page's Content-Security-Policy allows nothing from other sites, no inline sc
 except through the policy in `js/dom.js`, which only gets our own drawings. `tools/serve.py` sends the same policy, so a
 mistake shows up here.
 
-Private messages, pokes and DuskHope servers need a bridge from 2026-12-29 or newer.
+Private messages, pokes and DuskHope servers need a bridge from 2026-12-29 or newer. Admin tools and accounts need one that
+tells roles (2026-12-31); with an older one they are not shown.
