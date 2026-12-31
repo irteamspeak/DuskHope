@@ -11,7 +11,8 @@ NOTE = "// Made by tools/gen.py. Don't change it by hand.\n"
 
 ICONS = """ARROW_LEFT ARROW_UP CARET_DOWN CARET_RIGHT CHAT_CIRCLE CHATS_CIRCLE CHECK DOTS_THREE DOTS_THREE_VERTICAL
 EAR_SLASH EXPORT EYE EYE_SLASH HAND_POINTING HAND_WAVING HEADPHONES INFO LINK LOCK_SIMPLE MAGNIFYING_GLASS MICROPHONE
-MICROPHONE_SLASH MOON PLUS PLUS_SQUARE PROHIBIT SLIDERS_HORIZONTAL SPEAKER_HIGH SPEAKER_LOW SPEAKER_SLASH USER_PLUS WARNING X""".split()
+MICROPHONE_SLASH MOON PLUS PLUS_SQUARE PROHIBIT SLIDERS_HORIZONTAL SPEAKER_HIGH SPEAKER_LOW SPEAKER_SLASH USER_PLUS WARNING X
+USER USERS_THREE USER_MINUS SIGN_OUT CROWN_SIMPLE SHIELD_CHECK VINYL_RECORD PENCIL_SIMPLE TRASH ARROWS_LEFT_RIGHT""".split()
 
 # Texts that only the web app has.
 OWN = {
@@ -54,6 +55,46 @@ OWN = {
     "Sensitivity": "حساسیت میکروفون",
     "Remove this server from the list?": "این سرور از فهرست حذف شود؟",
     "Everyone sees these messages.": "همه این پیام‌ها را می‌بینند.",
+    "A ban also keeps out others on the same internet connection. Everybody who joins from a browser shares one, so for them kick is better.":
+        "بن، بقیهٔ کسانی را هم که از همان اینترنت وصل‌اند بیرون نگه می‌دارد. همهٔ کسانی که از مرورگر می‌آیند یک اینترنت مشترک دارند، پس برای آن‌ها اخراج بهتر است.",
+    "After":
+        "بعد از",
+    "DJ: controls the music bot":
+        "DJ: ربات موسیقی را کنترل می‌کند",
+    "How long":
+        "تا کی",
+    "I have an invite link":
+        "لینک دعوت دارم",
+    "Is this your server? Paste its key, and you are its admin.":
+        "سرور مال توست؟ کلیدش را بچسبان تا ادمینش شوی.",
+    "It is my server: sign in":
+        "سرور خودم است: ورود به حساب",
+    "Its owner has not opened this address to browsers, or there is no server here. Ask for an invite link and paste that instead.":
+        "صاحبش این آدرس را برای مرورگر باز نکرده، یا اینجا سروری نیست. لینک دعوت بگیر و آن را بچسبان.",
+    "Move idle people to this channel":
+        "افراد بی‌کار به این کانال بروند",
+    "My account":
+        "حساب من",
+    "My servers":
+        "سرورهای من",
+    "Off":
+        "خاموش",
+    "Open voiceteam.ir":
+        "باز کردن voiceteam.ir",
+    "Sign in there, and check that it shows the same code:":
+        "آنجا وارد شو و ببین همین کد را نشان می‌دهد:",
+    "Signed in":
+        "وارد شدی",
+    "Then come back here.":
+        "بعد به همین‌جا برگرد.",
+    "They need an account before they can have a role. They make one under “My account”.":
+        "برای نقش گرفتن اول باید حساب داشته باشد. خودش از «حساب من» می‌سازد.",
+    "You are signed out":
+        "از حساب خارج شدی",
+    "You can't join this server":
+        "نمی‌توانی وارد این سرور شوی",
+    "You have no servers on voiceteam.ir.":
+        "در voiceteam.ir سروری نداری.",
     "Share the invite link": "فرستادن لینک دعوت",
     "Update ready. Tap to use it.": "نسخهٔ جدید آماده است. برای استفاده بزن.",
 }

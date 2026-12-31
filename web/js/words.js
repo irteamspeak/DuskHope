@@ -27,7 +27,29 @@ export function why(code) {
   }
 }
 
-export function notice(code) {
+/** What a DuskHope server says, in its own words. */
+export function said(message) {
+  const text = ofServer(message);
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+function ofServer(message) {
+  switch (message) {
+    case "you are not allowed to do that": return tr("you are not allowed to do that");
+    case "there is already a channel with this name": return tr("there is already a channel with this name");
+    case "this server has no room for more channels": return tr("this server has no room for more channels");
+    case "a channel can't be in there": return tr("a channel can't be in there");
+    case "a channel needs a name": return tr("a channel needs a name");
+    case "they need an account for that": return tr("they need an account for that");
+    case "somebody else is here with the same name": return tr("somebody else is here with the same name");
+    case "the password is too short or too long": return tr("the password is too short or too long");
+    case "too many wrong passwords, try again in a minute": return tr("Too many attempts. Wait a few minutes, then try again.");
+    case "The server did not accept this key: it is wrong or has already been used.": return tr("The server did not accept this key: it is wrong or has already been used.");
+    default: return tr("That did not work.");
+  }
+}
+
+export function notice(code, message) {
   switch (code) {
     case "channel_password": return tr("That was not the right password.");
     case "channel_closed": return tr("This channel is not open to you.");
@@ -37,6 +59,6 @@ export function notice(code) {
     case "too_fast": return tr("That was too fast. Wait a moment.");
     case "person_gone": return tr("They are no longer connected.");
     case "noMic": return tr("Microphone not available");
-    default: return tr("That did not work.");
+    default: return said(message);
   }
 }

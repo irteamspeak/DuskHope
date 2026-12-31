@@ -5,15 +5,19 @@ import { field, h, icon, keyed, row, sheet, text, toast } from "./dom.js";
 import { Engine } from "./engine.js";
 import { person } from "./face.js";
 import { tr } from "./i18n.js";
+import { Manage, mark, roleName } from "./manage.js";
 import { load, save } from "./store.js";
 import { notice } from "./words.js";
 
 export class Call {
   /** `over(code)`: it has ended. `about(server)`: what we learned of the server. `settings()`: opens them. */
-  constructor(entry, { ticket, login, settings, over, share, openSettings, tone }) {
+  constructor(entry, { ticket, login, settings, over, secret, share, openSettings, tone }) {
     this.entry = entry;
     this.over = over;
     this.share = share;
+    /** We have another password now, which we need to come back. */
+    this.secret = secret;
+    this.manage = new Manage(this);
     this.openSettings = openSettings;
     this.talks = new Talks();
     this.status = "connecting";
@@ -25,7 +29,8 @@ export class Call {
       status: (s, code) => this.onStatus(s, code),
       state: (s) => this.onState(s),
       chat: (m) => this.onChat(m),
-      notice: (code) => this.onNotice(code),
+      notice: (code, message) => this.onNotice(code, message),
+      manage: (m) => this.manage.told(m),
       voices: (v, sending) => this.onVoices(v, sending),
     }, ticket, login, settings);
     this.mode = settings.mode;
@@ -140,9 +145,9 @@ export class Call {
     this.draw();
   }
 
-  onNotice(code) {
+  onNotice(code, message) {
     if (code === "channel_password" && this.wanted) return this.askPassword(this.wanted, true);
-    toast(notice(code));
+    toast(notice(code, message));
   }
 
   onVoices(voices, sending) {
@@ -247,7 +252,7 @@ export class Call {
 
   sign(el, p) {
     const loud = this.engine.volumeOf(p.name);
-    const symbol = this.blocked.includes(p.name) ? "prohibit" : loud === 0 ? "speaker_slash" : p.output_muted ? "ear_slash" : p.away ? "moon" : loud < 1 ? "speaker_low" : loud > 1 ? "speaker_high" : null;
+    const symbol = this.blocked.includes(p.name) ? "prohibit" : loud === 0 ? "speaker_slash" : p.output_muted ? "ear_slash" : p.away ? "moon" : mark(p) ? mark(p) : loud < 1 ? "speaker_low" : loud > 1 ? "speaker_high" : null;
     if (el.symbol === symbol) return;
     el.symbol = symbol;
     el.hidden = !symbol;
@@ -283,7 +288,7 @@ export class Call {
     text(names, shut && c.total ? String(c.total) : c.people.map((p) => p.name).join(", "));
     el.fold && el.fold.setAttribute("aria-expanded", !shut);
     el.fold && el.fold.setAttribute("aria-label", shut ? tr("Show the channels inside {}", c.name) : tr("Hide the channels inside {}", c.name));
-    el.lastChild.hidden = !c.people.length;
+    el.lastChild.hidden = !c.people.length && !this.manage.admin;
   }
 
   // ───────────────────────── what one can do ─────────────────────────
@@ -326,7 +331,7 @@ export class Call {
   crowd(id) {
     const c = this.arranged.find((c) => c.id === id);
     if (!c) return;
-    const box = sheet(c.name, c.people.map((p) => this.personRow(p, () => { box.close(); this.person(p.id); })));
+    const box = sheet(c.name, c.people.map((p) => this.personRow(p, () => { box.close(); this.person(p.id); }, p.role && p.role !== "Guest" ? roleName(p.role) : null)), this.manage.channel(c, () => box.close()));
   }
 
   personRow(p, onclick, note) {
@@ -339,6 +344,7 @@ export class Call {
     if (p.id === this.state.own) {
       const { away } = this.engine;
       const box = sheet(p.name, row("moon", away ? tr("Online") : tr("Set as away"), () => { this.engine.setAway(!away); box.close(); }),
+        p.role && row("user", tr("My account"), () => { box.close(); this.manage.account(); }, { note: roleName(p.role) }),
         row("sliders_horizontal", tr("Settings"), () => { box.close(); this.openSettings(); }));
       return;
     }
@@ -354,6 +360,7 @@ export class Call {
       !blocked && row("chat_circle", tr("Private message"), () => { box.close(); this.openChat(this.talks.with(p)); }),
       !blocked && row("hand_waving", tr("Poke"), () => { box.close(); this.poke(p); }),
       p.channel !== this.own()?.channel && row("arrow_up", tr("Join {}", this.state.channels.find((c) => c.id === p.channel)?.name ?? ""), () => { box.close(); this.go(p.channel); }),
+      this.manage.person(p, () => box.close()),
       row("prohibit", blocked ? tr("Unblock") : tr("Block"), () => { box.close(); this.block(p, !blocked); }, { danger: !blocked }),
       !blocked && h("p", {}, tr("You don't hear them, and don't see what they write.")));
   }
@@ -383,6 +390,7 @@ export class Call {
       this.state?.server.welcome && h("p", { dir: "auto" }, this.state.server.welcome.replace(/\[\/?\w+(=[^\]]*)?\]/g, "")),
       row("magnifying_glass", tr("Find a channel or person"), () => { box.close(); this.find(); }),
       this.share && row("user_plus", tr("Share the invite link"), () => { box.close(); this.share(); }),
+      this.manage.server(() => box.close()),
       row("moon", this.engine.away ? tr("Online") : tr("Set as away"), () => { this.engine.setAway(!this.engine.away); box.close(); }),
       row("sliders_horizontal", tr("Settings"), () => { box.close(); this.openSettings(); }));
   }

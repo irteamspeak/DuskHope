@@ -53,3 +53,11 @@ export function visible(list, { folded, hideEmpty, here }) {
   }
   return out;
 }
+
+/** Where a channel can go in what `arrange` gave: not into itself, and with what is inside it no deeper than `most`. */
+export function places(all, id, most) {
+  const at = all.findIndex((c) => c.id === id);
+  let end = at, below = 0;
+  if (at >= 0) while (++end < all.length && all[end].depth > all[at].depth) below = Math.max(below, all[end].depth - all[at].depth);
+  return all.filter((c, i) => (at < 0 || i < at || i >= end) && c.depth + 1 + below <= most);
+}

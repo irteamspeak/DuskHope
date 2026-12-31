@@ -79,7 +79,7 @@ export function sheet(title, ...content) {
   const close = () => box.close();
   const box = h("dialog.sheet", { "aria-label": title },
     h("header", {}, h("h2", {}, title), h("button.round.close", { onclick: close }, icon("x"))),
-    h(".body", {}, ...content));
+    h(".body", {}, ...content.flat().filter(Boolean)));
   box.addEventListener("click", (e) => e.target === box && close());
   box.addEventListener("close", () => box.remove());
   document.body.append(box);

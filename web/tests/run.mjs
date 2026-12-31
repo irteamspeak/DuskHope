@@ -1,7 +1,7 @@
 // The parts of the web app that need no browser: `node web/tests/run.mjs`. In a browser, import it from a page.
 globalThis.location ??= { hostname: "voiceteam.ir" };
 const { parse } = await import("../js/api.js");
-const { arrange, heading, visible } = await import("../js/channels.js");
+const { arrange, heading, places, visible } = await import("../js/channels.js");
 const { chosen, features } = await import("../js/face.js");
 const { Talks } = await import("../js/chat.js");
 const { Jitter, LEAST, MOST } = await import("../worklets/jitter.js");
@@ -39,6 +39,10 @@ const all = arrange(tree, people);
 same("folded", ids(visible(all, { folded: [1], hideEmpty: false })), [1, 2, 3]);
 same("without the empty ones", ids(visible(all, { folded: [], hideEmpty: true })), [1, 5]);
 same("ours is above", ids(visible(all, { folded: [], hideEmpty: false, here: 5 })), [1, 4, 2, 3]);
+same("a new channel can go anywhere", ids(places(all, undefined, 4)), [1, 4, 5, 2, 3]);
+same("not into itself or what is inside it", ids(places(all, 1, 4)), [2, 3]);
+same("not too deep", ids(places(all, undefined, 1)), [1, 2, 3]);
+same("nor what is inside it", ids(places(all, 1, 1)), []);
 const look = (name, depth = 0) => heading({ name, depth });
 same("a heading", look("[cspacer1]Gaming"), { text: "Gaming", align: "c" });
 same("a line", look("[*spacer2]_"), "");
