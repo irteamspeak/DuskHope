@@ -20,8 +20,11 @@ const MAX_AUTO: u64 = 5 << 20;
 const MAX_BYTES: u64 = 25 << 20;
 /// The longer side, in pixels.
 const MAX_SIDE: u32 = 1280;
-/// Kept in memory. The others are loaded again when they come back into view.
-const MAX_KEPT: usize = 20;
+/// So many pixels of pictures that are not on screen stay in memory, at 4 bytes each: about a dozen photos. The others
+/// are loaded again when they come back into view.
+const MAX_HIDDEN: usize = 12 << 20;
+/// Whatever was on screen before that is not there any more.
+const HIDDEN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -92,13 +95,28 @@ impl Pictures {
             };
             self.all.insert(source, (state, Instant::now()));
         }
-        let ready = self.all.iter().filter(|(_, (s, _))| matches!(s, State::Ready(_))).count();
-        if ready > MAX_KEPT {
-            let old = self.all.iter().filter(|(_, (s, seen))| matches!(s, State::Ready(_)) && seen.elapsed() > Duration::from_secs(5));
-            if let Some(oldest) = old.min_by_key(|(_, (_, seen))| *seen).map(|(k, _)| k.clone()) {
-                self.all.remove(&oldest);
-            }
+        self.forget_some(HIDDEN);
+    }
+
+    /// The ones not seen for the longest time go first.
+    fn forget_some(&mut self, after: Duration) {
+        let hidden = self.all.iter().filter_map(|(source, (state, seen))| match state {
+            State::Ready(t) if seen.elapsed() > after => Some((*seen, t.resolution().iter().product(), source)),
+            _ => None,
+        });
+        let mut hidden: Vec<_> = hidden.collect();
+        let mut pixels: usize = hidden.iter().map(|(_, size, _)| *size).sum();
+        if pixels <= MAX_HIDDEN {
+            return;
         }
+        hidden.sort_by_key(|(seen, ..)| *seen);
+        let go = hidden.into_iter().take_while(|(_, size, _)| {
+            let more = pixels > MAX_HIDDEN;
+            pixels -= size;
+            more
+        });
+        let go: Vec<Source> = go.map(|(.., source)| source.clone()).collect();
+        go.iter().for_each(|source| drop(self.all.remove(source)));
     }
 
     pub fn ask(&mut self, source: Source) {
@@ -256,6 +274,30 @@ mod tests {
     fn knows_pictures_by_their_name() {
         assert!(["a.png", "عکس.JPG", "https://x.com/a.webp?w=1#b"].into_iter().all(is_picture));
         assert!(!["png", "a.svg", "a.png.exe", "https://x.com/?a.png", ""].into_iter().any(is_picture));
+    }
+
+    #[test]
+    fn large_pictures_make_room_for_each_other() {
+        let ctx = egui::Context::default();
+        let mut p = Pictures::default();
+        let start = Instant::now();
+        let add = |p: &mut Pictures, n: usize, side: usize| {
+            let picture = ctx.load_texture("picture", ColorImage::filled([side; 2], egui::Color32::RED), egui::TextureOptions::LINEAR);
+            p.all.insert(Source::Link(n.to_string()), (State::Ready(picture), start + Duration::from_micros(n as u64)));
+        };
+        let there = |p: &Pictures, n: usize| p.all.contains_key(&Source::Link(n.to_string()));
+        (0..30).for_each(|n| add(&mut p, n, 1024));
+        p.forget_some(Duration::from_secs(60));
+        assert_eq!(p.all.len(), 30, "they are on screen");
+        std::thread::sleep(Duration::from_millis(1));
+        p.forget_some(Duration::ZERO);
+        assert!(p.all.len() == 12 && !there(&p, 17) && there(&p, 18), "the newest 12 stay");
+        // Small ones take no room worth speaking of.
+        let mut p = Pictures::default();
+        (0..100).for_each(|n| add(&mut p, n, 200));
+        std::thread::sleep(Duration::from_millis(1));
+        p.forget_some(Duration::ZERO);
+        assert_eq!(p.all.len(), 100);
     }
 
     #[test]

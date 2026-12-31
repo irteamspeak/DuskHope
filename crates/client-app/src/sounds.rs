@@ -113,6 +113,8 @@ pub struct Sounds {
     /// Also play sounds on our own speakers.
     hear: bool,
     list: Vec<Sound>,
+    /// Whether they are in memory, or will be soon.
+    loaded: bool,
     next_id: SoundId,
     adding: usize,
     errors: Vec<String>,
@@ -165,19 +167,11 @@ impl Sounds {
             .enumerate()
             .map(|(i, entry)| Sound { id: i as SoundId, entry, audio: Audio::Loading })
             .collect();
-        let jobs: Vec<(SoundId, PathBuf)> = list.iter().map(|s| (s.id, dir().join(&s.entry.file))).collect();
-        let (tx2, ctx2) = (tx.clone(), ctx.clone());
-        thread::spawn(move || {
-            for (id, path) in jobs {
-                let _ = tx2.send(Msg::Loaded(id, Clip::load(&path).map_err(|e| format!("{e:#}"))));
-            }
-            let _ = tx2.send(Msg::LoadDone);
-            ctx2.request_repaint();
-        });
         Self {
             volume: saved.volume.clamp(0.0, 1.0),
             hear: saved.hear,
             next_id: list.len() as SoundId,
+            loaded: list.is_empty(),
             list,
             adding: 0,
             errors: Vec::new(),
@@ -206,8 +200,26 @@ impl Sounds {
         }
     }
 
+    /// Decoded they are large, so they only come into memory once there is somebody to hear them.
+    fn read(&mut self) {
+        if std::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        let waiting = self.list.iter().filter(|s| matches!(s.audio, Audio::Loading));
+        let jobs: Vec<(SoundId, PathBuf)> = waiting.map(|s| (s.id, dir().join(&s.entry.file))).collect();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            for (id, path) in jobs {
+                let _ = tx.send(Msg::Loaded(id, Clip::load(&path).map_err(|e| format!("{e:#}"))));
+            }
+            let _ = tx.send(Msg::LoadDone);
+            ctx.request_repaint();
+        });
+    }
+
     /// Apply our settings to a fresh connection.
     pub fn attach(&mut self, client: &Client, voice: &Keys) {
+        self.read();
         client.sounds().set_volume(self.volume);
         {
             let mut live = self.hotkeys.live.lock().unwrap();

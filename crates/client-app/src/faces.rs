@@ -13,7 +13,7 @@ use std::{
         mpsc::{channel, Receiver, Sender},
         Arc,
     },
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use duskhope_client_core::{text, Client, Look, Looks, Miss, Transfer, UserId, UserInfo, FIRST_ICON};
@@ -43,6 +43,8 @@ const TIDY_AFTER: u64 = 2 << 20;
 const MAX_KEPT: usize = 200;
 const PICTURE_SIDE: u32 = 192;
 const ICON_SIDE: u32 = 64;
+/// How long a picture stays in memory besides what was made from it for the screen. After that it is only on disk.
+const RESTS: Duration = Duration::from_secs(5);
 /// How often a picture is tried when the connection breaks meanwhile.
 const TRIES: u8 = 3;
 
@@ -59,11 +61,22 @@ enum Key {
 }
 
 pub struct Picture {
-    /// Its colors are multiplied with how opaque they are.
-    image: RgbaImage,
+    /// Its colors are multiplied with how opaque they are. Only here while sizes are made from it.
+    image: Option<RgbaImage>,
     path: PathBuf,
     /// By width in pixels: made for the screen they look better than what it does itself.
     sizes: Vec<(u32, TextureHandle)>,
+    /// When the last one was made.
+    made: Instant,
+    again: Again,
+}
+
+/// Whether the picture is needed from the disk once more, for another size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Again {
+    No,
+    Wanted,
+    Asked,
 }
 
 enum State {
@@ -269,21 +282,47 @@ impl Reader {
 
 impl Picture {
     pub fn new(image: RgbaImage, path: PathBuf) -> Self {
-        Self { image, path, sizes: Vec::new() }
+        Self { image: Some(image), path, sizes: Vec::new(), made: Instant::now(), again: Again::No }
     }
 
-    /// For a square of so many pixels.
+    /// Whether there is one for a square of so many pixels, or can be right away.
+    pub fn has(&self, side: u32) -> bool {
+        self.image.is_some() || self.sizes.iter().any(|(s, _)| *s == side)
+    }
+
+    /// It was read again.
+    pub fn give(&mut self, image: RgbaImage) {
+        (self.image, self.made, self.again) = (Some(image), Instant::now(), Again::No);
+    }
+
+    /// Only keep what was made from it.
+    pub fn rest(&mut self) {
+        if !self.sizes.is_empty() {
+            self.image = None;
+        }
+    }
+
+    /// For a square of so many pixels. Without the picture it is the one that comes closest, until that is here again.
     pub fn texture(&mut self, ctx: &egui::Context, side: u32) -> &TextureHandle {
         if let Some(i) = self.sizes.iter().position(|(s, _)| *s == side) {
             return &self.sizes[i].1;
         }
-        let (w, h) = fit(self.image.width(), self.image.height(), side);
-        let small = resize(&self.image, w, h);
+        let Some(image) = &self.image else {
+            if self.again == Again::No {
+                self.again = Again::Wanted;
+                ctx.request_repaint();
+            }
+            let near = (0..self.sizes.len()).min_by_key(|i| self.sizes[*i].0.abs_diff(side));
+            return &self.sizes[near.unwrap_or(0)].1;
+        };
+        let (w, h) = fit(image.width(), image.height(), side);
+        let small = resize(image, w, h);
         let image = ColorImage::from_rgba_premultiplied([w as usize, h as usize], small.as_raw());
         // More than there are places for them: the screen changed.
         if self.sizes.len() >= 6 {
             self.sizes.clear();
         }
+        self.made = Instant::now();
         self.sizes.push((side, ctx.load_texture("face", image, egui::TextureOptions::LINEAR)));
         &self.sizes[self.sizes.len() - 1].1
     }
@@ -303,7 +342,13 @@ impl Inner {
         let (state, seen) = self.all.get_mut(&key)?;
         *seen = now;
         match state {
-            State::Ready(p) => return Some(p),
+            State::Ready(p) => {
+                if let (Again::Wanted, Some(reader)) = (p.again, &self.reader) {
+                    let _ = reader.jobs.send((key, false));
+                    p.again = Again::Asked;
+                }
+                return Some(p);
+            }
             // It came into view, and the next frame can begin with it.
             State::Wanted(_) if idle => ctx.request_repaint(),
             _ => {}
@@ -329,6 +374,15 @@ impl Inner {
     fn take_in(&mut self) {
         let found: Vec<_> = self.reader.iter().flat_map(|r| r.found.try_iter()).collect();
         for (key, found) in found {
+            if let Some((State::Ready(p), _)) = self.all.get_mut(&key) {
+                match found {
+                    Found::Picture(image, path) if path == p.path => p.give(image),
+                    Found::Picture(image, path) => *p = Picture::new(image, path),
+                    // It is no longer on disk. What we have of it is good enough.
+                    Found::Nothing | Found::Broken => {}
+                }
+                continue;
+            }
             let state = match found {
                 Found::Picture(image, path) => State::Ready(Picture::new(image, path)),
                 Found::Nothing if key.look().is_some() => State::Wanted(0),
@@ -380,6 +434,13 @@ impl Inner {
     }
 
     fn forget_some(&mut self, last: Instant) {
+        for (state, _) in self.all.values_mut() {
+            if let State::Ready(p) = state {
+                if p.made.elapsed() > RESTS {
+                    p.rest();
+                }
+            }
+        }
         let mut old: Vec<(Instant, Key)> = self.all.iter().filter(|(_, (s, _))| matches!(s, State::Ready(_))).map(|(k, (_, seen))| (*seen, k.clone())).collect();
         if old.len() > MAX_KEPT {
             old.sort_by_key(|(seen, _)| *seen);
@@ -645,7 +706,6 @@ fn icons<'a>(looks: &'a Looks, u: &UserInfo) -> Vec<(u32, Option<&'a str>)> {
 mod tests {
     use super::*;
     use duskhope_client_core::GroupLook;
-    use std::time::Duration;
 
     fn png(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -732,6 +792,39 @@ mod tests {
         let twice = resize(&small, 32, 32);
         assert_eq!((twice.get_pixel(15, 3).0, twice.get_pixel(16, 3).0), ([255; 4], [0; 4]));
         assert!(resize(&small, 24, 24).pixels().all(|p| p.0[0] <= p.0[3]));
+    }
+
+    #[test]
+    fn a_picture_is_only_in_memory_while_sizes_are_made() {
+        let ctx = egui::Context::default();
+        let image = || RgbaImage::from_pixel(192, 192, image::Rgba([9; 4]));
+        let key = person("ab", "h1");
+        let mut inner = Inner { server: Some("s".into()), ..Default::default() };
+        let ((jobs, asked), (tx, found)) = (channel(), channel());
+        inner.reader = Some(Reader { jobs, found });
+        inner.all.insert(key.clone(), (State::Ready(Picture::new(image(), "p".into())), Instant::now()));
+        let width = |inner: &mut Inner, side| inner.look(&ctx, key.clone()).unwrap().texture(&ctx, side).resolution()[0];
+        assert_eq!(width(&mut inner, 60), 60);
+        let old = |inner: &mut Inner| {
+            let State::Ready(p) = &mut inner.all.values_mut().next().unwrap().0 else { panic!() };
+            p.made -= RESTS * 2;
+        };
+        old(&mut inner);
+        inner.forget_some(Instant::now());
+        // One that was made stays, and is stretched until the picture is here again. That is asked for once.
+        assert_eq!((width(&mut inner, 60), asked.try_iter().count()), (60, 0));
+        assert_eq!([(); 3].map(|()| width(&mut inner, 50)), [60; 3]);
+        assert_eq!(asked.try_iter().count(), 1);
+        tx.send((person("ab", "h1"), Found::Picture(image(), "p".into()))).unwrap();
+        inner.take_in();
+        assert_eq!((width(&mut inner, 50), width(&mut inner, 60)), (50, 60));
+        // When it is gone from the disk, it stays as it is, and nobody asks for ever.
+        old(&mut inner);
+        inner.forget_some(Instant::now());
+        assert_eq!([(); 2].map(|()| width(&mut inner, 100)), [60; 2]);
+        tx.send((person("ab", "h1"), Found::Nothing)).unwrap();
+        inner.take_in();
+        assert_eq!((width(&mut inner, 100), asked.try_iter().count()), (60, 1));
     }
 
     #[test]

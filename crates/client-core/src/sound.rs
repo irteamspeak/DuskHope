@@ -30,10 +30,13 @@ pub const SOUND_EXTENSIONS: [&str; 7] = ["mp3", "wav", "ogg", "oga", "flac", "m4
 
 pub type SoundId = u64;
 
-/// A decoded sound: 48 kHz mono, the format voice is sent in. Cheap to clone.
+/// One step of a sample in a [`Clip`]. All sounds of the soundboard are in memory, and with 16 bits they take half.
+const STEP: f32 = 1.0 / i16::MAX as f32;
+
+/// A decoded sound: 48 kHz mono, the rate voice is sent in. Cheap to clone.
 #[derive(Clone)]
 pub struct Clip {
-    pcm: Arc<[f32]>,
+    pcm: Arc<[i16]>,
     /// The part that plays, in samples.
     start: usize,
     end: usize,
@@ -43,13 +46,13 @@ impl Clip {
     /// Decode a file. Slow (disk + CPU): call it off the UI thread.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let (pcm, rate) = decode(path)?;
-        let mut pcm = resample(&pcm, rate);
+        let mut pcm = resample(pcm, rate);
         level(&mut pcm);
-        Ok(Self::new(pcm))
+        Ok(Self::new(&pcm))
     }
 
-    fn new(pcm: Vec<f32>) -> Self {
-        Self { start: 0, end: pcm.len(), pcm: pcm.into() }
+    fn new(pcm: &[f32]) -> Self {
+        Self { start: 0, end: pcm.len(), pcm: pcm.iter().map(|s| (s / STEP).round() as i16).collect() }
     }
 
     /// Length of the whole file.
@@ -72,12 +75,12 @@ impl Clip {
     /// Loudness of the whole file in `n` steps (0..1), for drawing it.
     pub fn peaks(&self, n: usize) -> Vec<f32> {
         let step = self.pcm.len().div_ceil(n.max(1)).max(1);
-        let peaks: Vec<f32> = self.pcm.chunks(step).map(|c| c.iter().fold(0f32, |m, s| m.max(s.abs()))).collect();
+        let peaks: Vec<f32> = self.pcm.chunks(step).map(|c| c.iter().fold(0f32, |m, s| m.max(f32::from(*s).abs()))).collect();
         let top = peaks.iter().fold(1e-6f32, |m, p| m.max(*p));
         peaks.iter().map(|p| p / top).collect()
     }
 
-    fn samples(&self) -> &[f32] {
+    fn samples(&self) -> &[i16] {
         &self.pcm[self.start..self.end]
     }
 }
@@ -139,9 +142,9 @@ fn decode(path: &Path) -> anyhow::Result<(Vec<f32>, u32)> {
 }
 
 /// Resample a whole file to 48 kHz.
-fn resample(input: &[f32], rate: u32) -> Vec<f32> {
+fn resample(input: Vec<f32>, rate: u32) -> Vec<f32> {
     if rate == RATE {
-        return input.to_vec();
+        return input;
     }
     let f = Filter::new(rate, RATE);
     let half = f.taps / 2;
@@ -201,7 +204,7 @@ impl Cue {
                 .sum();
             0.14 * sum * ((SECS - at) / 0.05).min(1.0)
         };
-        Clip::new((0..(SECS * RATE as f32) as usize).map(sample).collect())
+        Clip::new(&(0..(SECS * RATE as f32) as usize).map(sample).collect::<Vec<_>>())
     }
 }
 
@@ -262,7 +265,7 @@ impl Player {
         let volume = self.volume;
         self.playing.retain_mut(|p| {
             let clip = p.clip.samples();
-            let gain = volume * p.gain;
+            let gain = volume * p.gain * STEP;
             // Files begin and end by themselves; only a cut inside one needs smoothing.
             let (cut_start, cut_end) = (p.clip.start > 0, p.clip.end < p.clip.pcm.len());
             let mut fade = p.fade;
@@ -279,7 +282,7 @@ impl Player {
                     g *= *left as f32 / FADE as f32;
                     *left = left.saturating_sub(1);
                 }
-                *o += s * g;
+                *o += f32::from(*s) * g;
             }
             p.fade = fade;
             p.pos = (p.pos + out.len()).min(clip.len());
@@ -290,7 +293,7 @@ impl Player {
 
 #[cfg(test)]
 pub(crate) fn test_clip(samples: usize, value: f32) -> Clip {
-    Clip::new(vec![value; samples])
+    Clip::new(&vec![value; samples])
 }
 
 #[cfg(test)]
@@ -302,6 +305,10 @@ mod tests {
             .map(|i| (std::f32::consts::TAU * freq * i as f32 / rate as f32).sin() * 0.5)
             .collect()
     }
+    /// As it is heard.
+    fn heard(c: &Clip) -> Vec<f32> {
+        c.samples().iter().map(|s| f32::from(*s) * STEP).collect()
+    }
     fn rms(s: &[f32]) -> f32 {
         (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt()
     }
@@ -309,10 +316,10 @@ mod tests {
     #[test]
     fn cues_are_soft_and_end_without_a_click() {
         for cue in [Cue::Entered, Cue::Joined, Cue::Left] {
-            let clip = cue.clip();
-            let peak = clip.pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
+            let pcm = heard(&cue.clip());
+            let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
             assert!((0.08..0.35).contains(&peak), "{cue:?}: {peak}");
-            assert!(clip.pcm[0].abs() < 1e-3 && clip.pcm[clip.pcm.len() - 1].abs() < 1e-3);
+            assert!(pcm[0].abs() < 1e-3 && pcm[pcm.len() - 1].abs() < 1e-3);
         }
         assert_ne!(Cue::Joined.clip().pcm, Cue::Left.clip().pcm);
     }
@@ -325,12 +332,12 @@ mod tests {
         p.volume = 0.5;
         let mut out = [0f32; 100];
         p.mix_into(&mut out);
-        assert!((out[0] - 0.15).abs() < 1e-6 && (out[99] - 0.1).abs() < 1e-6);
+        assert!((out[0] - 0.15).abs() < 2.0 * STEP && (out[99] - 0.1).abs() < 2.0 * STEP);
         assert_eq!(p.progress(2), None);
         assert!(p.progress(1).unwrap() > 0.6);
         out.fill(0.0);
         p.mix_into(&mut out);
-        assert!((out[49] - 0.1).abs() < 1e-6 && out[50] == 0.0);
+        assert!((out[49] - 0.1).abs() < 2.0 * STEP && out[50] == 0.0);
         assert!(!p.active());
     }
 
@@ -342,7 +349,7 @@ mod tests {
         let mut out = [0f32; 2500];
         p.mix_into(&mut out);
         // Fades in and out where it was cut.
-        assert!(out[0] == 0.0 && (out[FADE] - 0.4).abs() < 1e-6 && out[2399] < 0.01 && out[2400] == 0.0);
+        assert!(out[0] == 0.0 && (out[FADE] - 0.4).abs() < 2.0 * STEP && out[2399] < 0.01 && out[2400] == 0.0);
         assert!(!p.active());
         // Nonsense from an edited settings file must not panic.
         p.play(1, test_clip(100, 0.2).trimmed(9.0, -1.0), 1.0);
@@ -359,7 +366,7 @@ mod tests {
         assert!(p.progress(1).is_none() && p.active());
         let mut out = [0f32; FADE + 10];
         p.mix_into(&mut out);
-        assert!((out[0] - 0.2).abs() < 1e-6 && out[FADE - 1] < 0.01 && out[FADE] == 0.0);
+        assert!((out[0] - 0.2).abs() < 2.0 * STEP && out[FADE - 1] < 0.01 && out[FADE] == 0.0);
         assert!(!p.active());
     }
 
@@ -401,13 +408,13 @@ mod tests {
 
     #[test]
     fn resampling_keeps_the_signal_and_removes_aliases() {
-        let out = resample(&sine(1000.0, 44_100, 0.5), 44_100);
+        let out = resample(sine(1000.0, 44_100, 0.5), 44_100);
         let want = sine(1000.0, 48_000, 0.5);
         assert_eq!(out.len(), want.len());
         let err: Vec<f32> = out.iter().zip(&want).map(|(a, b)| a - b).collect();
         assert!(rms(&err[200..err.len() - 200]) < 0.002);
         // 40 kHz does not exist at 48 kHz: it must vanish, not fold down to 8 kHz.
-        let out = resample(&sine(40_000.0, 96_000, 0.5), 96_000);
+        let out = resample(sine(40_000.0, 96_000, 0.5), 96_000);
         assert!(rms(&out[200..out.len() - 200]) < 0.002);
     }
 
@@ -440,7 +447,7 @@ mod tests {
         std::fs::write(&good, wav).unwrap();
         let clip = Clip::load(&good).unwrap();
         assert!((clip.seconds() - 1.0).abs() < 0.01);
-        assert!((rms(&clip.pcm) - TARGET_RMS).abs() < 0.005);
+        assert!((rms(&heard(&clip)) - TARGET_RMS).abs() < 0.005);
 
         let bad = dir.join("notes.mp3");
         std::fs::write(&bad, "this is not audio").unwrap();

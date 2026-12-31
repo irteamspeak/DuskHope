@@ -78,16 +78,21 @@ impl ServerFaces {
     /// False if it is not here.
     pub fn paint(&self, ui: &Ui, rect: Rect, name: &str, tint: Color32) -> bool {
         let mut here = self.here.borrow_mut();
-        let picture = here.entry(name.into()).or_insert_with(|| {
-            let path = folder().join(file(name));
-            let image = fs::read(&path).ok().and_then(|bytes| faces::prepare(&bytes, false).ok())?;
-            Some(Picture::new(image, path))
-        });
+        let path = || folder().join(file(name));
+        let read = || fs::read(path()).ok().and_then(|bytes| faces::prepare(&bytes, false).ok());
+        let picture = here.entry(name.into()).or_insert_with(|| Some(Picture::new(read()?, path())));
         let Some(picture) = picture else { return false };
         let zoom = ui.ctx().pixels_per_point();
         let place = rect.round_to_pixels(zoom);
-        let texture = picture.texture(ui.ctx(), (place.width() * zoom).round().max(1.0) as u32);
-        egui::Image::new(texture).tint(tint).corner_radius(CornerRadius::same(255)).paint_at(ui, place);
+        let side = (place.width() * zoom).round().max(1.0) as u32;
+        // Another size is seldom needed, so it is only in memory while one is made.
+        if !picture.has(side) {
+            if let Some(image) = read() {
+                picture.give(image);
+            }
+        }
+        egui::Image::new(picture.texture(ui.ctx(), side)).tint(tint).corner_radius(CornerRadius::same(255)).paint_at(ui, place);
+        picture.rest();
         true
     }
 }

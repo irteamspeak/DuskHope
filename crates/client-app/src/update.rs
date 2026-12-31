@@ -17,8 +17,12 @@ use crate::install::{Package, Place};
 use crate::i18n::trf;
 
 const RELEASES: &str = "https://github.com/irteamspeak/DuskHope/releases";
-/// Leads to the page of the newest version, whose address names it.
+/// Where the user gets the newest version.
+#[cfg(not(target_os = "android"))]
 pub const PAGE: &str = "https://github.com/irteamspeak/DuskHope/releases/latest";
+/// The file itself, which the browser downloads and Android then offers to install.
+#[cfg(target_os = "android")]
+pub const PAGE: &str = "https://github.com/irteamspeak/DuskHope/releases/latest/download/DuskHope-android-arm64.apk";
 
 /// Some leave the app open for weeks.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
