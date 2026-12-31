@@ -562,6 +562,10 @@ fn screens() {
         app.panels.dock.clear();
         app.session.as_mut().unwrap().client.kind = ServerKind::Dusk;
         app.panels.dock.open(Dock::Music);
+        // The owner, signed in at voiceteam.ir.
+        app.session.as_mut().unwrap().player.told(None);
+        shot(&mut screen, app, "music-owner", None);
+        app.panels.music = crate::music::Music::new(screen.ctx.clone());
         {
             let s = app.session.as_mut().unwrap();
             let channel = s.my_channel();

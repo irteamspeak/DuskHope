@@ -218,6 +218,9 @@ fn content(ui: &mut Ui, section: Section, panels: &mut Panels, client: Option<&C
                     MicMode::Ptt => tr("Sends only while you hold the ` key or the button."),
                     MicMode::Open => tr("Sends all the time."),
                 });
+                if settings.mic_mode == MicMode::Ptt && hotkeys::possible() && settings.keys.of(Voice::Talk).is_none() {
+                    hint(ui, tr("To talk while a game or another app is in front, choose a key for “Hold to talk” below."));
+                }
                 let level = client.map(Client::input_level);
                 if settings.mic_mode != MicMode::Vad {
                     if level.is_some() {
