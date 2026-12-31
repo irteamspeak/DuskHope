@@ -21,7 +21,8 @@ From the [Releases page](https://github.com/irteamspeak/DuskHope/releases):
 | macOS 12.3 or newer, Apple Silicon | `DuskHope-macos-arm64.tar.gz` | unpack, move DuskHope to Applications and open it; unsigned, so allow it under Privacy & Security |
 | Android arm64 | `DuskHope-android-arm64.apk` | sideload |
 
-For iPhone there is a [web app](web/), for servers at VoiceTeam. It is not online yet: [docs/web.md](docs/web.md).
+For iPhone there is a [web app](web/), for servers at VoiceTeam: open [voiceteam.ir/app](https://voiceteam.ir/app/) in Safari and
+add it to the Home Screen. More in [docs/web.md](docs/web.md).
 
 To try it on one machine: start a server, connect to `localhost:7878`, then open a second client
 (with `DUSKHOPE_CONFIG_DIR=/tmp/second`, or it shows the first one) under another name. Use headphones. More in [docs/client.md](docs/client.md).
