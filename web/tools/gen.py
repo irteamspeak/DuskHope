@@ -53,6 +53,7 @@ OWN = {
     "Language": "زبان",
     "Sensitivity": "حساسیت میکروفون",
     "Remove this server from the list?": "این سرور از فهرست حذف شود؟",
+    "Everyone sees these messages.": "همه این پیام‌ها را می‌بینند.",
     "Share the invite link": "فرستادن لینک دعوت",
     "Update ready. Tap to use it.": "نسخهٔ جدید آماده است. برای استفاده بزن.",
 }
