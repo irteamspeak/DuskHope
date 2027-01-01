@@ -104,15 +104,19 @@ function ask(title, button, content, done) {
   return box;
 }
 
-function add(prefilled = "") {
+function add(prefilled = "", problem) {
   const where = field(tr("Address or invite link"), { value: prefilled, inputMode: "url", enterkeyhint: "go" }, tr("Paste an invite link from the server's owner, or type the address of a VoiceTeam server."));
-  ask(tr("Add a server"), tr("Join"), [where], () => {
+  const password = field(tr("Password (optional)"), { type: "password", autocomplete: "current-password", enterkeyhint: "go" });
+  const box = ask(tr("Add a server"), tr("Join"), [where, password], () => {
     const found = parse(where.input.value);
     if (!found) return where.input.value.includes("://") ? tr("This invite link can't be used here.") : tr("No server found at this address. Check it for typos.");
     const same = servers.find((s) => (found.server ? s.server === found.server : s.address === found.address));
     const entry = same ? Object.assign(same, found.key || found.address ? found : {}) : { id: crypto.randomUUID(), name: found.address ?? "VoiceTeam", isNew: true, ...found };
+    if (password.input.value) passwords.set(entry.id, { ...passwords.get(entry.id), password: password.input.value });
     connect(entry);
-  }).querySelector("form").after(row("user", tr("My servers"), () => mine(connectMine), { note: "voiceteam.ir" }));
+  });
+  box.querySelector("form").after(row("user", tr("My servers"), () => mine(connectMine), { note: "voiceteam.ir" }));
+  if (problem) box.querySelector(".wrong").textContent = problem;
 }
 
 /** One of the user's own, as the site told us. */
@@ -122,13 +126,13 @@ function connectMine(found) {
   connect(same ? Object.assign(same, { own: true }) : { id: crypto.randomUUID(), isNew: true, ...found });
 }
 
-/** The site does not say whether there is no such server or it is not for them, so neither can we. */
+/** An address only fails when no server at VoiceTeam has it. A server without one needs a link that works, or its owner. */
 function refused(entry) {
-  const address = !!entry.address;
+  if (entry.address) return add(entry.address, tr("No VoiceTeam server has this address. Check it for typos."));
   const box = sheet(tr("You can't join this server"),
-    h("p", {}, address ? tr("Its owner has not opened this address to browsers, or there is no server here. Ask for an invite link and paste that instead.") : why("notFound")),
+    h("p", {}, why("notFound")),
     row("user", token() ? tr("My servers") : tr("It is my server: sign in"), () => { box.close(); mine(connectMine); }),
-    address && row("link", tr("I have an invite link"), () => { box.close(); add(); }));
+    row("plus", tr("Add a server"), () => { box.close(); add(); }));
 }
 
 function edit(entry) {
@@ -278,9 +282,10 @@ function fit() {
   const full = Math.max(tallest.get(innerWidth) ?? 0, innerHeight, root.clientHeight, v.height);
   tallest.set(innerWidth, full);
   const keyboard = full - v.height > 120 && (typing() || keyboardOpen);
-  if (keyboard) scrollTo(0, 0);
+  // The page may also stay where the keyboard pushed it.
+  scrollTo(0, 0);
   root.classList.toggle("keyboard", keyboard);
-  root.style.setProperty("--height", keyboard ? v.height + "px" : "100dvh");
+  root.style.setProperty("--height", keyboard ? v.height + "px" : "var(--full)");
   // How far the part that can be seen was moved, if the page did not stay where it belongs.
   root.style.setProperty("--shift", keyboard ? v.offsetTop + "px" : "0px");
   if (keyboard && !keyboardOpen) document.activeElement.scrollIntoView({ block: "nearest" });

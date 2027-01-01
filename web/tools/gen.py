@@ -63,14 +63,11 @@ OWN = {
         "DJ: ربات موسیقی را کنترل می‌کند",
     "How long":
         "تا کی",
-    "I have an invite link":
-        "لینک دعوت دارم",
     "Is this your server? Paste its key, and you are its admin.":
         "سرور مال توست؟ کلیدش را بچسبان تا ادمینش شوی.",
     "It is my server: sign in":
         "سرور خودم است: ورود به حساب",
-    "Its owner has not opened this address to browsers, or there is no server here. Ask for an invite link and paste that instead.":
-        "صاحبش این آدرس را برای مرورگر باز نکرده، یا اینجا سروری نیست. لینک دعوت بگیر و آن را بچسبان.",
+    "No VoiceTeam server has this address. Check it for typos.": "هیچ سروری در VoiceTeam این آدرس را ندارد. غلط املایی را بررسی کن.",
     "Move idle people to this channel":
         "افراد بی‌کار به این کانال بروند",
     "My account":
@@ -264,23 +261,30 @@ def version():
     write("js/version.js", NOTE + f'export const VERSION = "{found}";\n')
 
 
+def plain(f):
+    """A file as it counts for VERSION: index.html has VERSION in it, in the addresses of the others."""
+    data = open(os.path.join(WEB, f), "rb").read()
+    return re.sub(rb'"v/\w+/', b'"', data) if f == "index.html" else data
+
+
 def worker():
-    """The list of files for the service worker, and a name for exactly these."""
+    """The list of files for the service worker, and a name for exactly these. Gives index.html and sw.js, old and new."""
     files = sorted(os.path.relpath(f, WEB) for d in ("js", "worklets", "icons", "fonts") for f in glob.glob(f"{WEB}/{d}/*") if not f.endswith(".txt"))
     files = ["index.html", "app.css", "manifest.webmanifest"] + files
     all_ = hashlib.sha256()
     for f in files:
-        all_.update(f.encode() + b"\0" + open(os.path.join(WEB, f), "rb").read())
-    old = read(f"{WEB}/sw.js")
-    new = re.sub(r"^const VERSION = .*$", f'const VERSION = "{all_.hexdigest()[:12]}";', old, count=1, flags=re.M)
+        all_.update(f.encode() + b"\0" + plain(f))
+    name = all_.hexdigest()[:12]
+    old, page = read(f"{WEB}/sw.js"), read(f"{WEB}/index.html")
+    new = re.sub(r"^const VERSION = .*$", f'const VERSION = "{name}";', old, count=1, flags=re.M)
     new = re.sub(r"^const FILES = .*$", f"const FILES = {json.dumps(files)};", new, count=1, flags=re.M)
-    return old, new
+    return (page, old), (re.sub(r'"v/\w+/', f'"v/{name}/', page), new)
 
 
 if __name__ == "__main__":
     if "--check" in sys.argv:
         old, new = worker()
-        sys.exit("sw.js is not up to date: run web/tools/gen.py" if old != new else 0)
+        sys.exit("sw.js or index.html is not up to date: run web/tools/gen.py" if old != new else 0)
     icons()
     faces()
     # iOS rounds the corners itself, and wants no transparency.
@@ -290,4 +294,6 @@ if __name__ == "__main__":
     png("maskable-512.png", 512, 0.74)
     version()
     persian()
-    write("sw.js", worker()[1])
+    page, script = worker()[1]
+    write("index.html", page)
+    write("sw.js", script)

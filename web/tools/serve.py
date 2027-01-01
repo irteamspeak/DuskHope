@@ -7,7 +7,7 @@ Then http://localhost:8080/app/ joins any DuskHope or TeamSpeak server at the ad
 unless `--teamspeak` lists it. `?tone` in the address plays a beep in place of the microphone. Only this computer can
 reach it, and it must stay so: there are no access rules here."""
 
-import argparse, base64, hashlib, hmac, http.server, json, mimetypes, os, time
+import argparse, base64, hashlib, hmac, http.server, json, mimetypes, os, re, time
 
 WEB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -39,7 +39,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def translate_path(self, path):
-        return super().translate_path(path[4:] if path.startswith("/app/") else "/nothing")
+        # index.html asks for the others under v/<version>/, which the site takes off as well.
+        return super().translate_path(re.sub(r"^/app/(v/\w+/)?", "/", path) if path.startswith("/app/") else "/nothing")
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-cache")
