@@ -2,7 +2,7 @@
 import { token } from "./account.js";
 import { VERSION } from "./version.js";
 
-const ENDPOINT = new URL("../../api/app/voice", import.meta.url);
+const ENDPOINT = "/api/app/voice";
 const SITES = ["voiceteam.ir", "www.voiceteam.ir", location.hostname];
 
 /**

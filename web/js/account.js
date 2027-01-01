@@ -6,13 +6,13 @@ import { tr } from "./i18n.js";
 import { load, save } from "./store.js";
 import { VERSION } from "./version.js";
 
-const API = new URL("../../api/app/", import.meta.url);
+const API = "/api/app/";
 const EVERY_MS = 2_000;
 
 export const token = () => load("token");
 
 async function ask(path, { method = "GET", body } = {}) {
-  const response = await fetch(new URL(path, API), {
+  const response = await fetch(API + path, {
     method,
     headers: { "x-duskhope-client": VERSION, ...(body && { "content-type": "application/json" }), ...(token() && { authorization: "Bearer " + token() }) },
     body: body && JSON.stringify(body),

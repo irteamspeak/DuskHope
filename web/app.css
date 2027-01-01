@@ -30,16 +30,26 @@
   --off: #808087;
   --top: env(safe-area-inset-top, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
-  --height: 100dvh;
+  --full: 100dvh;
+  --height: var(--full);
   --shift: 0px;
 }
 :root[data-look="light"] { color-scheme: light; }
 :root[data-look="system"] { color-scheme: light dark; }
 
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+/*
+ * On the Home Screen iPhone may make the page less high than the screen, most of all after typing. `lvh` is the whole of it.
+ * If even that is wrong, what is left over has the colour of the sheets and screens above it.
+ */
 html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--orange); }
+@media (display-mode: standalone) {
+  :root { --full: 100lvh; }
+  html, body { background: var(--sheet); }
+  html:has(body > .first), body:has(> .first) { background: var(--orange); }
+}
 body {
-  position: fixed; inset: 0;
+  position: fixed; inset: 0 0 auto; height: max(100%, var(--height));
   font: 430 15px/1.35 Vazirmatn, -apple-system, system-ui, sans-serif;
   color: var(--text);
   -webkit-text-size-adjust: 100%;
@@ -190,6 +200,7 @@ h1, h2 { font: inherit; }
 dialog { color: var(--text); border: 0; padding: 0; }
 .sheet { background: var(--sheet); width: 100%; max-width: 640px; max-height: calc(var(--height) - var(--top) - 24px); margin: 0 auto; border-radius: 28px 28px 0 0; animation: rise .24s cubic-bezier(.2, .8, .2, 1); overflow: hidden; flex-direction: column; inset: calc(var(--shift) + var(--height)) 0 auto; translate: 0 -100%; }
 .sheet[open] { display: flex; }
+.sheet:focus { outline: none; }
 .sheet::backdrop { background: rgb(0 0 0 / .5); }
 @keyframes rise { from { transform: translateY(100%); } }
 .sheet header { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 4px 22px; flex: none; }

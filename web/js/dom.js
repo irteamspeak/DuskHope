@@ -77,7 +77,7 @@ export function keyed(parent, items, key, make, update) {
 
 export function sheet(title, ...content) {
   const close = () => box.close();
-  const box = h("dialog.sheet", { "aria-label": title },
+  const box = h("dialog.sheet", { "aria-label": title, autofocus: true, tabIndex: -1 },
     h("header", {}, h("h2", {}, title), h("button.round.close", { onclick: close }, icon("x"))),
     h(".body", {}, ...content.flat().filter(Boolean)));
   box.addEventListener("click", (e) => e.target === box && close());

@@ -14,8 +14,8 @@ the channel, private messages, pokes, away, blocking, finding channels and peopl
 On DuskHope servers also accounts and the admin key, and for moderators and admins: roles, DJs, moving, kicking and banning
 people, members and bans, adding, editing and deleting channels, and renaming the server. The server decides who may do what.
 
-Signing in to voiceteam.ir (Settings, or when a server can't be joined) lists one's own servers and joins them without an invite
-link. Everybody else needs a link, unless the owner opened the server to all.
+The address of a server at VoiceTeam is enough to join it, as in the native apps; its password is asked for, if it has one. An
+invite link works as well. Signing in to voiceteam.ir (under "Add a server") lists one's own servers.
 
 Not in it: files and pictures, screen and camera, playing music, soundboard, TeamSpeak's rights and groups, and servers
 that are not at VoiceTeam.
@@ -49,7 +49,8 @@ TeamSpeak or DuskHope server, and to the page over a WebSocket. Its protocol is 
 | `tools/gen.py` | makes `fa.js`, `icons.js`, `parts.js`, `version.js`, the icons and the file list of `sw.js` |
 
 There are no dependencies and no build step. After any change in `web/` run `python3 web/tools/gen.py`: the new version
-in `sw.js` is how phones notice an update. Persian texts come from the native client's `i18n.rs`; those that only the web
+in `sw.js` is how phones notice an update. `index.html` asks for the other files under `v/<version>/`, which
+whoever serves the app has to take off: at the same address Safari would run an update with some of the old files. Persian texts come from the native client's `i18n.rs`; those that only the web
 app has are in `gen.py`.
 
 Server passwords are only kept until the app is closed. Invite keys, the TeamSpeak identity and the token of voiceteam.ir are
