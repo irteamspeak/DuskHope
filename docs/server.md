@@ -28,6 +28,9 @@ need `voice.example.com:9001`, which keeps working in all of them. The record al
 DuskHope where a TeamSpeak server runs on the same machine. The certificate is checked against the domain that
 was typed, not the one the record points to.
 
+When the computer's own DNS has no answer, the client asks Cloudflare, Google and Shecan, and after that goes where the
+server was the last time (`places` in its config dir). For `*.voiceteam.ir` with a port it also knows the IP address.
+
 ## Updates
 
 `./server.sh update` installs the newest `v*` release (`main` until there is one), unless the server

@@ -21,6 +21,8 @@ same("a public one", parse("https://www.voiceteam.ir/join/srv1/"), { server: "sr
 same("somebody else's site", parse("https://evil.example/join/srv1?k=1"), null);
 same("a name that looks like ours", parse("https://voiceteam.ir.evil.example/join/srv1"), null);
 same("an address", parse(" TS.Example.com:9987 "), { address: "ts.example.com:9987" });
+same("an IP address", parse("78.108.123.145:9004"), { address: "78.108.123.145:9004" });
+same("in Persian digits", parse("۷۸.۱۰۸.۱۲۳.۱۴۵:۹۰۰۴"), { address: "78.108.123.145:9004" });
 same("TeamSpeak's link", parse("ts3server://ts.example.com?port=9988&cid=5"), { address: "ts.example.com:9988" });
 same("ours", parse("duskhope://join?address=example.com%3A7878&channel=5"), { address: "example.com:7878" });
 same("nothing", parse("hello there"), null);

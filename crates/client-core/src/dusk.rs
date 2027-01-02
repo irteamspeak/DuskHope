@@ -147,10 +147,8 @@ pub async fn servers(address: &str) -> anyhow::Result<Vec<SocketAddr>> {
     if let Some(found) = srv::find(RECORD, address, Duration::from_secs(3)).await {
         return Ok(found);
     }
-    let at = split_address(address, DEFAULT_PORT).context("bad server address")?;
-    let found: Vec<_> = tokio::net::lookup_host(at).await.context("server address did not resolve")?.take(4).collect();
-    anyhow::ensure!(!found.is_empty(), "server address did not resolve");
-    Ok(found)
+    let (host, port) = split_address(address, DEFAULT_PORT).context("bad server address")?;
+    srv::hosts(host, port).await.context("server address did not resolve")
 }
 
 /// Whether the domain has such a record, which says that a DuskHope server is meant.

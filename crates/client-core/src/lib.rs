@@ -72,7 +72,7 @@ pub use video::{cameras, previews, sound_possible, sources, CAMERAS, Share, Shar
 
 use std::{
     collections::HashMap,
-    net::{SocketAddr, ToSocketAddrs},
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
@@ -1377,8 +1377,12 @@ pub fn pulse(kind: ServerKind, addr: &str, password: &str) -> Pulse {
 
 /// Whether something takes connections there. TeamSpeak uses UDP, so it is not that.
 fn dusk_answers(addr: &str, patience: Duration) -> bool {
-    let Some(mut to) = split_address(addr, DEFAULT_PORT).and_then(|a| a.to_socket_addrs().ok()) else { return false };
-    to.any(|a| std::net::TcpStream::connect_timeout(&a, patience).is_ok())
+    let Some((host, port)) = split_address(addr, DEFAULT_PORT) else { return false };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+    let to = rt.block_on(srv::hosts(host, port)).unwrap_or_default();
+    // A DNS lookup may still be running, on a thread that can't be stopped.
+    rt.shutdown_background();
+    to.iter().any(|a| std::net::TcpStream::connect_timeout(a, patience).is_ok())
 }
 
 /// What a server's certificate is remembered under: the address as typed, not what it resolves to,

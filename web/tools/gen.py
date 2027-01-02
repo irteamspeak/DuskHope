@@ -20,8 +20,8 @@ OWN = {
     "Tap Share, then “Add to Home Screen”. Do it before you add servers: the app on your Home Screen keeps its own list.":
         "روی Share بزن و بعد «Add to Home Screen». این کار را قبل از اضافه کردن سرورها انجام بده: برنامهٔ صفحهٔ اصلی فهرست خودش را دارد.",
     "This invite link can't be used here.": "این لینک دعوت اینجا کار نمی‌کند.",
-    "Paste an invite link from the server's owner, or type the address of a VoiceTeam server.":
-        "لینک دعوت صاحب سرور را بچسبان، یا آدرس یک سرور وویس‌تیم را بنویس.",
+    "Paste an invite link from the server's owner, or type the address of a VoiceTeam server: its name, or its IP with the port.":
+        "لینک دعوت صاحب سرور را بچسبان، یا آدرس یک سرور وویس‌تیم را بنویس: اسمش، یا آی‌پی با پورت.",
     "This server can't be joined from here. Ask its owner for an invite link.": "از اینجا نمی‌شود وارد این سرور شد. از صاحبش لینک دعوت بگیر.",
     "Joining from the browser is turned off at the moment.": "ورود از مرورگر فعلاً خاموش است.",
     "This server is not running.": "این سرور روشن نیست.",

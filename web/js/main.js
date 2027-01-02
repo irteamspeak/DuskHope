@@ -105,7 +105,7 @@ function ask(title, button, content, done) {
 }
 
 function add(prefilled = "", problem) {
-  const where = field(tr("Address or invite link"), { value: prefilled, inputMode: "url", enterkeyhint: "go" }, tr("Paste an invite link from the server's owner, or type the address of a VoiceTeam server."));
+  const where = field(tr("Address or invite link"), { value: prefilled, inputMode: "url", enterkeyhint: "go" }, tr("Paste an invite link from the server's owner, or type the address of a VoiceTeam server: its name, or its IP with the port."));
   const password = field(tr("Password (optional)"), { type: "password", autocomplete: "current-password", enterkeyhint: "go" });
   const box = ask(tr("Add a server"), tr("Join"), [where, password], () => {
     const found = parse(where.input.value);

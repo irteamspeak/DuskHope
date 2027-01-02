@@ -10,7 +10,8 @@ const SITES = ["voiceteam.ir", "www.voiceteam.ir", location.hostname];
  * → `{ server, key }`, `{ address }` or null.
  */
 export function parse(text) {
-  text = text.trim();
+  // Phones with a Persian keyboard write an IP address with its digits.
+  text = text.trim().replace(/[۰-۹٠-٩]/g, (d) => d.charCodeAt(0) & 15);
   for (const [found] of text.matchAll(/https?:\/\/[^\s<>"]+/g)) {
     const url = URL.canParse(found) ? new URL(found) : null;
     const id = url && SITES.includes(url.hostname) && url.pathname.match(/^\/join\/([\w-]{1,64})\/?$/)?.[1];
