@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-protocol"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "aes 0.9.4",
  "ccm",
