@@ -1883,11 +1883,11 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duskhope-audio"
-version = "0.9.3"
+version = "0.9.4"
 
 [[package]]
 name = "duskhope-client-app"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1927,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-client-core"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1985,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-protocol"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "aes 0.9.4",
  "ccm",
@@ -1998,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "duskhope-server"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "argon2",
