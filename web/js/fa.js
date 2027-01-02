@@ -113,7 +113,7 @@ export default {
  "Online": "آنلاین",
  "Open voiceteam.ir": "باز کردن voiceteam.ir",
  "Password (optional)": "رمز (اختیاری)",
- "Paste an invite link from the server's owner, or type the address of a VoiceTeam server.": "لینک دعوت صاحب سرور را بچسبان، یا آدرس یک سرور وویس‌تیم را بنویس.",
+ "Paste an invite link from the server's owner, or type the address of a VoiceTeam server: its name, or its IP with the port.": "لینک دعوت صاحب سرور را بچسبان، یا آدرس یک سرور وویس‌تیم را بنویس: اسمش، یا آی‌پی با پورت.",
  "People online": "افراد آنلاین",
  "Poke": "پوک",
  "Poke {}": "پوک کردن {}",

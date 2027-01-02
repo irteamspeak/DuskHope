@@ -189,7 +189,7 @@ pub(crate) fn start(
 /// The longest message TeamSpeak 3.13 takes, in bytes. Slightly longer ones it refuses, much longer
 /// ones it ignores.
 pub const MAX_CHAT_LEN: usize = 8192;
-const TS_PORT: u16 = 9987;
+pub(crate) const TS_PORT: u16 = 9987;
 /// How long to wait before telling the server again whether we are muted, at first and at most.
 const TELL_AGAIN: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(24));
 /// How long we count as not muted after a sound, in case another one follows. Going back and forth for
@@ -559,15 +559,26 @@ async fn srv_address(address: &str) -> Option<SocketAddr> {
     crate::srv::find("_ts3._udp", address, Duration::from_secs(8)).await?.into_iter().next()
 }
 
+/// Left to `tsclientlib`, which knows more ways (nicknames, TSDNS), unless this computer's DNS does not find the host.
+async fn by_name(address: &str) -> ServerAddress {
+    if let Some(at) = crate::split_address(address, TS_PORT) {
+        if !tokio::net::lookup_host(at).await.is_ok_and(|mut found| found.next().is_some()) {
+            if let Some(found) = crate::srv::hosts(at.0, at.1).await.ok().and_then(|f| f.into_iter().next()) {
+                return found.into();
+            }
+        }
+    }
+    address.to_string().into()
+}
+
 /// Whether a TeamSpeak server answers there. It gets the first packet of every connection, which
 /// commits neither side to anything.
 pub(crate) fn answers(address: &str, patience: Duration) -> bool {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
     let found = async {
         let direct = async {
-            let to = crate::split_address(address, TS_PORT)?;
-            let to: Vec<SocketAddr> = tokio::net::lookup_host(to).await.ok()?.take(4).collect();
-            answers_any(to).await
+            let (host, port) = crate::split_address(address, TS_PORT)?;
+            answers_any(crate::srv::hosts(host, port).await.ok()?).await
         };
         let srv = async { answers_any(srv_address(address).await.into_iter().collect()).await };
         tokio::select! {
@@ -622,7 +633,7 @@ async fn run(
     let identity = load_identity(&p.identity_path);
     let address: ServerAddress = match srv_address(&p.address).await {
         Some(a) => a.into(),
-        None => p.address.clone().into(),
+        None => by_name(&p.address).await,
     };
     let hardware = hardware_id(&identity);
     let mut opts = Connection::build(address).name(p.nickname.clone()).identity(identity).version(SYSTEM.1).hardware_id(hardware);
