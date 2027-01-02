@@ -29,7 +29,8 @@ DuskHope where a TeamSpeak server runs on the same machine. The certificate is c
 was typed, not the one the record points to.
 
 When the computer's own DNS has no answer, the client asks Cloudflare, Google and Shecan, and after that goes where the
-server was the last time (`places` in its config dir). For `*.voiceteam.ir` with a port it also knows the IP address.
+server was the last time (`places` in its config dir). It knows the IP address of `*.voiceteam.ir` and goes there without
+asking; only the port is looked up if it was not typed. DNS counts again if nothing answers there.
 
 ## Updates
 

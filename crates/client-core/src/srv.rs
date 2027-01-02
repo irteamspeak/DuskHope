@@ -2,7 +2,8 @@
 //! server is. Hosting providers use them to put each server on its own port, without people having to type it.
 //!
 //! The DNS of some providers, in Iran above all, often has no answer for names that exist. So when this computer's has
-//! none, others are asked, and after those we go where the server was the last time.
+//! none, others are asked, and after those we go where the server was the last time. To VoiceTeam's servers we go without
+//! asking for their IP address, which we know; only the port may have to be looked up.
 
 use std::{
     future::Future,
@@ -28,8 +29,10 @@ const OTHERS: [Ipv4Addr; 3] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8,
 const HEAD_START: Duration = Duration::from_millis(700);
 /// How long all of them have if we know another way.
 const GIVE_UP: Duration = Duration::from_secs(2);
-/// Where VoiceTeam's servers are, for when nobody can say and we have never been there.
+/// Where VoiceTeam's servers are. If nothing answers there any more, DNS is asked.
 const VOICETEAM: (&str, IpAddr) = (".voiceteam.ir", IpAddr::V4(Ipv4Addr::new(78, 108, 123, 145)));
+/// How long a server has to answer there.
+const KNOCK: Duration = Duration::from_millis(1_500);
 /// The most addresses to remember.
 const MOST: usize = 200;
 
@@ -48,7 +51,9 @@ pub async fn find(service: &str, address: &str, patience: Duration) -> Option<Ve
     let name = format!("{service}.{host}.");
     let known = known(&places(), &name);
     let patience = if known.is_some() { patience.min(GIVE_UP) } else { patience };
-    let asked = first(async { record(system(), &name).await }, others(|dns| record(dns, &name)));
+    // For ours all are asked at once.
+    let head_start = if is_ours(host) { Duration::ZERO } else { HEAD_START };
+    let asked = first(head_start, async { record(system(), &name).await }, others(|dns| record(dns, &name)));
     let found = match tokio::time::timeout(patience, asked).await.ok().flatten() {
         Some(Some((target, port))) => hosts(&target, port).await.ok(),
         Some(None) => {
@@ -77,6 +82,11 @@ pub async fn hosts(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         if found.is_empty() { Err(io::ErrorKind::NotFound.into()) } else { Ok(found) }
     };
     let Some(host) = host(name) else { return ask.await };
+    if let Some(at) = ours(host, port) {
+        if answers(at[0]).await {
+            return Ok(at);
+        }
+    }
     let key = format!("{host}:{port}");
     let last = known(&places(), &key).or_else(|| ours(host, port));
     // Kept, so that what went wrong can be told.
@@ -90,7 +100,7 @@ pub async fn hosts(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         });
         Some(found.take(4).collect::<Vec<_>>()).filter(|f| !f.is_empty()).ok_or(())
     });
-    let asked = first(system, others);
+    let asked = first(HEAD_START, system, others);
     let found = match last {
         Some(_) => tokio::time::timeout(GIVE_UP, asked).await.ok().flatten(),
         None => asked.await,
@@ -104,10 +114,22 @@ pub async fn hosts(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     }
 }
 
-/// What `system` says, or `others` if it fails or takes long. An error means that there was no answer.
-async fn first<T>(system: impl Future<Output = Result<T, ()>>, others: impl Future<Output = Result<T, ()>>) -> Option<T> {
+/// Whether a server of either kind is there.
+async fn answers(at: SocketAddr) -> bool {
+    let found = async {
+        tokio::select! {
+            Ok(_) = tokio::net::TcpStream::connect(at) => true,
+            Some(()) = crate::ts::ask(at) => true,
+            else => false,
+        }
+    };
+    tokio::time::timeout(KNOCK, found).await.unwrap_or(false)
+}
+
+/// What `system` says, or `others` if it fails or takes longer than `head_start`. An error means that there was no answer.
+async fn first<T>(head_start: Duration, system: impl Future<Output = Result<T, ()>>, others: impl Future<Output = Result<T, ()>>) -> Option<T> {
     tokio::pin!(system);
-    let failed = match tokio::time::timeout(HEAD_START, &mut system).await {
+    let failed = match tokio::time::timeout(head_start, &mut system).await {
         Ok(Ok(said)) => return Some(said),
         Ok(Err(())) => true,
         Err(_) => false,
@@ -162,11 +184,14 @@ async fn record(dns: impl Into<Option<TokioResolver>>, name: &str) -> Result<Opt
     Ok(best.map(|srv| (srv.target.to_ascii(), srv.port)))
 }
 
+pub fn is_ours(host: &str) -> bool {
+    host.trim_end_matches('.').to_ascii_lowercase().ends_with(VOICETEAM.0)
+}
+
 /// VoiceTeam's servers never have the usual ports, so with one of those the real one is not known.
 fn ours(host: &str, port: u16) -> Option<Vec<SocketAddr>> {
-    let (domain, ip) = VOICETEAM;
     let usual = [crate::DEFAULT_PORT, crate::ts::TS_PORT].contains(&port);
-    (!usual && host.to_ascii_lowercase().ends_with(domain)).then(|| vec![SocketAddr::new(ip, port)])
+    (!usual && is_ours(host)).then(|| vec![SocketAddr::new(VOICETEAM.1, port)])
 }
 
 /// Where servers were the last time: a line for each, with what was asked and the addresses.
@@ -222,13 +247,25 @@ mod tests {
             said
         }
         // Also when it says that there is nothing, which is an answer.
-        assert_eq!(first(after(10, Ok(None)), after(0, Ok(Some(2)))).await, Some(None));
-        assert_eq!(first(after(10, Err(())), after(10, Ok(2))).await, Some(2));
+        assert_eq!(first(HEAD_START, after(10, Ok(None)), after(0, Ok(Some(2)))).await, Some(None));
+        assert_eq!(first(HEAD_START, after(10, Err(())), after(10, Ok(2))).await, Some(2));
         // Too slow.
-        assert_eq!(first(after(1_200, Ok(1)), after(10, Ok(2))).await, Some(2));
+        assert_eq!(first(HEAD_START, after(1_200, Ok(1)), after(10, Ok(2))).await, Some(2));
         // Slow, but the others know nothing.
-        assert_eq!(first(after(1_200, Ok(1)), after(10, Err(()))).await, Some(1));
-        assert_eq!(first(after(10, Err(())), after(10, Err::<u8, _>(()))).await, None);
+        assert_eq!(first(HEAD_START, after(1_200, Ok(1)), after(10, Err(()))).await, Some(1));
+        assert_eq!(first(HEAD_START, after(10, Err(())), after(10, Err::<u8, _>(()))).await, None);
+        // All at once.
+        assert_eq!(first(Duration::ZERO, after(300, Ok(1)), after(10, Ok(2))).await, Some(2));
+        assert_eq!(first(Duration::ZERO, after(10, Ok(1)), after(300, Ok(2))).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn somebody_has_to_be_there() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = server.local_addr().unwrap();
+        assert!(answers(at).await);
+        drop(server);
+        assert!(!answers(at).await);
     }
 
     #[test]
