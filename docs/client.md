@@ -369,8 +369,9 @@ encrypted with a key from its keystore.
 
 ## New versions
 
-The app asks GitHub for the newest version when it starts and every six hours. The requests say nothing about
-you beyond what any visit to a web page does.
+The app asks voiceteam.ir for the newest version when it starts and every six hours, and gets it from there. Only if
+voiceteam.ir does not answer, or the download fails, does it go to GitHub. The requests say nothing about you beyond
+what any visit to a web page does.
 
 On Windows, macOS (Apple Silicon) and Linux (x64) it then downloads the new version by itself, but not during a
 call unless you ask for it. When it is ready, the first screen, the channel list and **About** offer to restart.
@@ -382,7 +383,7 @@ Applications, in place of an older DuskHope if there is one, and starts from the
 It only installs what was signed with DuskHope's key. Where that is not possible, the same places link to
 the download page instead:
 
-- on Android, where the link is the APK itself. An app from Google Play does not ask GitHub, as Play updates it,
+- on Android, where the link is the APK itself. An app from Google Play does not ask, as Play updates it,
 - if you may not change the folder that the app is in,
 - if you built the app yourself, for another system or without optimizations.
 
