@@ -2,7 +2,7 @@
 // The two lines below are made by tools/gen.py: another VERSION makes phones fetch all of it again.
 // index.html asks for the others under v/VERSION/. Safari keeps files in memory when a page loads again, so at the same address
 // an update would run with some of the old ones.
-const VERSION = "e029fe97394b";
+const VERSION = "ccafd4f66937";
 const FILES = ["index.html", "app.css", "manifest.webmanifest", "fonts/Vazirmatn.ttf", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/touch-180.png", "js/account.js", "js/api.js", "js/call.js", "js/channels.js", "js/chat.js", "js/dom.js", "js/engine.js", "js/fa.js", "js/face.js", "js/i18n.js", "js/icons.js", "js/main.js", "js/manage.js", "js/parts.js", "js/store.js", "js/version.js", "js/words.js", "worklets/capture.js", "worklets/jitter.js", "worklets/playback.js"];
 
 const ours = "duskhope-" + VERSION;
