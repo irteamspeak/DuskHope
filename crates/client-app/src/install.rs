@@ -415,6 +415,16 @@ mod tests {
     }
 
     #[test]
+    fn goes_on_with_what_another_source_sent() {
+        let folder = Folder::new("sources");
+        let package: Vec<u8> = (0..400_000u32).map(|i| (i * 7) as u8).collect();
+        fs::write(folder.0.join(format!("9.0.0-{}", NAME.unwrap())), &package[..250_000]).unwrap();
+        let r = publish(&package, "DuskHope v9.0.0", 0);
+        assert_eq!(get(&r, &folder).unwrap().unwrap().read().unwrap(), package);
+        assert_eq!(*r.ranges.lock().unwrap(), ["bytes=250000-"]);
+    }
+
+    #[test]
     fn starts_over_when_the_file_is_wrong() {
         let folder = Folder::new("damaged");
         let r = publish(b"the new version", "DuskHope v9.0.0", 0);
@@ -557,13 +567,15 @@ mod tests {
     }
 
     /// A real one: DUSKHOPE_APP is a copy of the app, or where one is to be, and gets the version in DUSKHOPE_VERSION.
+    /// DUSKHOPE_SOURCE is where from, if not from voiceteam.ir.
     #[test]
     #[ignore = "needs the internet, and replaces an app"]
     fn gets_a_published_version() {
         let (app, version) = (PathBuf::from(std::env::var("DUSKHOPE_APP").unwrap()), std::env::var("DUSKHOPE_VERSION").unwrap());
         let folder = Folder::new("published");
         let steps = Mutex::new(Vec::new());
-        let package = Package::get("https://github.com/irteamspeak/DuskHope/releases", KEY, &version, &folder.0, || {}, |p| steps.lock().unwrap().push(p)).unwrap().unwrap();
+        let source = std::env::var("DUSKHOPE_SOURCE").unwrap_or("https://voiceteam.ir/clients/duskhope/releases".into());
+        let package = Package::get(&source, KEY, &version, &folder.0, || {}, |p| steps.lock().unwrap().push(p)).unwrap().unwrap();
         let place = Place(app);
         assert!(place.prepare());
         place.install(&package.read().unwrap()).unwrap();
