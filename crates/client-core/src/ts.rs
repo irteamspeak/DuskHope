@@ -559,10 +559,10 @@ async fn srv_address(address: &str) -> Option<SocketAddr> {
     crate::srv::find("_ts3._udp", address, Duration::from_secs(8)).await?.into_iter().next()
 }
 
-/// Left to `tsclientlib`, which knows more ways (nicknames, TSDNS), unless this computer's DNS does not find the host.
+/// Left to `tsclientlib`, which knows more ways (nicknames, TSDNS), unless it is one of VoiceTeam's, or this computer's DNS does not find the host.
 async fn by_name(address: &str) -> ServerAddress {
     if let Some(at) = crate::split_address(address, TS_PORT) {
-        if !tokio::net::lookup_host(at).await.is_ok_and(|mut found| found.next().is_some()) {
+        if crate::srv::is_ours(at.0) || !tokio::net::lookup_host(at).await.is_ok_and(|mut found| found.next().is_some()) {
             if let Some(found) = crate::srv::hosts(at.0, at.1).await.ok().and_then(|f| f.into_iter().next()) {
                 return found.into();
             }
@@ -601,7 +601,7 @@ async fn answers_any(servers: Vec<SocketAddr>) -> Option<()> {
     futures::future::select_ok(asked).await.ok().map(|_| ())
 }
 
-async fn ask(server: SocketAddr) -> Option<()> {
+pub(crate) async fn ask(server: SocketAddr) -> Option<()> {
     let any = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     let socket = tokio::net::UdpSocket::bind(any).await.ok()?;
     socket.connect(server).await.ok()?;
